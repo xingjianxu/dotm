@@ -49,7 +49,7 @@ use_module "editor/neovim"
 
 <!-- #region withdrawal -->
 
-接管前检查 `vi` 和 `vim` 的实际搜索结果，并记录 `/usr/local/bin` 下原有同名对象的属主与权限。首次替换普通文件时，dotm 在同目录生成 `.bak` 或编号备份。已有符号链接的目标需提前用 `readlink` 记录。
+接管前检查 `vi` 和 `vim` 的实际搜索结果，并记录 `/usr/local/bin` 下原有同名对象的属主与权限。首次接管时，dotm 保存普通文件或符号链接原件。
 
 1. 设置 `vi_alias: false` 或 `vim_alias: false`，预览对应的删除候选，并在应用时确认删除。
 2. 移除模块调用，预览并确认删除剩余的受管链接。已安装的 `neovim` 包保留。

@@ -92,7 +92,7 @@ use_module "network/smbd",
 
 <!-- #region withdrawal -->
 
-首次替换未受管普通文件的内容时，校验通过后在同目录保留原位备份，例如 `/etc/samba/smb.conf.bak` 以及首次接管 Arch `wsdd` 包自带配置时生成的 `/etc/conf.d/wsdd.bak`。同名备份被占用时追加编号。接管前检查原配置的 `include`、配置路径覆盖、已有 `/etc/conf.d/wsdd` 以及历史手动或旧版留下的 systemd drop-in（若旧版曾写入 `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf`，升级到本版本后可在预览中按删除候选清理）。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
+首次接管 Samba 主配置和 Arch `wsdd` 配置时，dotm 将已有文件保存为原件。接管前检查原配置的 `include`、配置路径覆盖、已有 `/etc/conf.d/wsdd` 以及历史手动或旧版留下的 systemd drop-in（若旧版曾写入 `/etc/systemd/system/wsdd.service.d/50-dotm-config.conf`，升级到本版本后可在预览中按删除候选清理）。带凭据的旧文件应由管理员先安全迁移凭据，将留给 dotm 比较和备份的配置清理为普通文本。
 
 1. **撤回单项**。将继承的共享设为同键 `nil`，或删除它的最后一条定义，再应用。共享从 `smb.conf` 移除，目录和数据仍由管理员保管。通过 `listen_addresses: nil` 撤回固定地址后会恢复全网卡监听，可按需通过防火墙限制访问范围。关闭 `:wsd` 后可按预览处理 `/etc/conf.d/wsdd` 的删除候选或恢复备份。
 2. **撤回整套配置**。先显式禁用并停止 `smb.service` 与已安装的发现服务，再移除模块调用，预览并处理 `/etc/samba/smb.conf` 与 `/etc/conf.d/wsdd` 的删除候选。软件包与账号可继续保留。

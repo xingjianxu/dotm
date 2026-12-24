@@ -16,6 +16,7 @@ mod files;
 pub(crate) mod installation;
 pub use installation::InstallContext;
 mod login_shells;
+pub(crate) mod originals;
 
 pub struct PreparedApply<'a> {
     plan: Plan,
@@ -197,9 +198,9 @@ fn prepare_with_key<'a>(
         None => state.read_managed_snapshot(),
     };
     if let Some(lock) = &lock
-        && managed
-            .as_ref()
-            .is_ok_and(|snapshot| !snapshot.deletion_intents.is_empty())
+        && managed.as_ref().is_ok_and(|snapshot| {
+            !snapshot.deletion_intents.is_empty() || snapshot.original_operations
+        })
     {
         if installing
             && managed
@@ -226,6 +227,7 @@ fn prepare_with_key<'a>(
         let mut store = ApplyStore::open(state, lock)
             .map_err(|error| config_error(config::Error::State(error)))?;
         files::recover_withdrawals(&mut store).map_err(recovery_error)?;
+        originals::recover(&mut store, &key).map_err(recovery_error)?;
         managed = state.read_managed_snapshot();
     }
     let managed_known = managed.is_ok();
@@ -264,8 +266,8 @@ fn prepare_with_key<'a>(
     let permission_issue = decisions.and_then(|decisions| {
         plan.delete_candidates.iter().find_map(|candidate| {
             let entry = decisions.get(&candidate.path)?;
-            if matches!(entry.action, Decision::Delete)
-                && entry.fingerprint == candidate.fingerprint
+            if matches!(entry.action, Decision::Delete | Decision::Restore)
+                && entry.fingerprint == candidate.fingerprint_for(entry.action)
             {
                 let error = files::check_withdrawal_access(candidate).err()?;
                 if error.kind() == io::ErrorKind::PermissionDenied {
@@ -881,7 +883,14 @@ impl PreparedApply<'_> {
         }
         for candidate in &self.plan.delete_candidates {
             let path = &candidate.path;
-            match resolve_withdrawal(&mut store, run, candidate, decisions, self.bundle.sha256()) {
+            match resolve_withdrawal(
+                &mut store,
+                run,
+                candidate,
+                decisions,
+                self.bundle.sha256(),
+                &self.key,
+            ) {
                 Ok(Some(result)) => {
                     withdrawals.insert(path.clone(), result);
                 }
@@ -1093,6 +1102,7 @@ impl PreparedApply<'_> {
                 .get(&resource.desired.path)
                 .map(|(_, fingerprint)| fingerprint.as_str());
             let mut action_write = false;
+            let mut original_path = None;
             let result = files::execute(
                 resource,
                 &declared,
@@ -1114,7 +1124,7 @@ impl PreparedApply<'_> {
                         }
                         Ok(())
                     },
-                    |staged| {
+                    |staged, capture| {
                         let path = &resource.desired.path;
                         if let Some(config) = self.plan.package_configs.get(path) {
                             config.check_inherited_identity(resource)?;
@@ -1123,6 +1133,23 @@ impl PreparedApply<'_> {
                                     .remember_package_config(path, baseline)
                                     .map_err(io::Error::other)?;
                             }
+                        }
+                        if let Some((source, publication, stage)) = capture {
+                            original_path = originals::capture(
+                                store,
+                                run,
+                                path,
+                                resource.desired.kind.kind(),
+                                resource.backup_recipient.as_deref(),
+                                source,
+                                (publication, stage),
+                            )
+                            .map_err(|error| {
+                                io::Error::new(
+                                    error.kind(),
+                                    format!("cannot save original: {error}"),
+                                )
+                            })?;
                         }
                         let Some(staged) = staged else {
                             return Ok(());
@@ -1206,6 +1233,9 @@ impl PreparedApply<'_> {
                     )
                     .map_err(|error| resource_error(resource, error))
             });
+            if let Some(path) = original_path {
+                backups.insert(resource.desired.path.clone(), path);
+            }
             if let Err(issue) = result {
                 return Err(record_failure(
                     store,
@@ -1318,6 +1348,7 @@ fn resolve_withdrawal(
     candidate: &Candidate,
     decisions: Option<&Decisions>,
     bundle_sha256: &str,
+    key: &target::sensitive::TargetKey,
 ) -> Result<Option<Resolution>, Issue> {
     let path = &candidate.path;
     let state_error = |error| withdrawal_issue(path, error);
@@ -1330,6 +1361,9 @@ fn resolve_withdrawal(
     }
     let current = match withdrawal::observe(path) {
         Ok(Some(current)) => current,
+        Ok(None) if matches!(confirmation.action, Decision::Restore) => {
+            return Ok(Some(Resolution::SkippedChanged));
+        }
         Ok(None) => {
             store
                 .finish_withdrawal(run, path, candidate.kind, false)
@@ -1341,8 +1375,8 @@ fn resolve_withdrawal(
         }
         Err(error) => return Err(withdrawal_issue(path, error)),
     };
-    if confirmation.fingerprint != candidate.fingerprint
-        || confirmation.fingerprint != current.confirmation_fingerprint(path, bundle_sha256)
+    if confirmation.fingerprint != candidate.fingerprint_for(confirmation.action)
+        || candidate.fingerprint != current.confirmation_fingerprint(path, bundle_sha256)
     {
         return Ok(Some(Resolution::SkippedChanged));
     }
@@ -1354,6 +1388,23 @@ fn resolve_withdrawal(
         } else {
             Resolution::SkippedChanged
         }));
+    }
+    if matches!(confirmation.action, Decision::Restore) {
+        let original = candidate
+            .original
+            .as_ref()
+            .filter(|original| original.kind.is_some())
+            .ok_or_else(|| withdrawal_issue(path, "no original object is recorded"))?;
+        let original = crate::state::originals::Original {
+            id: original.id.clone(),
+            owner: original.owner,
+            manifest_digest: original.manifest_digest.clone(),
+            kind: original.kind,
+            root: store.originals_root(),
+        };
+        files::restore_original(store, run, path, &current, &original, key)
+            .map_err(|error| withdrawal_issue(path, error))?;
+        return Ok(Some(Resolution::Restored));
     }
     store
         .finish_withdrawal(run, path, candidate.kind, false)

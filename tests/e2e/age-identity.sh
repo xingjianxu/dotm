@@ -60,6 +60,7 @@ remote a "cat '$management/wrong.txt'" |
     step 0 wrong-key-b on_b 'sudo -n install -o root -g root -m 0600 /dev/stdin /etc/dotm/.current/wrong.txt'
 step 0 fixture-b on_b "sudo -n bash -s -- '$base'" <<'BASH'
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 base=$1
 useradd -Um bob
 install -d -m 0755 "$base"
@@ -158,11 +159,12 @@ change = next(c for c in plan["changes"] if c["path"] == sys.argv[3])
 assert {"attribute": "content", "before": "redacted", "after": "redacted"} in change["diff"]
 assert applied["status"] == "succeeded"
 PY
-step 0 inspect on_b "sudo -n bash -s -- '$base' '$tag'" <<'BASH'
+payload=$(fixture_original_payload "$out/apply.stdout" "$base/host.conf")
+step 0 inspect on_b "sudo -n bash -s -- '$base' '$tag' '$payload'" <<'BASH'
 set -euo pipefail
 base=$1 tag=$2
 cmp "$base/host.conf" <(printf 'fixture-host-63\0\377')
-cmp <(dotm secret decrypt "$base/host.conf.bak") <(printf 'prior content\n')
+cmp <(dotm secret decrypt "$3") <(printf 'prior content\n')
 for user in alice bob runner; do
     account_home=$(getent passwd "$user" | cut -d: -f6)
     file=$account_home/$tag.conf

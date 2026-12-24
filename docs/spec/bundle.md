@@ -41,7 +41,7 @@
 
 | 包内位置 | 内容 |
 |---|---|
-| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及可选的工作区单个 age 公钥 `age_recipient`（核对目标端私钥及加密原位备份）。目标路径、权限、属主、属组、链接目标及文件的 `validate`、`backup` 和 `package_config` 属性保存在清单中。 |
+| `manifest.json` | 格式版本、逻辑 host、工作区来源标识、资源声明与来源、候选值、优先级与排序标记，以及可选的工作区单个 age 公钥 `age_recipient`（核对目标端私钥及加密保存原件）。目标路径、权限、属主、属组、链接目标及文件的 `validate`、`backup` 和 `package_config` 属性保存在清单中。 |
 | `blobs/<sha256>` | 普通文件内容或 age 密文。摘要基于实际存储字节，相同内容只存一份。含敏感值的生成文件以文本片段和敏感引用表示。 |
 
 工作区递归目录额外在可选的 `directory_trees` 数组中记录根目录声明的零起始索引 `declaration` 与 `exclude`。验证时检查索引唯一、指向工作区目录且模式有效。旧包缺少此字段仍可部署，重新构建并成功应用后方可识别递归新增。
@@ -64,7 +64,7 @@
 
 `file` 或 `symlink` 声明带有 `validate` 属性时，包使用格式版本 2，并在 `required_capabilities` 中分别列出 `file_validate` 或 `symlink_validate`。显式 `nil` 和带优先级修饰符的值同样要求此能力，即使目标端合并后没有校验命令。清单缺少该能力或目标端不支持该能力时，接收端在资源写入前拒绝该包，返回 4。[落盘前校验](target.md#writes)
 
-`file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[备份命名](target.md#backups)
+`file` 带有 `backup` 属性时，包使用格式版本 2 并要求 `file_hidden_backup`。属性存为 `"hidden"` 或 `null`，也可带优先级修饰符。显式 `nil` 同样要求此能力。接收端缺少该能力时，在任何目标写入前拒绝该包，返回 4。[原件保存](target.md#backups)
 
 <a id="package-config-attributes"></a>
 

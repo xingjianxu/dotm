@@ -76,11 +76,11 @@ use_module "network/sshd",
 <!-- #region withdrawal -->
 
 - **接管前检查与防自锁**：模块接管完整 `/etc/ssh/sshd_config` 并固定禁用密码与键盘交互认证。首次启用前，请检查现有主配置中的 `Include`、`Match` 和 drop-in 以便迁移，并确认目标账号已部署有效公钥或 CA 用户证书。切换端口或认证方式时，务必保留现有 SSH 会话或主机控制台，用新会话验证登录成功后再关闭旧会话。
-- **首次覆盖备份**：首次替换原有未受管 `/etc/ssh/sshd_config` 时，dotm 自动在原目录保留 `.bak`（或顺延编号）备份。
+- **首次覆盖备份**：首次接管已有 `/etc/ssh/sshd_config` 时，dotm 保存原件。
 - **撤回与恢复步骤**：
   1. **切回 `:public_key` 模式**：将 `authentication:` 改回 `:public_key` 并移除 `trusted_user_ca_keys:`，应用后服务恢复读取 `~/.ssh/authorized_keys`，原 `/etc/ssh/dotm-user-ca-keys.pub` 进入受管文件删除候选流程。
   2. **撤回整个模块**：从主机配置移除 `sshd` 调用后，`/etc/ssh/sshd_config`（及 CA 公钥文件）按受管文件撤回流程列为删除候选，同时撤回 `reload-sshd` 动作；已有软件包与服务启用状态需按需另行处理。
-  3. **恢复接管前主配置**：结束 `/etc/ssh/sshd_config` 管理后，从原目录 `.bak` 或编号备份恢复原文件，并恢复接管前的属主、属组与权限。
+  3. **恢复接管前主配置**：保留一条管理连接，在交互式应用中恢复原件。核对权限和 SSH 配置，并使用独立连接验证后再退出原连接。
   4. **校验并重载服务**：执行 `/usr/bin/sshd -t` 核对配置无误后运行 `systemctl reload sshd.service`，再以新会话验证远程登录。
 
 <!-- #endregion withdrawal -->

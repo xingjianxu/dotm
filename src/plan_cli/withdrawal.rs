@@ -62,10 +62,19 @@ impl Terminal {
         let mut response = String::new();
         for candidate in candidates {
             let note = candidate_note(candidate);
+            let restore = candidate
+                .original
+                .as_ref()
+                .is_some_and(|original| original.kind.is_some() && original.unavailable.is_none());
+            let option = if restore {
+                ", [r]恢复接管前的原件"
+            } else {
+                ""
+            };
             loop {
                 write!(
                     self.0.get_mut(),
-                    "{host}: 已撤回 {:?}{note}。[K]保留(默认), [d]删除, [s]暂跳过? ",
+                    "{host}: 已撤回 {:?}{note}。[K]保留(默认), [d]删除, [s]暂跳过{option}? ",
                     candidate.path,
                 )?;
                 self.0.get_mut().flush()?;
@@ -79,6 +88,26 @@ impl Terminal {
                 let decision = match response.trim().to_ascii_lowercase().as_str() {
                     "" | "k" | "keep" => Decision::Keep,
                     "d" | "delete" => Decision::Delete,
+                    "r" | "restore" if restore => {
+                        if candidate.locally_modified != Some(false) {
+                            write!(
+                                self.0.get_mut(),
+                                "当前内容已修改或状态未知。确认覆盖？[y/N] "
+                            )?;
+                            self.0.get_mut().flush()?;
+                            response.clear();
+                            if self.0.read_line(&mut response)? == 0 {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "撤回确认已结束",
+                                ));
+                            }
+                            if !approves(&response) {
+                                continue;
+                            }
+                        }
+                        Decision::Restore
+                    }
                     "s" | "skip" | "defer" => Decision::Defer,
                     _ => continue,
                 };

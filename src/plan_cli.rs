@@ -275,6 +275,8 @@ struct ResourceReport<'a> {
     overwrites_local_changes: bool,
     backup_path: Option<&'a Path>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    save_original: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     conditional_backup: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     package_config_attributes_deferred: bool,
@@ -298,6 +300,7 @@ impl<'a> From<&'a ResourcePlan> for ResourceReport<'a> {
             sources: &resource.desired.sources,
             overwrites_local_changes: resource.overwrites_local_changes,
             backup_path: resource.backup_path.as_deref(),
+            save_original: resource.saves_original(),
             conditional_backup: resource.existing.is_none() && resource.backup_path.is_some(),
             package_config_attributes_deferred: false,
             package_config_attributes_source: None,

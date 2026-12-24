@@ -447,6 +447,11 @@ fn collect_status(
     snapshot.pending.withdrawals = count_table(connection, "pending_withdrawals", "")?;
     snapshot.pending.incomplete_intents = count_table(connection, "deletion_intents", "")?
         + count_table(connection, "action_write_intents", "")?
+        + count_table(
+            connection,
+            "file_originals",
+            "WHERE status IN ('capturing', 'restoring', 'cleanup')",
+        )?
         + count_table(connection, "pending_disks_fstab", "")?
         + count_table(connection, "environment_files", "WHERE pending IS NOT NULL")?
         + count_table(

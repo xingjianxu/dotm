@@ -1452,6 +1452,7 @@ mod tests {
             overwrites_local_changes: false,
             preflight_object: None,
             boot_mount: None,
+            preserve_original: false,
             backup_path: None,
             backup_recipient: None,
         }

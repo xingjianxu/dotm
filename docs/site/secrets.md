@@ -109,8 +109,8 @@ dotm secret key import <与当前公钥匹配的旧暂存文件> --identity <新
 首次覆盖已有敏感文件时，dotm 在同目录创建加密备份。可在目标机用当前私钥恢复（`dotm` 组账号启用 `dotm.socket` 时免 `sudo`；否则需使用 `sudo`），也可用备份对应的历史导出在离线环境中恢复。指定输出文件时，dotm 以调用方自身权限创建 `0600` 的新文件。
 
 ```bash
-dotm secret decrypt /受保护位置/config.bak -o /受保护位置/config.recovered
+dotm secret decrypt /var/lib/dotm/originals/0/original-示例/payload -o /受保护位置/config.recovered
 dotm secret decrypt config.bak -i /安全位置/old-identity.age -o config.recovered
 ```
 
-[原位备份规则](./how-it-works.md#file-backups) · [age 敏感配置规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/secrets.md)
+[原件保存规则](./how-it-works.md#file-backups) · [age 敏感配置规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/secrets.md)

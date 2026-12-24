@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -103,7 +104,10 @@ for guest in a b; do
     cmp "$out/a-vendor-attributes.stdout" "$out/$guest-config-attributes.stdout"
     record 0 "$guest-package" remote "$guest" 'pacman -Q easytier-core && easytier-core --version'
     record 0 "$guest-cli-package" remote "$guest" 'pacman -Q easytier-cli && easytier-cli --version'
-    record 0 "$guest-encrypted-backup" root_guest "$guest" 'grep -aFxq "age-encryption.org/v1" /etc/easytier/config.toml.bak'
+    report=$out/client-apply.stdout
+    [[ $guest == a ]] || report=$out/lab-apply.stdout
+    payload=$(fixture_original_payload "$report" "$config")
+    record 0 "$guest-encrypted-backup" root_guest "$guest" "grep -aFxq 'age-encryption.org/v1' '$payload'"
 done
 cmp "$out/a-package.stdout" "$out/b-package.stdout"
 cmp "$out/a-cli-package.stdout" "$out/b-cli-package.stdout"
@@ -403,7 +407,8 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PYTHON
 record 0 withdrawal-apply root_guest b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 b-restore root_guest b "bash -s -- '$vendor_owner' '$vendor_group' '$vendor_mode' '$config' '$dropin'" <<'GUEST'
+payload=$(fixture_original_payload "$out/lab-apply.stdout" "$config")
+record 0 b-restore root_guest b "bash -s -- '$vendor_owner' '$vendor_group' '$vendor_mode' '$config' '$dropin' '$payload'" <<'GUEST'
 set -euo pipefail
 path=$4
 [[ ! -e $path && ! -e $5 ]]
@@ -412,7 +417,7 @@ dropin_paths=$(systemctl show -P DropInPaths easytier.service)
 [[ $(systemctl show -P UnitFileState easytier.service) == disabled ]]
 [[ $(systemctl show -P ActiveState easytier.service) == inactive ]]
 umask 077
-dotm secret decrypt "$path.bak" -o "$path"
+dotm secret decrypt "$6" -o "$path"
 chown "$1:$2" "$path"
 chmod "$3" "$path"
 [[ $(stat -c '%U:%G:%a' "$path") == "$1:$2:$3" ]]

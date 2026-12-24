@@ -123,7 +123,7 @@ use_module "network/pppoe",
 
 <!-- #region withdrawal -->
 
-首次覆盖已有未受管拨号文件时，dotm 在同目录创建隐藏的加密备份，如 `.pppoe.bak`（对应 `.<name>.bak`），并在应用结果给出实际路径。接管前记录既有服务启用与运行状态、底层网卡、解析器配置及其符号链接，并检查 `/etc/ppp/options` 和第三方 PPP 钩子是否影响本线路。修改 `name:` 前先停止并禁用旧的 `ppp@<旧名>.service` 实例，避免新旧两个 `pppd` 实例争用同一承载接口。从 `use_peer_dns: :system` 切换为 `:none` 或 `:file` 时，先让原线路正常断开，核对原 DNS 管理器的注册已撤销或 `/etc/resolv.conf` 备份已恢复，且不存在残留的 `/etc/ppp/resolv.conf`（防止包自带 `00-dns.sh` 误触发）。
+首次接管已有拨号文件时，dotm 加密保存原件，并在应用结果给出实际路径。接管前记录既有服务启用与运行状态、底层网卡、解析器配置及其符号链接，并检查 `/etc/ppp/options` 和第三方 PPP 钩子是否影响本线路。修改 `name:` 前先停止并禁用旧的 `ppp@<旧名>.service` 实例，避免新旧两个 `pppd` 实例争用同一承载接口。从 `use_peer_dns: :system` 切换为 `:none` 或 `:file` 时，先让原线路正常断开，核对原 DNS 管理器的注册已撤销或 `/etc/resolv.conf` 备份已恢复，且不存在残留的 `/etc/ppp/resolv.conf`（防止包自带 `00-dns.sh` 误触发）。
 
 1. 撤回 PD 时，令 `dhcpv6_pd: nil` 并应用，确认 PD 单元停止且 LAN 上的委派地址和路由撤回。禁用移除 PD 的启用链接，保留待决定的旧配置文件时，IPv6CP 钩子也不会再次启动客户端。持久状态和软件包由管理员按迁移需要处理。停用 LAN 通告时同步撤回 dnsmasq 对应的池。撤回 DNS 或 IPv6CP 时，设置 `use_peer_dns: :none` 或 `ipv6: false` 并按需重拨（启用 `restart_on_change: true` 或手动重启 `ppp@<name>.service`），验证对端 DNS 注册已撤销或 IPv6CP 已关闭。从 `use_peer_dns: :file` 切换为其他模式时，两个钩子文件按普通受管文件撤回；若重拨前钩子已移除，遗留的 `/run/dotm-<name>-dns.conf` 需手动删除或待重启后由 `/run` 自动清理，同时调整 `network/dnsmasq` 的 `resolv_file:`。
 2. 撤回整模块时，先保留声明并用 `enabled: false` 应用，或从控制台停止并禁用 `ppp@<name>.service`。确认拨号服务已停止、链路和默认路由已撤回，再移除最后一次模块引用。预览并确认删除 `/etc/ppp/peers/<name>`、`/etc/systemd/system/ppp@<name>.service.d/50-dotm-pppoe.conf` 与已启用的 DNS 和 PD 资源，随后核对默认路由及解析器配置。软件包由管理员按迁移方案处理。

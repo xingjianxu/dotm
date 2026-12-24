@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -160,7 +161,8 @@ for role in a b; do
             .attribute == "content" and .before == "redacted" and .after == "redacted")' \
         "$out/$role-plan.stdout" >/dev/null
     record 0 "$role-effective" probe "$role" initial
-    record 1 "$role-backup" remote "$role" 'grep -aFq gh-fixture-retired ~/.config/gh/hosts.yml.bak'
+    payload=$(fixture_original_payload "$out/$role-apply.stdout" /home/runner/.config/gh/hosts.yml)
+    record 1 "$role-backup" remote "admin-$role" "sudo -n grep -aFq gh-fixture-retired '$payload'"
     record 0 "$role-redacted-state" remote "admin-$role" 'sudo -n bash -s' <<'GUEST'
 status=0
 grep -aqF gh-fixture- /var/lib/dotm/state/state.db || status=$?

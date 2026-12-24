@@ -361,9 +361,9 @@ end
 file "~/.config/app/app.conf", mode: 0o640
 ```
 
-#### 首次覆盖备份命名 {#file-backup}
+#### 隐藏旧内容 {#file-backup}
 
-用 `backup: :hidden` 让首次覆盖备份文件名以点开头。例如 `config.conf` 的备份首选 `.config.conf.bak`，重名时顺延编号。此设置还会在预览和应用结果中隐藏旧内容。新内容按常规显示规则处理，敏感文件的隐藏备份也使用 age 加密。此属性支持 `default(...)` 与 `force(...)`，可使用 `backup: nil` 恢复常规命名。包含该属性的包需要支持 `file_hidden_backup` 的目标端。[原位备份规则](./how-it-works.md#file-backups)
+用 `backup: :hidden` 在预览和应用结果中隐藏旧内容。此属性支持 `default(...)` 与 `force(...)`，可用 `backup: nil` 取消隐藏。原件保存在目标端私有目录，敏感原件使用 age 加密。包含该属性的包需要支持 `file_hidden_backup` 的目标端。[原件保存规则](./how-it-works.md#file-backups)
 
 #### 落盘前校验 {#file-validation}
 

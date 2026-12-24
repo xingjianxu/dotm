@@ -62,7 +62,7 @@ use_module "systemd/journald", storage: :persistent, system_max_use_mib: 256
 ## 安全边界、备份与撤回
 
 <!-- #region withdrawal -->
-接管前运行 `systemd-analyze cat-config systemd/journald.conf`，记录当前片段及日志存储位置。首次替换同路径未受管配置时，dotm 按需生成同目录的 `.bak` 备份，必要时追加编号。切换存储或缩短保留期之前，应另行保存需要长期留存的日志。
+接管前运行 `systemd-analyze cat-config systemd/journald.conf`，记录当前片段及日志存储位置。首次接管同路径配置时，dotm 保存原件。切换存储或缩短保留期之前，应另行保存需要长期留存的日志。
 
 1. 撤回单项时，省略对应参数或传入 `nil` 取消继承值。若仍有其他赋值，dotm 会更新片段并执行动作。撤回最后一条赋值时，按整模块撤回操作。
 2. 撤回整模块时，移除调用并预览。对删除候选选择删除可移除受管片段，选择保留会把现有片段留作本地配置。解绑后，按实际需要手动重启 journald 以加载剩余的配置。

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -121,7 +122,10 @@ if grep -Fqx SkipReview /etc/paru.conf; then exit 1; fi
 runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version
 GUEST
     record 0 "$role-default-official-mirrors" tuna_mirrors "$role" core extra
-    record 0 "$role-backup" root_guest "$role" 'sha256sum /etc/{pacman,paru}.conf.bak | sed "s/\.bak$//"'
+    pacman_original=$(fixture_original_payload "$out/$role-default-apply.stdout" /etc/pacman.conf)
+    paru_original=$(fixture_original_payload "$out/$role-default-apply.stdout" /etc/paru.conf)
+    record 0 "$role-backup" root_guest "$role" "sha256sum '$pacman_original' '$paru_original' |
+        awk 'NR == 1 {print \$1, \" /etc/pacman.conf\"} NR == 2 {print \$1, \" /etc/paru.conf\"}'"
     cmp "$out/$role-original.stdout" "$out/$role-backup.stdout"
     record 0 "$role-default-state" snapshot "$role"
 done
@@ -326,11 +330,12 @@ PY
     jq -e '.hosts[0].delete_candidates == []' "$out/$role-withdrawal-follow-up.stdout" >/dev/null
     record 0 "$role-state-kept" snapshot "$role"
     cmp "$out/$role-fallback-state.stdout" "$out/$role-state-kept.stdout"
-    record 0 "$role-restored" root_guest "$role" 'bash -s' <<'GUEST'
+    pacman_original=$(fixture_original_payload "$out/$role-default-apply.stdout" /etc/pacman.conf)
+    paru_original=$(fixture_original_payload "$out/$role-default-apply.stdout" /etc/paru.conf)
+    record 0 "$role-restored" root_guest "$role" "bash -s -- '$pacman_original' '$paru_original'" <<'GUEST'
 set -euo pipefail
-for config in /etc/{pacman,paru}.conf; do
-    install -o root -g root -m 0644 "$config.bak" "$config"
-done
+install -o root -g root -m 0644 "$1" /etc/pacman.conf
+install -o root -g root -m 0644 "$2" /etc/paru.conf
 diff <(pacman-conf --repo-list) <(printf '%s\n' core extra)
 runuser -u runner -- env PARU_CONF=/etc/paru.conf paru --version >&2
 sha256sum /etc/{pacman,paru}.conf

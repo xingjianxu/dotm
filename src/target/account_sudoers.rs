@@ -210,6 +210,7 @@ pub(super) fn resources(
                 fingerprint: observed.confirmation_fingerprint(path, bundle.sha256()),
                 locally_modified: Some(false),
                 pending: false,
+                original: None,
             });
         } else {
             report.account_sudoers_missing = true;

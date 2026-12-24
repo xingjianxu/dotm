@@ -187,7 +187,8 @@ record 0 reinstall install_apply "$root" "$second_id" "$bundle" "$sha"
 [[ $(stat -c %u "$user_home/.dotm-c1/calls") == 1460 ]]
 cmp "$work/preserved" "$user_home/.dotm-c1/preserved"
 [[ $(< "$root/etc/dotm-c1.conf") == 'new config' && $(stat -c '%u:%g %a' "$root/etc/dotm-c1.conf") == '0:0 640' ]]
-[[ $(< "$root/etc/dotm-c1.conf.bak") == 'existing config' ]]
+original_id=$(sqlite3 -readonly "$db" "SELECT id FROM file_originals WHERE path='/etc/dotm-c1.conf' AND status='active'")
+[[ -n $original_id && $(< "$root/var/lib/dotm/originals/0/$original_id/payload") == 'existing config' ]]
 [[ ! -e $root/var/tmp/dotm-c1-explicit-skip && ! -e $root/var/tmp/dotm-c1-implicit-skip ]]
 [[ -L $root/etc/systemd/system/multi-user.target.wants/dotm-c1.service ]]
 [[ ! -L $root/etc/systemd/system/multi-user.target.wants/dotm-c1-disable.service ]]

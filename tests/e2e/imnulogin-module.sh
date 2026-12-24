@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -89,8 +90,9 @@ record 0 declaration-manual declaration false 1h
 record 0 build build_module
 record 0 plan plan_module
 record 0 install apply_module
+payload=$(fixture_original_payload "$out/install.stdout" /etc/imnulogin/credentials)
 record 0 fetch-bundle fetch_bundle build
-record 0 permissions root_b 'bash -s' <<'GUEST'
+record 0 permissions root_b "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 pacman -Q python polkit
 pacman -Qo /usr/bin/pkexec
@@ -100,7 +102,7 @@ for path in /etc/imnulogin/{credentials,site.json}; do
 done
 test "$(stat -c '%U:%G %a' /usr/local/bin/imnulogin)" = 'root:root 755'
 test "$(stat -c '%U:%G %a' /etc/polkit-1/rules.d/50-imnulogin.rules)" = 'root:root 644'
-test "$(head -c 22 /etc/imnulogin/credentials.bak)" = 'age-encryption.org/v1'
+test "$(head -c 22 "$1")" = 'age-encryption.org/v1'
 test "$(systemctl show -P DynamicUser imnulogin.service)" = yes
 test "$(systemctl show -P Restart imnulogin.service)" = no
 test "$(systemctl show -P ActiveState imnulogin.timer)" = inactive
@@ -271,7 +273,7 @@ frame = {
 sys.stdout.buffer.write(json.dumps(frame).encode() + b"\n" + bundle)
 PY
 record 0 withdraw root_b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 restore root_b 'bash -s' <<'GUEST'
+record 0 restore root_b "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 for path in /etc/imnulogin/{credentials,site.json} /usr/local/bin/imnulogin /usr/local/lib/imnulogin/login.py \
     /etc/polkit-1/rules.d/50-imnulogin.rules /etc/systemd/system/imnulogin.{service,timer}; do
@@ -279,7 +281,7 @@ for path in /etc/imnulogin/{credentials,site.json} /usr/local/bin/imnulogin /usr
 done
 test "$(systemctl show -P LoadState imnulogin.timer)" = not-found
 umask 077
-dotm secret decrypt /etc/imnulogin/credentials.bak -o /etc/imnulogin/credentials
+dotm secret decrypt "$1" -o /etc/imnulogin/credentials
 sha256sum /etc/imnulogin/credentials | cut -d ' ' -f1
 GUEST
 cmp "$out/previous-config.stdout" "$out/restore.stdout"

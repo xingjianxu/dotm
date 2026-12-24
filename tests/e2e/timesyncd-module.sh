@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# -ge 1 && $# -le 2 && -f $1/current/ssh_config ]] || {
@@ -299,7 +300,8 @@ journalctl -u systemd-timesyncd.service -n 30 --no-pager >&2
 exit 1
 GUEST
 }
-record 0 b-backup root_guest b "cmp '$fixture/before.conf' '$dropin.bak'"
+payload=$(fixture_original_payload "$out/b-apply.stdout" "$dropin")
+record 0 b-backup root_guest b "cmp '$fixture/before.conf' '$payload'"
 for role in a b; do
     record 0 "$role-synced" check_sync "$role" 16
     record 0 "$role-before-idempotency" root_guest "$role" "systemctl show -p InvocationID '$service'"
@@ -343,6 +345,6 @@ for role in a b; do
     record 0 "$role-dropin-removed" root_guest "$role" "test ! -e '$dropin'"
 done
 record 0 b-enable-left-intact root_guest b "bash -ec 'systemctl is-enabled $service; systemctl is-active $service'"
-record 0 b-restore-original root_guest b "bash -ec 'install -m 0644 $dropin.bak $dropin; cmp $dropin $fixture/before.conf'"
+record 0 b-restore-original root_guest b "bash -ec 'install -m 0644 $payload $dropin; cmp $dropin $fixture/before.conf'"
 record 0 b-target-only remote admin-b "$target_only"
 printf 'Timesyncd module acceptance passed. Evidence directory %s\n' "$out"

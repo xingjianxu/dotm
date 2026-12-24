@@ -44,7 +44,7 @@ impl TargetKey {
         }
     }
 
-    pub(super) fn get(&self, recipient: &str) -> io::Result<&Identity> {
+    pub(crate) fn get(&self, recipient: &str) -> io::Result<&Identity> {
         let identity = self
             .identity
             .get_or_init(|| {

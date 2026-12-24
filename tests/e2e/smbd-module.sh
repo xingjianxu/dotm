@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -124,7 +125,9 @@ built, plan, applied = (json.load(open(path)) for path in sys.argv[1:])
 assert all(report["hosts"][0]["bundle_sha256"] == built["hosts"][0]["sha256"] for report in (plan, applied))
 PYTHON
 
-record 0 b-default-state root_b "bash -s -- '$expected_name' '$target' '$wan_address'" <<'GUEST'
+smb_original=$(fixture_original_payload "$out/default-apply.stdout" /etc/samba/smb.conf)
+wsdd_original=$(fixture_original_payload "$out/default-apply.stdout" /etc/conf.d/wsdd)
+record 0 b-default-state root_b "bash -s -- '$expected_name' '$target' '$wan_address' '$smb_original' '$wsdd_original'" <<'GUEST'
 set -euo pipefail
 pacman -Q samba wsdd
 stat -c '%a %U:%G' /etc/samba/smb.conf /etc/conf.d/wsdd |
@@ -137,8 +140,8 @@ WSDD
 for service in smb nmb wsdd; do
     [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
 done
-cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf
-[[ -f /etc/conf.d/wsdd.bak ]]
+cmp "$4" /srv/dotm-smbd/original.conf
+[[ -f $5 ]]
 testparm -s --parameter-name='netbios name' /etc/samba/smb.conf | tr '[:lower:]' '[:upper:]' | grep -Fx "$1"
 testparm -s --parameter-name='server string' /etc/samba/smb.conf | grep -Fx 'dotm acceptance fixture'
 for service in smb nmb wsdd; do
@@ -365,17 +368,17 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), dele
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
 record 0 withdrawal-apply root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 b-restore-backup root_b 'bash -s' <<'GUEST'
+record 0 b-restore-backup root_b "bash -s -- '$smb_original' '$wsdd_original'" <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/samba/smb.conf && ! -e /etc/conf.d/wsdd && ! -e /etc/samba/dotm-smbd-interfaces.sh ]]
 for service in smb nmb wsdd; do
     [[ ! -e /etc/systemd/system/$service.service.d/50-dotm-config.conf ]]
     if systemctl is-enabled "$service.service" || systemctl is-active "$service.service"; then exit 1; fi
 done
-cmp /etc/samba/smb.conf.bak /srv/dotm-smbd/original.conf
-[[ -f /etc/conf.d/wsdd.bak ]]
-install -m 0644 /etc/samba/smb.conf.bak /etc/samba/smb.conf
-install -m 0644 /etc/conf.d/wsdd.bak /etc/conf.d/wsdd
+cmp "$1" /srv/dotm-smbd/original.conf
+[[ -f "$2" ]]
+install -m 0644 "$1" /etc/samba/smb.conf
+install -m 0644 "$2" /etc/conf.d/wsdd
 testparm -s --section-name=legacy --parameter-name=path /etc/samba/smb.conf |
     grep -Fx /srv/dotm-smbd/legacy
 systemctl start smb.service

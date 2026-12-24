@@ -32,7 +32,7 @@ dotm secret key rotate [-i|--identity <PATH>] [--dry-run]
 
 ### `decrypt` {#decrypt}
 
-解密单个 `.age` 文件或加密的 `.bak` 备份文件。可在配置工作区之外运行。默认将原始字节写入标准输出。
+解密单个 `.age` 文件或加密的原件或旧备份。可在配置工作区之外运行。默认将原始字节写入标准输出。
 
 #### 参数与选项
 

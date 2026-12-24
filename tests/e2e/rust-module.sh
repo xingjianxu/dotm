@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Use fresh VM-A/B overlays with the same dotm package. Run one stage to resume a download.
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# -lt 1 || $# -gt 2 || ! -f $1/current/ssh_config ]]; then
@@ -200,10 +201,11 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
         record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm __target --mode apply --json' < "$out/$role.frame"
-        record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
+        payload=$(fixture_original_payload "$out/$role-install.stdout" /home/runner/.cargo/config.toml)
+        record 0 "$role-copy-original" remote "admin-$role" "sudo -n bash -ec 'test ! -e /home/runner/.cargo/config.toml; install -o runner -g runner -m 0600 $payload /home/runner/.cargo/config.toml'"
+        record 0 "$role-restore" remote "$role" 'bash -s'  <<'GUEST'
 set -euo pipefail
-[[ ! -e ~/.cargo/config.toml && ! -e ~/.config/dotm/rust-toolchains.json ]]
-mv ~/.cargo/config.toml.bak ~/.cargo/config.toml
+[[ ! -e ~/.config/dotm/rust-toolchains.json ]]
 grep -Fx '# Previous Cargo configuration' ~/.cargo/config.toml
 test -d ~/.cargo/registry/cache
 rustc +stable -V

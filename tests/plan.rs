@@ -12,6 +12,10 @@ use nix::unistd::{User, geteuid};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+fn originals_directory() -> std::path::PathBuf {
+    Path::new("/var/lib/dotm/originals").join(geteuid().to_string())
+}
+
 fn workspace() -> TempDir {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("hosts")).unwrap();
@@ -61,7 +65,7 @@ fn plan_merges_sources_and_leaves_live_files_untouched() {
     );
     assert_eq!(update.diff[0].before, "old\n");
     assert_eq!(update.diff[0].after, "host\n");
-    assert_eq!(update.backup_path, Some(path.with_extension("bak")));
+    assert_eq!(update.backup_path, Some(originals_directory()));
     assert_eq!(report.resources[1].change, Change::Add);
     assert_eq!(fs::read(path).unwrap(), b"old\n");
     assert!(!missing.exists());
@@ -222,10 +226,7 @@ fn plan_previews_backup_for_unmanaged_file_replaced_by_symlink() {
     assert!(report.errors.is_empty(), "{report:?}");
     let resource = &report.resources[0];
     assert_eq!(resource.diff[1].after, "./new");
-    assert_eq!(
-        resource.backup_path,
-        Some(root.path().join("original.bak.2"))
-    );
+    assert_eq!(resource.backup_path, Some(originals_directory()));
     assert_eq!(fs::read_to_string(original).unwrap(), "original data");
 }
 
@@ -266,10 +267,7 @@ fn plan_uses_managed_kind_and_real_disk_contents_without_writing_the_database() 
     let report = preview(&root);
     assert_eq!(report.resources[0].change, Change::Unchanged);
     assert_eq!(report.resources[1].change, Change::Update);
-    assert_eq!(
-        report.resources[1].backup_path,
-        Some(wrong_type.with_extension("bak"))
-    );
+    assert_eq!(report.resources[1].backup_path, None);
     assert_eq!(fs::read(&state.database).unwrap(), before);
     assert!(!state.apply_lock.exists());
 }

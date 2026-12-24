@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -224,6 +225,7 @@ record 0 b-existing-retained root_guest b 'bash -ec "test ! -e /etc/ddns-go/conf
 cmp "$out/b-existing.stdout" "$out/b-existing-retained.stdout"
 printf '%s\r\n' "$token" | record 0 b-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
 record 0 b-install on_a 'dotm apply --host lab --json'
+payload=$(fixture_original_payload "$out/b-install.stdout" /etc/ddns-go/config.yml)
 for guest in a b; do
     record 0 "$guest-config-attributes" root_guest "$guest" "stat -c '%U:%G:%a' /etc/ddns-go/config.yml"
     cmp "$out/vendor-attributes" "$out/$guest-config-attributes.stdout"
@@ -291,7 +293,7 @@ if cmp -s "$out/b-running.stdout" "$out/b-restarted.stdout"; then
     exit 1
 fi
 record 0 b-update-records await_writes b PUT 192.0.2.42 2001:db8::42
-record 0 b-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
+record 0 b-config root_guest b "sha256sum /etc/ddns-go/config.yml '$payload'"
 printf 'invalid-%s\nsecond-line\n' "$token" |
     record 0 b-invalid-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
 record 1 b-blocked-update on_a 'dotm apply --host lab --json'
@@ -299,7 +301,7 @@ head -c 1048576 /dev/zero | tr '\000' 'x' |
     record 0 b-oversized-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
 record 1 b-blocked-oversize on_a 'dotm apply --host lab --json'
 record 0 b-retained-running running b
-record 0 b-retained-config root_guest b 'sha256sum /etc/ddns-go/config.yml /etc/ddns-go/config.yml.bak'
+record 0 b-retained-config root_guest b "sha256sum /etc/ddns-go/config.yml '$payload'"
 cmp "$out/b-restarted.stdout" "$out/b-retained-running.stdout"
 cmp "$out/b-config.stdout" "$out/b-retained-config.stdout"
 
@@ -331,7 +333,7 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PYTHON
 record 0 b-withdraw root_guest b 'dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 b-restore root_guest b 'bash -s' <<'GUEST'
+record 0 b-restore root_guest b "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 path=/etc/ddns-go/config.yml
 test ! -e "$path"
@@ -339,7 +341,7 @@ test ! -e /etc/systemd/system/ddns-go.service.d/50-dotm-config.conf
 test "$(systemctl show -P UnitFileState ddns-go.service)" = disabled
 test "$(systemctl show -P ActiveState ddns-go.service)" = inactive
 umask 077
-dotm secret decrypt "$path.bak" -o "$path"
+dotm secret decrypt "$1" -o "$path"
 sha256sum "$path"
 GUEST
 cmp "$out/b-existing.stdout" "$out/b-restore.stdout"

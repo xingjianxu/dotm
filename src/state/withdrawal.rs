@@ -72,6 +72,7 @@ pub struct ManagedSnapshot {
     pub(crate) sync_baselines: super::sync::Baselines,
     pub(crate) pending_actions: Vec<crate::target::actions::PendingAction>,
     pub(crate) withdrawals: WithdrawalRecords,
+    pub(crate) original_operations: bool,
     pub(crate) deletion_intents: BTreeSet<PathBuf>,
     pub(crate) has_ordinary_deletions: bool,
     pub(crate) has_unfinished_apply: bool,
@@ -86,6 +87,7 @@ pub(crate) struct PamBlock {
 
 #[derive(Default)]
 pub(crate) struct WithdrawalRecords {
+    pub originals: BTreeMap<PathBuf, super::originals::Original>,
     pub fingerprints: BTreeMap<PathBuf, String>,
     pub pending: BTreeSet<PathBuf>,
     pub previous: BTreeMap<PathBuf, PreviousAttributes>,
@@ -125,7 +127,13 @@ impl StatePaths {
             let package_config_baselines = super::package_config::read(&transaction)?;
             let sync_baselines = super::sync::Baselines::read(&transaction)?;
             let disks = super::disks::History::read(&transaction)?;
-            let withdrawals = WithdrawalRecords::read(&transaction)?;
+            let mut withdrawals = WithdrawalRecords::read(&transaction)?;
+            withdrawals.originals = super::originals::read(&transaction, self)?;
+            let original_operations = table_exists(&transaction, "file_originals")?
+                && transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM file_originals WHERE status IN ('capturing', 'restoring', 'cleanup'))",
+                    [], |row| row.get(0),
+                )?;
             let mut deletion_intents = BTreeSet::new();
             let mut has_ordinary_deletions = false;
             if table_exists(&transaction, "deletion_intents")? {
@@ -158,6 +166,7 @@ impl StatePaths {
                 sync_baselines,
                 pending_actions,
                 withdrawals,
+                original_operations,
                 deletion_intents,
                 has_ordinary_deletions,
                 has_unfinished_apply,

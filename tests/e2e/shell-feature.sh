@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -166,7 +167,8 @@ bat --paging=never --color=never --style=plain "$fixture/probe.txt" | cmp - "$fi
 eza -1 "$fixture" | grep -Fx probe.txt
 printf '%s\n' probe enabled | fzf --filter=probe | grep -Fx probe
 GUEST
-    record 0 "$role-fish-resources" remote "admin-$role" 'bash -s' <<'GUEST'
+    payload=$(fixture_original_payload "$out/$role-first.stdout" /home/dotm_shell_default/.config/fish/conf.d/50-dotm.fish)
+    record 0 "$role-fish-resources" remote "admin-$role" "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 dir=/home/dotm_shell_default/.config/fish
 sudo -n bash -c '
@@ -174,11 +176,11 @@ sudo -n bash -c '
     dir=$1
     [[ $(stat -c "%a:%U" "$dir/conf.d/50-dotm.fish") == 600:dotm_shell_default ]]
     head -1 "$dir/conf.d/50-dotm.fish" | grep -Fx "# Managed by dotm (builtin/shell/fish)"
-    [[ $(stat -c "%a:%U" "$dir/conf.d/50-dotm.fish.bak") == 600:dotm_shell_default ]]
-    grep -Fx "set -gx DOTM_ORIGINAL retained" "$dir/conf.d/50-dotm.fish.bak"
+    [[ $(stat -c "%a:%U" "$2") == 600:root ]]
+    grep -Fx "set -gx DOTM_ORIGINAL retained" "$2"
     grep -Fx "set -gx DOTM_LOCAL retained" "$dir/conf.d/local.fish"
     grep -Fx "set -gx DOTM_USER retained" "$dir/config.fish"
-' bash "$dir"
+' bash "$dir" "$1"
 GUEST
     record 0 "$role-path" remote "admin-$role" 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -304,14 +306,15 @@ for role in a b; do
         record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm __target --mode apply --json'
     record 0 "$role-withdraw-fish" account_shell "$role" dotm_shell_default /usr/bin/fish
     record 0 "$role-withdraw-bash" account_shell "$role" dotm_shell_other /usr/bin/bash
-    record 0 "$role-withdraw-resources" remote "admin-$role" 'bash -s' <<'GUEST'
+    payload=$(fixture_original_payload "$out/$role-first.stdout" /home/dotm_shell_default/.config/fish/conf.d/50-dotm.fish)
+    record 0 "$role-withdraw-resources" remote "admin-$role" "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 for user in dotm_shell_default dotm_shell_other; do
     sudo -n test ! -e "/home/$user/.config/fish/conf.d/50-dotm.fish"
     sudo -n test ! -e "/home/$user/.config/fish/functions/take.fish"
 done
 dir=/home/dotm_shell_default/.config/fish
-sudo -n mv -- "$dir/conf.d/50-dotm.fish.bak" "$dir/conf.d/50-dotm.fish"
+sudo -n cp -- "$1" "$dir/conf.d/50-dotm.fish"
 sudo -n chown dotm_shell_default:dotm_shell_default "$dir/conf.d/50-dotm.fish"
 sudo -n chmod 0640 "$dir/conf.d/50-dotm.fish"
 [[ $(sudo -n stat -c '%a:%U:%G' "$dir/conf.d/50-dotm.fish") == 640:dotm_shell_default:dotm_shell_default ]]

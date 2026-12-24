@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -149,7 +150,9 @@ sysctl -n vm.swappiness vm.dirty_background_ratio
 GUEST
 }
 check_settings() {
-    root_guest "$1" "bash -s -- '$dropin' '$2'" <<'GUEST'
+    local payload
+    payload=$(fixture_original_payload "$out/$1-apply.stdout" /etc/hostname)
+    root_guest "$1" "bash -s -- '$dropin' '$2' '$payload'" <<'GUEST'
 set -euo pipefail
 [[ $(cat /proc/sys/kernel/hostname) == dotm-system-lab ]]
 [[ $(hostnamectl --static hostname) == dotm-system-lab ]]
@@ -159,7 +162,7 @@ set -euo pipefail
 [[ $(timedatectl show -p Timezone --value) == Asia/Shanghai ]]
 [[ $(stat -c '%a:%U:%G' /etc/hostname "$1" | sort -u) == 644:root:root ]]
 [[ $(stat -c '%U:%G' /etc/localtime) == root:root ]]
-cmp /etc/hostname.bak /var/tmp/dotm-system-before/hostname
+cmp "$3" /var/tmp/dotm-system-before/hostname
 GUEST
 }
 
@@ -190,7 +193,8 @@ for report in sys.argv[2:]:
 PY
 record 0 a-runtime check_settings a 10
 record 0 b-runtime check_settings b 27
-record 0 b-timezone-backup root_guest b 'cmp /etc/localtime.bak /var/tmp/dotm-system-before/tzfile'
+payload=$(fixture_original_payload "$out/b-apply.stdout" /etc/localtime)
+record 0 b-timezone-backup root_guest b "cmp '$payload' /var/tmp/dotm-system-before/tzfile"
 for role in a b; do
     record 0 "$role-unset-preset" root_guest "$role" 'dotm config unset host'
     record 0 "$role-before-repeat" snapshot "$role"
@@ -272,7 +276,8 @@ for role in a b; do
     if [[ $role == a ]]; then keep=/etc/localtime; fi
     frame withdrawal "$out/$role-withdrawal-preview.stdout" "$keep"
     record 0 "$role-withdraw" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
-    record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override' '$keep'" <<'GUEST'
+    payload=$(fixture_original_payload "$out/$role-apply.stdout" /etc/hostname)
+    record 0 "$role-restore" root_guest "$role" "bash -s -- '$dropin' '$override' '$keep' '$payload'" <<'GUEST'
 set -euo pipefail
 [[ ! -e /etc/hostname && ! -e $1 ]]
 if [[ -n $3 ]]; then
@@ -281,7 +286,7 @@ if [[ -n $3 ]]; then
 else
     [[ ! -e /etc/localtime && ! -L /etc/localtime ]]
 fi
-install -m 0644 /etc/hostname.bak /etc/hostname
+install -m 0644 "$4" /etc/hostname
 cp -a /var/tmp/dotm-system-before/localtime /etc/localtime
 rm -f -- "$2"
 hostnamectl --transient hostname ""
@@ -373,11 +378,12 @@ for role in a b; do
     record 0 "$role-baseline-after-plan" root_guest "$role" 'sha256sum /etc/{locale.conf,locale.gen,vconsole.conf,hosts} /usr/lib/locale/locale-archive'
     cmp "$out/$role-baseline-before-plan.stdout" "$out/$role-baseline-after-plan.stdout"
     record 0 "$role-baseline-apply" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/baseline.frame"
+    for file in locale.conf locale.gen vconsole.conf hosts; do
+        payload=$(fixture_original_payload "$out/$role-baseline-apply.stdout" "/etc/$file")
+        root_guest "$role" "cmp '$payload' '/var/tmp/dotm-system-before/$file'"
+    done
     record 0 "$role-baseline-runtime" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-for file in locale.conf locale.gen vconsole.conf hosts; do
-    cmp "/etc/$file.bak" "/var/tmp/dotm-system-before/$file"
-done
 locale -a | grep -qx de_DE.utf8
 env -u LANG -u LC_TIME sudo -n -iu runner env | grep -Fx LANG=de_DE.UTF-8
 getent -s files hosts 192.0.2.55 | grep -wF repo.lab
@@ -451,12 +457,12 @@ for role in a b; do
     record 0 "$role-baseline-withdraw-plan" root_guest "$role" '/usr/bin/dotm __target --mode plan --json' < "$out/baseline-withdrawal.frame"
     frame baseline-withdrawal "$out/$role-baseline-withdraw-plan.stdout"
     record 0 "$role-baseline-withdraw" root_guest "$role" '/usr/bin/dotm __target --mode apply --json' < "$out/baseline-withdrawal.frame"
+    for file in locale.conf locale.gen vconsole.conf hosts; do
+        payload=$(fixture_original_payload "$out/$role-baseline-apply.stdout" "/etc/$file")
+        root_guest "$role" "bash -ec 'test ! -e /etc/$file; install -m 0644 $payload /etc/$file'"
+    done
     record 0 "$role-baseline-restore" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
-for file in locale.conf locale.gen vconsole.conf hosts; do
-    test ! -e "/etc/$file"
-    install -m 0644 "/etc/$file.bak" "/etc/$file"
-done
 test ! -e /etc/modules-load.d/60-dotm-system.conf
 test ! -e /etc/sysctl.d/60-dotm-system.conf
 test -d /sys/module/dummy

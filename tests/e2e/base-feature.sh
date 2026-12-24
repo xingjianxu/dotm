@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config || ! -f $1/current/runner.pub ]]; then
@@ -113,7 +114,8 @@ for role in a b; do
     check_digest "$role-apply"
     record 0 "$role-tools" remote "$role" \
         "pacman -Q -- ${base_tools[*]} && sensors -v && smartctl --version"
-    record 0 "$role-effective" root_guest "$role" 'bash -s' <<'GUEST'
+    payload=$(fixture_original_payload "$out/$role-apply.stdout" /etc/ssh/sshd_config)
+    record 0 "$role-effective" root_guest "$role" "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 IFS=: read -r name pass uid gid comment account_home shell < <(getent passwd dotm_base)
 [[ $name == dotm_base && $uid == 29102 && $account_home == /home/dotm_base_home && $shell == /usr/bin/fish ]]
@@ -133,7 +135,7 @@ locale -a | grep -Fxi en_US.utf8
 for file in conf.d/50-dotm.fish functions/take.fish; do
     [[ $(stat -c '%a:%U' "$account_home/.config/fish/$file") == 600:dotm_base ]]
 done
-cmp /var/tmp/dotm-base-before/sshd_config /etc/ssh/sshd_config.bak
+cmp /var/tmp/dotm-base-before/sshd_config "$1"
 systemctl is-enabled --quiet sshd.service
 systemctl is-active --quiet sshd.service
 /usr/bin/sshd -T
@@ -205,7 +207,8 @@ for role in a b; do
     cat "$out/$role-withdraw.frame-header" "$out/withdraw.bundle" |
         record 0 "$role-withdraw" root_guest "$role" 'dotm __target --mode apply --json'
     check_digest "$role-withdraw"
-    record 0 "$role-restored" root_guest "$role" 'bash -s' <<'GUEST'
+    payload=$(fixture_original_payload "$out/$role-apply.stdout" /etc/ssh/sshd_config)
+    record 0 "$role-restored" root_guest "$role" "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 account=$(getent passwd dotm_base)
 [[ ${account##*:} == /usr/bin/bash ]]
@@ -223,7 +226,7 @@ for dest in /etc/hostname /etc/localtime /etc/locale.conf /etc/locale.gen; do
         cp -a -- "$source" "$dest"
     fi
 done
-cp -a -- /etc/ssh/sshd_config.bak /etc/ssh/sshd_config
+install -m "$(stat -c %a "$before/sshd_config")" "$1" /etc/ssh/sshd_config
 cmp "$before/sshd_config" /etc/ssh/sshd_config
 hostnamectl --no-ask-password --transient hostname ""
 locale-gen

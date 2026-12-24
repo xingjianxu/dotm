@@ -29,7 +29,7 @@ impl Identity {
         Ok(Self::from_metadata(&file.metadata()?))
     }
 
-    fn from_metadata(metadata: &Metadata) -> Self {
+    pub(crate) fn from_metadata(metadata: &Metadata) -> Self {
         let birth = metadata.created().ok().map(|time| {
             let (before_epoch, offset) = match time.duration_since(UNIX_EPOCH) {
                 Ok(duration) => (false, duration),

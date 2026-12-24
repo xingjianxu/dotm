@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# -ge 1 && $# -le 2 && -f $1/current/ssh_config ]] || {
@@ -128,7 +129,8 @@ for role in "${roles[@]}"; do
     [[ $role == b ]] || args=''
     record 0 "$role-takeover" on_a "dotm apply $args --json"
     record 0 "$role-response" check_response "$role" upstream-v1
-    record 0 "$role-backup" root_guest "$role" "sha256sum '$config_file.bak'; stat -c '%U %G %a' '$config_file'"
+    payload=$(fixture_original_payload "$out/$role-takeover.stdout" "$config_file")
+    record 0 "$role-backup" root_guest "$role" "sha256sum '$payload'; stat -c '%U %G %a' '$config_file'"
     test "$(awk 'NR==1 {print $1}' "$out/$role-vendor-before.stdout")" = "$(awk 'NR==1 {print $1}' "$out/$role-backup.stdout")"
     grep -Fx 'root root 644' "$out/$role-backup.stdout"
     record 0 "$role-vendor-after" root_guest "$role" "sha256sum '$vendor_unit'; systemctl cat caddy.service"
@@ -205,9 +207,10 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
     record 0 withdraw-keep root_guest b '/usr/bin/dotm __target --mode apply --json' < "$out/withdraw.frame"
     grep -Fq '"kept"' "$out/withdraw-keep.stdout"
-    record 0 restore root_guest b 'bash -s' <<'GUEST'
+    payload=$(fixture_original_payload "$out/b-takeover.stdout" "$config_file")
+    record 0 restore root_guest b "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
-install -m 0644 /etc/caddy/Caddyfile.bak /etc/caddy/Caddyfile
+install -m 0644 "$1" /etc/caddy/Caddyfile
 systemctl reload caddy.service
 curl -fsS http://127.0.0.1/ >/dev/null
 GUEST

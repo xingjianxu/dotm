@@ -264,7 +264,7 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
     let machine = root.join("machine.toml");
     let identity = age_workspace(root);
     let target = root.join("wifi.nmconnection");
-    let backup = root.join(".wifi.nmconnection.bak");
+    let mut backup = None;
     let previous = b"previous WIFI fixture";
     fs::write(&target, previous).unwrap();
     let declaration = format!(
@@ -312,16 +312,17 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
         if index == 0 {
             assert_eq!(
                 prepared.plan().resources[0].backup_path.as_ref(),
-                Some(&backup)
+                Some(&crate::apply::originals::preview_directory())
             );
             assert!(prepared.plan().resources[0].encrypted_backup());
         }
         let outcome = prepared.execute();
         assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan);
-        assert_eq!(
-            outcome.backups.get(&target),
-            (index == 0).then_some(&backup)
-        );
+        if index == 0 {
+            backup = outcome.backups.get(&target).cloned();
+        } else {
+            assert!(outcome.backups.is_empty());
+        }
         expected_file = format!("psk={expected_psk}\n");
         assert_eq!(fs::read_to_string(&target).unwrap(), expected_file);
         assert_eq!(
@@ -329,6 +330,7 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
             0o600
         );
     }
+    let backup = backup.unwrap();
     let encrypted = fs::read(&backup).unwrap();
     assert!(
         !encrypted
@@ -377,7 +379,23 @@ fn nm_psk_renders_valid_values_and_encrypts_the_hidden_backup() {
         }
         assert_eq!(fs::read_to_string(&target).unwrap(), expected_file);
     }
-    assert_eq!(fs::read(backup).unwrap(), encrypted);
+    assert_eq!(fs::read(&backup).unwrap(), encrypted);
+    put(root, HOST, "# withdraw");
+    let empty = build(root);
+    use crate::target::withdrawal::{Decision, Decisions, Resolution};
+    let prepared = apply::prepare_with_identity(&empty, &state, &machine, &identity).unwrap();
+    let candidate = &prepared.plan().delete_candidates[0];
+    assert!(candidate.original.as_ref().unwrap().unavailable.is_none());
+    let decisions =
+        Decisions::for_bundle(empty.sha256(), vec![candidate.confirm(Decision::Restore)]).unwrap();
+    let restored = prepared.execute_with_decisions(&decisions);
+    assert_eq!(restored.exit_code, 0, "{:?}", restored.plan);
+    assert!(matches!(
+        restored.withdrawals[&target],
+        Resolution::Restored
+    ));
+    assert_eq!(fs::read(&target).unwrap(), previous);
+    assert!(!backup.exists());
     assert!(!root.join(".wifi.nmconnection.bak.1").exists());
 }
 

@@ -157,7 +157,7 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 部署前检查 `dae0` 接口和 `daens` 网络命名空间是否与现有资源冲突，保留独立管理通道，并为使用其他命名空间的服务准备恢复方案。dae 2.1.3 恢复被内核锁定的旧 `daens` 挂载时，可能用 tmpfs 覆盖 `/run/netns`，导致同目录的其他条目在停止 dae 后仍不可见。[dae 命名空间恢复实现](https://github.com/daeuniverse/dae/blob/v2.1.3/control/netns_utils.go#L710-L770)
 
-首次覆盖未受管的 `/etc/dae/config.dae` 内容时，dotm 用工作区 age 公钥加密原件，在同目录创建 `.bak` 后缀备份，并报告实际路径。检查旧配置引用的文件和原有服务 drop-in，以便恢复原启动方式。
+首次接管已有 `/etc/dae/config.dae` 时，dotm 用工作区 age 公钥加密保存原件，并报告实际路径。检查旧配置引用的文件和原有服务 drop-in，以便恢复原启动方式。
 
 1. **撤回单项**。从分流、DNS、接口、节点或订阅中移除对应项。撤回继承的分流项时，在主机声明中用同一子键设为 `nil`，例如 `direct: { geoip: nil }`，保留其他分流项。至少保留一侧接口绑定以及一个节点或订阅。用 `geo_update: false` 停止定时更新，仍可手动启动更新服务。切换 `geo_data:` 时，先核对剩余规则在新来源中使用的分类。切换到其他数据源或移除最后一处内置 Geo 引用后，dotm 停止定时器，drop-in、更新脚本和更新单元文件进入删除候选。先预览再应用，服务重启时经 dae 的连接可能中断。先解除所有引用，再删除不用的 age 条目。保留旧配置恢复所需的数据，再处理其余删除候选。
 2. **撤回模块**。先撤回指向 dae 监听端口的 nftables 重定向。通过控制台或独立管理通道操作：若使用内置数据，先停用 `loyalsoldier-v2ray-rules-dat-update.timer`，并等待正在运行的更新服务结束。移除所有模块引用并显式声明 `systemd.disable "dae.service", scope: :system`（若曾启用内置数据，一并禁用更新定时器）。预览后应用，确认停止和关闭自启，再处理配置、规则数据、更新脚本、更新单元及 drop-in 的删除候选（若曾由旧版本生成 `/etc/systemd/system/dae.service.d/50-dotm-config.conf`，一并清理）。按原先的恢复计划检查加密备份及 `/etc/dae/persist.d/` 订阅缓存。确认无需恢复且没有其他消费者后，再按需清理 `/var/lib/loyalsoldier-v2ray-rules-dat/` 和含凭据的缓存。
@@ -178,4 +178,4 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 
 <!-- #endregion withdrawal -->
 
-[原位备份与删除候选](../target.md#backups) · [敏感备份解密](../secrets.md#secrets)
+[原件与删除候选](../target.md#backups) · [敏感备份解密](../secrets.md#secrets)

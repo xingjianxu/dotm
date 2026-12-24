@@ -77,7 +77,7 @@ use_feature "builtin/base", hostname: "wks-lab"
 
 <!-- #region withdrawal -->
 
-首次替换未受管的普通文件时，dotm 保留实际报告的同目录 `.bak` 或编号备份。接管前记录原有时区链接、账号属性和组，核对 sshd 原配置中的 `Include`、`Match` 和 drop-in。账号修改通过系统工具执行，dotm 不生成账号数据库文件的备份。
+首次接管时，dotm 将原件保存至目标端私有目录。接管前记录原有时区链接、账号属性和组，核对 sshd 原配置中的 `Include`、`Match` 和 drop-in。账号修改通过系统工具执行，dotm 不生成账号数据库文件的备份。
 
 1. 移除单个公钥或额外放行账号时更新其列表。主账号须保留至少一个有效公钥。要保留当前登录 shell 并解除回退登记，先应用 `as_login_shell: false`。
 2. 撤回整个 feature 时移除调用，预览文件删除候选。账号的授权文件随用户 DSL 管理，需要撤回时调整账号声明。已有账号、附加组、软件包、服务启用状态及生成的 locale archive 需按需另行处理。若 dotm 实际把主账号切换为 Fish，且账户身份和当前路径均未改变，撤回最后一条 shell 声明时会切回 `/usr/bin/bash`。

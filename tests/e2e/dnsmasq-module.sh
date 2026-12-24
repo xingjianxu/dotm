@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -76,13 +77,14 @@ assert host["packages"]["official"] == ["dnsmasq"], host
 config, = [change for change in host["changes"] if change["path"] == "/etc/dnsmasq.conf"]
 assert config["package_config_attributes_deferred"] is True, config
 PYTHON
-record 0 package-config-backup root_b 'test -f /etc/dnsmasq.conf.bak && systemctl is-active dnsmasq'
+payload=$(fixture_original_payload "$out/first-install.stdout" /etc/dnsmasq.conf)
+record 0 package-config-backup root_b "test -f '$payload' && systemctl is-active dnsmasq"
 record 0 versions root_b 'pacman -Q dnsmasq busybox ndisc6 ldns && uname -r'
 tar -C "$(dirname "$0")/dnsmasq" -cf - . | root_b "tar -xf - -C '$fixture'"
-record 0 isolate-lan root_b "bash '$fixture/lan.sh' && systemctl restart dnsmasq"
+record 0 isolate-lan root_b "bash '$fixture/lan.sh' '$payload' && systemctl restart dnsmasq"
 record 0 dns-plan on_a 'dotm plan --host lab --json'
 apply dns-apply
-record 0 service root_b "systemctl is-active dnsmasq && systemctl is-enabled dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak"
+record 0 service root_b "systemctl is-active dnsmasq && systemctl is-enabled dnsmasq && cmp '$fixture/prior.conf' '$payload'"
 query host-a router 127.0.0.1 nas.home.arpa A 192.0.2.40
 query host-aaaa router 127.0.0.1 nas.home.arpa AAAA 2001:db8::40
 query default-upstream router 127.0.0.1 public.example.test A 192.0.2.2
@@ -258,7 +260,7 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PY
 record 0 withdrawal root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 grep -Fq '"kept"' "$out/withdrawal.stdout"
-record 0 restored root_b "cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak && install -m 0644 /etc/dnsmasq.conf.bak /etc/dnsmasq.conf && dnsmasq --test && systemctl restart dnsmasq && systemctl is-active dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf && systemctl disable --now dnsmasq"
+record 0 restored root_b "cmp '$fixture/prior.conf' '$payload' && install -m 0644 '$payload' /etc/dnsmasq.conf && dnsmasq --test && systemctl restart dnsmasq && systemctl is-active dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf && systemctl disable --now dnsmasq"
 record 0 remove-lan root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 systemctl stop dotm-dnsmasq-upstream-{2,3}

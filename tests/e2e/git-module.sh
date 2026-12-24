@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -130,12 +131,6 @@ check_config() {
 set -euo pipefail
 shopt -s nullglob
 [[ $(stat -c '%a:%U' ~/.gitconfig) == 600:runner ]]
-backups=("$HOME"/.gitconfig.bak*)
-[[ ${#backups[@]} == 1 && ${backups[0]} == "$HOME/.gitconfig.bak" ]]
-mode=$(stat -c '%a' ~/.gitconfig.bak)
-(( (8#$mode & ~0640) == 0 ))
-[[ $(stat -c '%U' ~/.gitconfig.bak) == runner ]]
-cmp ~/.gitconfig.bak <(printf '[user]\n\tname = Before dotm\n')
 [[ $(git config --global --get user.name) == 'Runner "QA" # Test' ]]
 [[ $(git config --global --get user.email) == runner@example.org ]]
 [[ $(git config --global --get core.editor) == 'vim -n' ]]
@@ -160,13 +155,6 @@ set -euo pipefail
 umask 077
 shopt -s nullglob
 [[ $(stat -c '%a:%U' ~/.git-credentials) == 600:runner ]]
-backups=("$HOME"/.git-credentials.bak*)
-[[ ${#backups[@]} == 1 && ${backups[0]} == "$HOME/.git-credentials.bak" ]]
-if grep -aFq 'fixture-retired' ~/.git-credentials.bak; then
-    echo 'Credential backup contains plaintext' >&2
-    exit 1
-fi
-
 probe=$(mktemp -d)
 export XDG_CACHE_HOME="$probe/cache" XDG_CONFIG_HOME="$probe/config" GIT_TERMINAL_PROMPT=0
 trap 'git credential-cache exit; rm -rf -- "$probe"' EXIT
@@ -232,6 +220,12 @@ record 0 a-repeat-plan on_a 'dotm plan --json'
 record 0 b-repeat-plan root_guest b 'dotm __target --mode plan --json' < "$out/valid.frame"
 digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
+    config_report=$out/$role-first-apply.stdout
+    [[ $role == b ]] || config_report=$out/a-previous-module.stdout
+    git_payload=$(fixture_original_payload "$config_report" /home/runner/.gitconfig)
+    credentials_payload=$(fixture_original_payload "$out/$role-first-apply.stdout" /home/runner/.git-credentials)
+    record 0 "$role-original-config" root_guest "$role" "cmp '$git_payload' -" < <(printf '[user]\n\tname = Before dotm\n')
+    record 1 "$role-ciphertext" root_guest "$role" "grep -aFq fixture-retired '$credentials_payload'"
     record 0 "$role-effective" check_config "$role"
     record 0 "$role-credentials" check_credentials "$role"
     record 0 "$role-repeat-snapshot" snapshot "$role"
@@ -278,15 +272,18 @@ done
 for role in a b; do
     frame withdrawn "$out/$role-withdrawal-plan.stdout"
     record 0 "$role-withdrawal" root_guest "$role" 'dotm __target --mode apply --json' < "$out/withdrawn.frame"
+    credentials_payload=$(fixture_original_payload "$out/$role-first-apply.stdout" /home/runner/.git-credentials)
     record 0 "$role-check-backup-content" root_guest "$role" \
-        'bash -ec "dotm secret decrypt /home/runner/.git-credentials.bak | sha256sum"'
+        "bash -ec 'dotm secret decrypt $credentials_payload | sha256sum'"
     [[ $(cut -d' ' -f1 "$out/$role-check-backup-content.stdout") == $(printf '%s\n' 'https://retired:fixture-retired@git.example.org' | sha256sum | cut -d' ' -f1) ]]
     record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .git-credentials
-    record 0 "$role-restored" remote "$role" 'bash -s' <<'GUEST'
+    config_report=$out/$role-first-apply.stdout
+    [[ $role == b ]] || config_report=$out/a-previous-module.stdout
+    git_payload=$(fixture_original_payload "$config_report" /home/runner/.gitconfig)
+    record 0 "$role-copy-original" root_guest "$role" "bash -ec 'test ! -e /home/runner/.gitconfig; install -o runner -g runner -m 0600 $git_payload /home/runner/.gitconfig'"
+    record 0 "$role-restored" remote "$role" 'bash -s'  <<'GUEST'
 set -euo pipefail
 umask 077
-test ! -e ~/.gitconfig
-mv ~/.gitconfig.bak ~/.gitconfig
 test "$(git config --global --get user.name)" = "Before dotm"
 [[ $(stat -c '%a:%U' ~/.git-credentials) == 600:runner ]]
 cmp ~/.git-credentials <(printf '%s\n' 'https://retired:fixture-retired@git.example.org')

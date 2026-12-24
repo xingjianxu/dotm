@@ -23,6 +23,7 @@ pub(crate) mod inspect;
 mod installation;
 pub(crate) mod login_shells;
 mod migration;
+pub(crate) mod originals;
 pub(crate) mod package_config;
 pub(crate) mod sync;
 mod withdrawal;

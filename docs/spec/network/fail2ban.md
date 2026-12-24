@@ -64,7 +64,7 @@ use_module "network/fail2ban", sshd: { enabled: true, ignore_ips: "192.0.2.10" }
 
 <!-- #region withdrawal -->
 
-首次替换已有的同名受管文件时，dotm 生成 `.bak` 或顺延编号的原位备份。接管前检查 `jail.local`、`jail.d` 和本地过滤器、动作覆盖。较晚加载的 `.local` 片段可影响实际选项。将部署来源和管理地址加入豁免列表，保留 SSH 会话或控制台，并用独立连接验证。
+首次接管已有的同名文件时，dotm 保存原件。接管前检查 `jail.local`、`jail.d` 和本地过滤器、动作覆盖。较晚加载的 `.local` 片段可影响实际选项。将部署来源和管理地址加入豁免列表，保留 SSH 会话或控制台，并用独立连接验证。
 
 1. 停用单个 jail 时声明 `sshd: { enabled: false }` 后应用。用 `fail2ban-client status` 和 `nft list ruleset` 确认 jail 和对应规则已退出。
 2. 撤回整个模块时移除声明，并按预览确认删除 `/etc/fail2ban/jail.d/50-dotm-sshd.local`。按需校验后重载 Fail2Ban，以加载剩余的本地 jail。用完服务时显式禁用和停止，已安装的包可另行处理。

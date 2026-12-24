@@ -168,6 +168,8 @@ write_config false 1 "$spare_entry" nil
 printf '%s\r\n' "$wifi_passphrase" | record 0 secret-set on_a 'dotm secret encrypt secrets/arch-wifi.age'
 plan 0 initial-plan
 apply 0 initial-apply
+spare_backup=$(jq -er --arg path "$spare" '.hosts[0].changes[] | select(.path == $path) | .actual_backup_path' "$out/initial-apply.stdout")
+wifi_backup=$(jq -er --arg path "$wifi" '.hosts[0].changes[] | select(.path == $path) | .actual_backup_path' "$out/initial-apply.stdout")
 record 0 b-service root_b "bash -ec 'systemctl is-enabled $service && systemctl is-active $service &&
     pacman -Q networkmanager && nmcli --version'"
 record 0 b-dhcp root_b "bash '$fixture/guest.sh' wait-dhcp"
@@ -178,14 +180,14 @@ nmcli -g NAME connection show | grep -Fx radio
 active=$(nmcli -g NAME connection show --active)
 if grep -Ex 'lan|radio' <<< "$active"; then exit 1; fi
 GUEST
-record 0 b-backups root_b "bash -se -- '$keyfiles' '$fixture'" <<'GUEST'
+record 0 b-backups root_b "bash -se -- '$keyfiles' '$fixture' '$spare_backup' '$wifi_backup'" <<'GUEST'
 set -euo pipefail
-keyfiles=$1 fixture=$2
-cmp "$keyfiles/.50-dotm-spare.nmconnection.bak.1" "$fixture/spare"
-stat -c '%U:%G:%a' "$keyfiles/.50-dotm-spare.nmconnection.bak.1" | grep -Fx root:root:600
+keyfiles=$1 fixture=$2 spare_backup=$3 wifi_backup=$4
+cmp "$spare_backup" "$fixture/spare"
+stat -c '%U:%G:%a' "$spare_backup" | grep -Fx root:root:600
 grep -Fxq 'older backup kept intact' "$keyfiles/.50-dotm-spare.nmconnection.bak"
-grep -aFxq 'age-encryption.org/v1' "$keyfiles/.50-dotm-radio.nmconnection.bak"
-cmp <(dotm secret decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak") "$fixture/wifi"
+grep -aFxq 'age-encryption.org/v1' "$wifi_backup"
+cmp <(dotm secret decrypt "$wifi_backup") "$fixture/wifi"
 for name in spare radio; do
     test ! -e "$keyfiles/50-dotm-$name.nmconnection.bak"
     stat -c '%U:%G:%a' "$keyfiles/50-dotm-$name.nmconnection" | grep -Fx root:root:600
@@ -259,11 +261,11 @@ nmcli connection reload
 profiles=$(nmcli -g NAME,FILENAME connection show)
 if grep -E 'dnm-previous-(spare|wifi)|50-dotm-.*\.nmconnection' <<< "$profiles"; then exit 1; fi
 GUEST
-record 0 b-restore root_b "bash -se -- '$keyfiles' '$fixture'" <<'GUEST'
+record 0 b-restore root_b "bash -se -- '$keyfiles' '$fixture' '$spare_backup' '$wifi_backup'" <<'GUEST'
 set -euo pipefail
-keyfiles=$1 fixture=$2
-install -m 0600 "$keyfiles/.50-dotm-spare.nmconnection.bak.1" "$keyfiles/50-dotm-spare.nmconnection"
-dotm secret decrypt "$keyfiles/.50-dotm-radio.nmconnection.bak" -o "$keyfiles/50-dotm-radio.nmconnection"
+keyfiles=$1 fixture=$2 spare_backup=$3 wifi_backup=$4
+install -m 0600 "$spare_backup" "$keyfiles/50-dotm-spare.nmconnection"
+dotm secret decrypt "$wifi_backup" -o "$keyfiles/50-dotm-radio.nmconnection"
 cmp "$keyfiles/50-dotm-spare.nmconnection" "$fixture/spare"
 cmp "$keyfiles/50-dotm-radio.nmconnection" "$fixture/wifi"
 nmcli connection reload
