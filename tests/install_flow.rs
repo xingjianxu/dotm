@@ -803,7 +803,7 @@ fn preview_rebuilds_btrfs_root_subvolume_inside_a_retained_parent() {
 }
 
 #[test]
-fn resume_after_configure_requires_the_same_private_key_and_mode() {
+fn resume_validates_the_private_key_before_writing_to_a_prepared_target() {
     let site = Workspace::new();
     let inputs = site.unpack_preflight("");
     let identity = site.path().join("original-identity");
@@ -845,7 +845,7 @@ runpy.run_path(script, run_name="__main__")
     )
     .unwrap();
 
-    let preflight = |level: &str| {
+    let preflight = |level: &str, disks_complete: &str| {
         Command::new(&site.bash)
             .env("PATH", site.path().join("bin"))
             .args([
@@ -855,6 +855,7 @@ INSTALL_DIR=${1%/*}
 source "$INSTALL_DIR/preflight.sh"
 source "$1"
 INSTALL_LEVEL=$4
+REINSTALL_COMPLETE=$5
 INSTALL_IDENTITY=$2
 CLEANUP_TEMP=$3
 REINSTALL_MOUNT_ACTION=(rebuild)
@@ -878,23 +879,28 @@ install_preflight_key
             .arg(&identity)
             .arg(&mount)
             .arg(level)
+            .arg(disks_complete)
             .output()
             .unwrap()
     };
 
-    checked(preflight("2"));
-    rejected(preflight("3"), "工作区私钥");
+    checked(preflight("2", "0"));
+    checked(preflight("2", "1"));
+    rejected(preflight("3", "1"), "工作区私钥");
     assert!(!target.exists());
     fs::write(&target, b"another synthetic identity").unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    rejected(preflight("3"), "工作区私钥");
+    checked(preflight("2", "0"));
+    rejected(preflight("2", "1"), "工作区私钥");
+    rejected(preflight("3", "1"), "工作区私钥");
     assert_eq!(fs::read(&target).unwrap(), b"another synthetic identity");
     fs::write(&target, fs::read(&identity).unwrap()).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
-    rejected(preflight("3"), "工作区私钥");
+    rejected(preflight("3", "1"), "工作区私钥");
     assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
-    checked(preflight("3"));
+    checked(preflight("2", "1"));
+    checked(preflight("3", "1"));
 }
 
 #[test]
