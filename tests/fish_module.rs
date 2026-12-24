@@ -591,7 +591,23 @@ fn builtin_shell_uses_fish_module_for_the_login_shell_and_interactive_setup() {
         .collect();
     assert_eq!(
         packages,
-        ["bat", "eza", "fd", "fish", "fzf", "ripgrep", "zoxide"].into()
+        [
+            "bat",
+            "bind",
+            "btop",
+            "eza",
+            "fd",
+            "fish",
+            "fzf",
+            "inetutils",
+            "iperf3",
+            "nmap",
+            "ripgrep",
+            "usbutils",
+            "wget",
+            "zoxide",
+        ]
+        .into()
     );
     for item in evaluation.declarations.iter().filter(|item| {
         matches!(item.kind.as_str(), "login_shell" | "file") || item.arguments == [json!("fish")]

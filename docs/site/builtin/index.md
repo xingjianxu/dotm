@@ -22,7 +22,7 @@ const builtinFeatures = [
     name: 'shell',
     link: '/builtin/features/shell.html',
     scope: 'user',
-    pkg: 'fish、ripgrep、fd、fzf、bat、eza、zoxide',
+    pkg: 'fish、ripgrep、fd、fzf、bat、eza、zoxide、bind、btop、inetutils、iperf3、nmap、usbutils、wget',
     pkgSource: 'official',
     summary: '组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。',
     targets: '~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish',
@@ -393,7 +393,7 @@ use_module "network/ssh",
 
 ### 迁移 `system/shell`
 
-原内置模块 `system/shell` 已移除。在原主机或工作区 feature 中，用 [`packages`](../ruby-api.md#软件包与系统账号) 声明需要的工具。原来使用默认清单时，写成以下声明。
+原内置模块 `system/shell` 已移除。若同一主机已使用 `builtin/shell` 的默认包清单，可删除旧模块调用，七个工具会由 feature 安装。只需要原工具清单的主机可用 [`packages`](../ruby-api.md#软件包与系统账号) 声明。
 
 ```ruby
 packages %w[bind btop inetutils iperf3 nmap usbutils wget]

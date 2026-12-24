@@ -2774,7 +2774,7 @@
       "name": "shell",
       "scope": "user",
       "summary": "组合 Fish、ripgrep、fzf 和 zoxide 等命令行工具。",
-      "packages": "fish、ripgrep、fd、fzf、bat、eza、zoxide",
+      "packages": "fish、ripgrep、fd、fzf、bat、eza、zoxide、bind、btop、inetutils、iperf3、nmap、usbutils、wget",
       "package_source": "official",
       "targets": [
         "~/.config/fish/conf.d/50-dotm.fish",
