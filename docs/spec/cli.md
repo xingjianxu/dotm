@@ -72,6 +72,8 @@ dotm ports get sshd --host lab
 |---|---|
 | `build` | 离线读取当前工作区，构建每台指定主机的包并写入本地包缓存目录。省略主机选择时按本机配置选择规则构建当前主机。结果包含路径和 SHA-256。 |
 | `check [-H <名称> ... \| --all] [--build] [--strict] [--json]` | 读取当前工作区并离线检查主机声明及敏感项。默认检查全部逻辑主机，详见[离线检查](#check)。 |
+| `dotm networks [-H <名称> ... \| --all] [--explain] [--json]` | 在发起端离线求值并输出脱敏的网络拓扑、派生属性与（可选）模块推导说明。 |
+| `dotm networks get <属性路径> [-H <名称>] [--json]` | 在发起端离线读取指定主机的单个网络属性值（如 `lan.interface`、`pnet.subnets`）。 |
 | `dotm ports [-H <名称> ... \| --all] [--json]` | 在发起端按参数顺序离线求值并列出端口表。工作区与默认主机的选择规则同 `build`，无需连接目标端或生成配置包。 |
 | `dotm ports get <名称> [-H <名称>] [--json]` | 在发起端离线读取指定主机的单个生效端口值。工作区与默认主机的选择规则同 `build`。 |
 | `dotm builtin [list] [--kind all\|module\|feature] [--scope system\|user] [--filter <关键词>] [--json]` | 从已安装的静态目录读取内置单元，按名称排序。可按类型、固有作用域及关键词筛选。 |

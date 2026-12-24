@@ -13,7 +13,7 @@ use dotm::target::inspect::InspectMode;
 use crate::output::{self, Color, IconMode, Output, Tone};
 use crate::{
     builtin_cli, check_cli, completion_cli, disk_cli, doctor_cli, env_cli, import_cli, init_cli,
-    install_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
+    install_cli, networks_cli, plan_cli, ports_cli, repo_cli, secret_cli, status_cli, sync_cli,
 };
 
 #[derive(Parser)]
@@ -56,6 +56,8 @@ pub(super) enum Command {
     Builtin(builtin_cli::BuiltinArgs),
     /// 离线检查配置工作区
     Check(check_cli::CheckArgs),
+    /// 列出或查询当前工作区网络拓扑与派生属性
+    Networks(networks_cli::NetworksArgs),
     /// 列出或查询当前工作区端口
     Ports(ports_cli::PortsArgs),
     /// 初始化本机磁盘、生成磁盘脚本或准备 Arch 软件包
@@ -453,6 +455,7 @@ pub(super) fn report_error(arguments: &[OsString], error: clap::Error) -> io::Re
                     writeln!(io::stderr().lock(), "用法: {usage}")?;
                     return Ok(2);
                 }
+                "networks" if !requests_json(arguments) => return networks_cli::usage_error(),
                 "ports" if !requests_json(arguments) => return ports_cli::usage_error(),
                 "plan" | "apply" => {
                     let command = root.find_subcommand_mut(name).expect("matched subcommand");
