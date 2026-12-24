@@ -880,8 +880,12 @@ fn secret_cli_uses_local_ciphertext_paths_with_the_selected_workspace_key() {
 
     let mut command = site.command(&["secret", "decrypt", "-i", IDENTITY]);
     let output = command.current_dir(&outside).arg(&file).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(output.stdout, b"edited");
-    success(output);
 
     let preview = site.ok(&["secret", "key", "rotate", "-i", IDENTITY, "--dry-run"]);
     let preview = String::from_utf8(preview.stdout).unwrap();
