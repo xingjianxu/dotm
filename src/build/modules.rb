@@ -1,7 +1,7 @@
 module Dotm
-  ModuleCall = Data.define(:site, :feature_calls, :parent, :parent_user, :arguments, :workspace_callers) do
+  ModuleCall = Data.define(:site, :feature_calls, :parent, :parent_user, :arguments, :workspace_callers, :generated) do
     def host?
-      parent.nil? && feature_calls.empty?
+      !generated && parent.nil? && feature_calls.empty?
     end
 
     def origin
@@ -277,7 +277,7 @@ module Dotm
     def resolve_call_outputs(key)
       resolved = @calls.fetch(key).map do |call|
         args = call.arguments.transform_values { |value| resolve_output_value(value) }
-        ModuleCall.new(call.site, call.feature_calls, call.parent, call.parent_user, args, call.workspace_callers)
+        ModuleCall.new(call.site, call.feature_calls, call.parent, call.parent_user, args, call.workspace_callers, call.generated)
       end
       @calls[key] = resolved
     end

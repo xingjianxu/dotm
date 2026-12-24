@@ -17,7 +17,7 @@ module Dotm
     INPUT_CLASSES = [IO.singleton_class, File, File.singleton_class, FileTest, FileTest.singleton_class,
       File::Stat, File::Stat.singleton_class, Dir, Dir.singleton_class, Process.singleton_class].freeze
 
-    attr_reader :host, :workspace, :modules, :ports
+    attr_reader :host, :workspace, :modules, :ports, :networks
 
     def initialize(host, entry_path, missing_entry_path, mode, builtin_root, feature = nil, user = nil)
       @host = host
@@ -33,6 +33,7 @@ module Dotm
       @builtin_definitions = {}
       @modules = Modules.new(self)
       @ports = PortRegistry.new(self)
+      @networks = Networks::Registry.new(self)
       @inspect_imports = mode == "import"
       @compile_disks = mode == "build"
       @install_connections = {} if mode == "install"
@@ -69,6 +70,9 @@ module Dotm
           )
           Context.new(self, @entry, @initial_calls, resolved_user, {}, unit_scope: analysis[:scope]).evaluate
         end
+        networks.resolve!
+        networks.validate!
+        networks.compile!
         modules.evaluate
         declare_account_sudo
         declare_account_ssh
