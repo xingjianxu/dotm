@@ -84,7 +84,7 @@ done
 record 0 a-package remote a 'pacman -Q easytier-core && easytier-core --version'
 record 0 b-package remote b 'pacman -Q easytier-core && easytier-core --version'
 cmp "$out/a-package.stdout" "$out/b-package.stdout"
-record 0 b-install-probe-client root_guest b 'pacman -S --needed --noconfirm easytier-cli'
+record 0 b-cli-package remote b 'pacman -Q easytier-cli && easytier-cli --version'
 
 wait_address() {
     remote "$1" "for i in {1..25}; do ip -4 -o addr show | grep -Fq ' $2/24 ' && exit 0; sleep 1; done; ip -4 address; exit 1"
@@ -203,7 +203,7 @@ config = "/etc/easytier/config.toml"
 change = next(change for change in host("lab-plan")["changes"] if change["path"] == config)
 content = next(diff for diff in change["diff"] if diff["attribute"] == "content")
 assert content["after"] == "redacted", content
-assert host("lab-plan")["packages"]["official"] == ["easytier-core"], host("lab-plan")
+assert host("lab-plan")["packages"]["official"] == ["easytier-cli", "easytier-core"], host("lab-plan")
 assert change["package_config_attributes_deferred"] is True, change
 for label in ("running-bad-apply", "empty-key-apply"):
     assert any(error.get("path") == config and "validation failed" in error["message"] and

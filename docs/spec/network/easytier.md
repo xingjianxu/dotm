@@ -24,7 +24,7 @@ use_module "network/easytier",
 | `dhcp:` | `Boolean` | 由 `ipv4:` 决定 | 省略静态地址时默认由 EasyTier 分配地址。显式传 `false` 时须提供静态地址。静态地址与 `true` 互斥。 |
 | `peers:` | `String \| Array<String> \| nil` | `nil` | 初始对等节点，按首见顺序去重。可用 `nil` 清空继承值。 |
 | `listeners:` | `String \| Array<String> \| nil` | `nil` | 模块配置的数据监听，去重后按地址字符串排序。可用 `nil` 清空继承值。 |
-| `package:` | `String \| nil` | `"easytier-core"` | 接受官方包名 `"easytier-core"`。传 `nil` 跳过安装，由目标机提供兼容的 `/usr/bin/easytier-core` 和 `easytier.service`，并准备该单元所用的账号和组。验收基线为 Arch `easytier-core 2.6.4-9`。 |
+| `package:` | `String \| nil` | `"easytier-core"` | 接受官方包名 `"easytier-core"`。非 `nil` 时同时安装 `easytier-core` 与 `easytier-cli`；传 `nil` 跳过安装，由目标机提供兼容的 `/usr/bin/easytier-core`、`/usr/bin/easytier-cli` 和 `easytier.service`，并准备该单元所用的账号和组。验收基线为 Arch `easytier-core 2.6.4-9` 与对应的 `easytier-cli`。 |
 | `extra_config:` | `String \| Array<String> \| nil` | `nil` | TOML `[flags]` 末尾的白名单项。支持空行、整行注释、布尔与十进制整数赋值。 |
 
 ### 对等节点和监听地址
@@ -47,7 +47,7 @@ use_module "network/easytier",
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| 官方包 `easytier-core` | — | `package:` 非 `nil` | 提供核心程序、服务账号及 systemd 单元。 |
+| 官方包 `easytier-core`、`easytier-cli` | — | `package:` 非 `nil` | 分别提供核心程序/服务账号与 CLI 管理工具；`easytier.service` 由 `easytier-core` 提供。 |
 | `/etc/easytier/config.toml` | 继承目标机属性 | 始终声明 | 完整组网配置，关联选定的 `easytier-core` 包与 `easytier.service`，含 `rpc_portal` 限制及目标端解密的密钥。 |
 | `easytier.service` | Arch 包提供的 `easytier` 账号 | 始终声明 | 直接沿用包单元开机自启并运行；通过 `try_restart_on:` 监听 `/etc/easytier/config.toml` 内容变更后自动执行 `systemctl try-restart`。 |
 

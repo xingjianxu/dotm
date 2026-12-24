@@ -7,7 +7,7 @@
   scope="system"
   call='use_module "network/easytier", ...'
   path="builtin/modules/network/easytier/module.rb"
-  pkg="easytier-core"
+  pkg="easytier-core, easytier-cli"
   pkg-source="official"
   validate="easytier-core --check-config"
   targets="/etc/easytier/config.toml"
