@@ -28,6 +28,7 @@ export default defineConfig({
           { text: '常见场景与示例', link: '/examples' },
           { text: '从 Arch LiveCD 安装', link: '/install' },
           { text: '离线分区与 Snapper', link: '/disks' },
+          { text: '网络声明 DSL', link: '/networks' },
           { text: '导入现有配置', link: '/import' },
           { text: '敏感配置与密钥管理', link: '/secrets' },
         ],

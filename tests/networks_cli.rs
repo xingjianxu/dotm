@@ -1,0 +1,180 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+use test_workspace::put;
+
+fn router_workspace() -> TempDir {
+    let workspace = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/ros.rb",
+        r#"
+networks do
+  router
+
+  endpoint :onu, "192.168.1.1", via: :wan
+
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24", name: :main, primary: true
+    address "10.20.30.1/24", name: :vpro
+    dhcp 50..220, lease: "24h"
+    ra :stateless
+  end
+
+  wan :wan, interface: "enp1s0" do
+    ipv4 :manual
+    address "192.168.1.2/24"
+    ipv6 :disabled
+  end
+
+  pppoe :isp, over: :wan do
+    username_secret "SUPER_SECRET_USER.age"
+    password_secret "SUPER_SECRET_PASS.age"
+    delegate :lan, subnet_id: 0
+  end
+
+  easytier :pnet do
+    interface "et0"
+    address "10.144.144.1/24"
+    network_name "home-mesh"
+    network_key_secret "SUPER_SECRET_ET.age"
+    peer "tcp://peer.example:11010"
+    remote_subnet "10.200.0.0/16"
+  end
+
+  dns do
+    nameservers "127.0.0.1"
+    upstream :isp
+    domain "home.arpa"
+  end
+
+  firewall do
+    masquerade :lan, to: :isp
+    masquerade :lan, to: :onu
+    masquerade :lan, to: :pnet
+    forward :lan, to: :isp, ipv6: true
+  end
+
+  proxy :dae do
+    lan :lan
+    wan :auto, :isp
+    direct :pnet
+    dns :local
+    node_secrets "SUPER_SECRET_DAE.age"
+  end
+end
+"#,
+    );
+    put(
+        workspace.path(),
+        "hosts/plain.rb",
+        "default_user \"alice\", nopasswd: false\n",
+    );
+    workspace
+}
+
+#[test]
+fn networks_cli_prints_summary_explain_and_redacted_json() {
+    let workspace = router_workspace();
+
+    let text = test_workspace::dotm(workspace.path())
+        .args(["networks", "--host", "ros", "--explain"])
+        .output()
+        .unwrap();
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("主机 ros"), "{stdout}");
+    assert!(stdout.contains("角色: router"), "{stdout}");
+    assert!(stdout.contains("lan (lan)  接口=enp2s0"), "{stdout}");
+    assert!(stdout.contains("pnet  接口=et0"), "{stdout}");
+    assert!(stdout.contains("生成模块与推导:"), "{stdout}");
+    assert!(stdout.contains("network/networkmanager"), "{stdout}");
+    assert!(stdout.contains("network/dae"), "{stdout}");
+    assert!(!stdout.contains("SUPER_SECRET"), "secret leaked:\n{stdout}");
+
+    let json_out = test_workspace::dotm(workspace.path())
+        .args(["networks", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let raw_json = String::from_utf8_lossy(&json_out.stdout);
+    assert!(
+        !raw_json.contains("SUPER_SECRET"),
+        "secret leaked in JSON:\n{raw_json}"
+    );
+    let parsed: Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["command"], "networks");
+    assert_eq!(parsed["exit_code"], 0);
+    let hosts = parsed["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 2);
+    let ros = hosts.iter().find(|h| h["host"] == "ros").unwrap();
+    assert_eq!(ros["networks"]["router"], true);
+    let plain = hosts.iter().find(|h| h["host"] == "plain").unwrap();
+    assert!(plain["networks"].is_null());
+}
+
+#[test]
+fn networks_get_reads_scalar_and_array_properties_and_handles_errors() {
+    let workspace = router_workspace();
+
+    for (path, expected) in [
+        ("lan.interface", "enp2s0\n"),
+        ("lan.ipv4.subnet", "192.168.10.0/24\n"),
+        ("lan.addresses.vpro.cidr", "10.20.30.1/24\n"),
+        ("onu.address", "192.168.1.1\n"),
+        ("pnet.subnets", "10.144.144.0/24\n10.200.0.0/16\n"),
+    ] {
+        let out = test_workspace::dotm(workspace.path())
+            .args(["networks", "get", path, "-H", "ros"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{path}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{path}");
+    }
+
+    let json_get = test_workspace::dotm(workspace.path())
+        .args(["networks", "get", "pnet.subnets", "-H", "ros", "--json"])
+        .output()
+        .unwrap();
+    assert!(json_get.status.success());
+    let parsed: Value = serde_json::from_slice(&json_get.stdout).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["command"], "networks_get");
+    assert_eq!(
+        parsed["value"],
+        serde_json::json!(["10.144.144.0/24", "10.200.0.0/16"])
+    );
+
+    // missing property -> exit code 1
+    let missing = test_workspace::dotm(workspace.path())
+        .args(["networks", "get", "missing.interface", "-H", "ros"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+
+    // invalid path -> exit code 2
+    let invalid = test_workspace::dotm(workspace.path())
+        .args(["networks", "get", "..bad", "-H", "ros", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    let err_json: Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(err_json["command"], "networks_get");
+    assert_eq!(err_json["status"], "error");
+}

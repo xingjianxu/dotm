@@ -8,6 +8,8 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 用统一端口表让服务、防火墙和跨主机客户端引用同一个端口名。部署前运行 `dotm ports --host lab` 可离线查看生效值、占用状态和声明来源，发现同一主机已登记的端口声明之间的冲突。外部脚本可用 `dotm ports get <name>` 读取单个端口的生效值。[端口表 DSL](docs/spec/declarations.md#ports)
 
+用 `networks` 高级声明式 DSL 统一描述拓扑、DHCP/DNS/RA、PPPoE、EasyTier、防火墙与 `proxy :dae`，并通过 `dotm networks --explain` 和 `dotm networks get <属性路径>` 离线查询脱敏快照。[网络声明 DSL](docs/spec/networks.md)
+
 将磁盘布局写在主机配置中，用 `dotm disk provision` 预览和重建本机硬盘，或用 `dotm disk script` 生成独立脚本，在离线安装环境中分区、格式化、挂载、导出 fstab 和配置 Snapper。日常部署用同一份声明管理 `/etc/fstab` 和数据盘挂载。[磁盘布局与挂载指南](https://xingjianxu.github.io/dotm/disks.html)
 
 使用 `use_module "@/git", editor: "nvim"` 启用配置单元。多处引用同一个 module 时，dotm 为每台主机上的每个目标用户合并参数。[Module 规则和示例](docs/spec/declarations.md#modules)

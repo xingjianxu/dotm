@@ -84,6 +84,7 @@ module Dotm
         default_user: default_user,
         declarations: @declarations,
         ports: port_entries,
+        networks: networks.snapshot,
         active_features: @active_features.keys,
         workspace_module_entries: @inspect_imports ? @unit_entries.values.filter_map { |entry|
           entry.path if entry.path.start_with?("modules/")

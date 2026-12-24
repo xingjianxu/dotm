@@ -21,6 +21,7 @@ mod import_cli;
 mod init_cli;
 mod inspect_cli;
 mod install_cli;
+mod networks_cli;
 mod output;
 mod plan_cli;
 mod ports_cli;
@@ -91,6 +92,7 @@ fn run() -> io::Result<u8> {
         Command::Build(options) => run_build(options, &ctx),
         Command::Builtin(options) => builtin_cli::run(options, &ctx),
         Command::Check(options) => check_cli::run(options, &ctx),
+        Command::Networks(options) => networks_cli::run(options, &ctx),
         Command::Ports(options) => ports_cli::run(options, &ctx),
         Command::Disk(command) => disk_cli::run(command, &ctx),
         Command::Installer(command) => install_cli::run(command, &ctx),

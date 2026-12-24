@@ -1336,3 +1336,184 @@ end
         &["only one easytier network is supported per host"],
     );
 }
+
+#[test]
+fn ros_networks_dsl_matches_handwritten_modules_resource_set() {
+    let dsl_ws = fixture(
+        r#"
+networks do
+  router
+  endpoint :onu, "192.168.1.1", via: :wan
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24", primary: true
+    dhcp 50..220, lease: "24h"
+    ra :stateless
+  end
+  wan :wan, interface: "enp1s0" do
+    ipv4 :manual
+    address "192.168.1.2/24"
+    ipv6 :disabled
+  end
+  pppoe :isp, over: :wan do
+    username_secret "isp/user.age"
+    password_secret "isp/pass.age"
+    delegate :lan, subnet_id: 0
+  end
+  easytier :pnet do
+    interface "et0"
+    address "10.144.144.1/24"
+    network_name "home-mesh"
+    network_key_secret "et/key.age"
+    peer "tcp://peer.example:11010"
+    remote_subnet "10.200.0.0/16"
+  end
+  dns do
+    nameservers "127.0.0.1"
+    upstream :isp
+    domain "home.arpa"
+  end
+  firewall do
+    masquerade :lan, to: :isp
+    masquerade :lan, to: :onu
+    masquerade :lan, to: :pnet
+    forward :lan, to: :isp, ipv6: true
+  end
+  proxy :dae do
+    lan :lan
+    wan :auto, :isp
+    direct :pnet
+    dns :local
+    node_secrets "dae/node.age"
+  end
+end
+"#,
+        &[],
+    );
+
+    let legacy_ws = fixture(
+        r#"
+use_module "network/networkmanager",
+  connections: {
+    lan: {type: :ethernet, interface: "enp2s0", ipv4: {method: :manual, addresses: ["192.168.10.1/24"]}, ipv6: {method: :auto}},
+    wan: {type: :ethernet, interface: "enp1s0", ipv4: {method: :manual, addresses: ["192.168.1.2/24"]}, ipv6: {method: :disabled}}
+  },
+  static_nameservers: ["127.0.0.1"]
+
+use_module "network/pppoe",
+  name: "isp",
+  interface: "enp1s0",
+  ifname: "ppp0",
+  username_secret: "isp/user.age",
+  password_secret: "isp/pass.age",
+  use_peer_dns: :file,
+  dhcpv6_pd: {downstream: {"enp2s0" => 0}}
+
+use_module "network/easytier",
+  interface: "et0",
+  network_name: "home-mesh",
+  network_key_secret: "et/key.age",
+  ipv4: "10.144.144.1/24",
+  peers: ["tcp://peer.example:11010"]
+
+use_module "network/dnsmasq",
+  role: :router,
+  dhcp_authoritative: true,
+  domain: "home.arpa",
+  resolv_file: module_output("network/pppoe", :dns_resolv_file),
+  pools: {
+    lan: {
+      interface: "enp2s0",
+      ipv4: {subnet: "192.168.10.0/24", start: "192.168.10.50", end: "192.168.10.220", lease_time: "24h"},
+      ipv6: {prefix: :interface, mode: :stateless}
+    }
+  }
+
+use_module "system/base",
+  sysctl: {
+    "net.ipv4.ip_forward" => true,
+    "net.ipv4.conf.all.send_redirects" => false,
+    "net/ipv4/conf/enp2s0/send_redirects" => false,
+    "net.ipv6.conf.all.forwarding" => true,
+    "net/ipv6/conf/ppp0/accept_ra" => 2,
+    "net/ipv6/conf/enp2s0/forwarding" => true
+  }
+
+use_module "network/nftables",
+  role: :gateway,
+  input_policy: :unmanaged,
+  forward_policy: :drop,
+  ipv6_forward_policy: :drop,
+  source_nat: {
+    lan_to_isp: {in_interface: "enp2s0", out_interface: "ppp0"},
+    lan_to_onu: {in_interface: "enp2s0", out_interface: "enp1s0", destination: "192.168.1.1"},
+    lan_to_pnet_1: {in_interface: "enp2s0", out_interface: "et0", destination: "10.144.144.0/24"},
+    lan_to_pnet_2: {in_interface: "enp2s0", out_interface: "et0", destination: "10.200.0.0/16"}
+  },
+  ipv6_forward: {
+    lan_to_isp_v6: {in_interface: "enp2s0", out_interface: "ppp0"}
+  },
+  mss_clamp: ["ppp0"]
+
+use_module "network/dae",
+  lan_interface: "enp2s0",
+  wan_interface: [:auto, "ppp0"],
+  direct: {cidrs: ["10.144.144.0/24", "10.200.0.0/16"]},
+  dns: {upstreams: {local: "udp://127.0.0.1:53"}, request: {fallback: :local}},
+  node_secrets: "dae/node.age"
+"#,
+        &[],
+    );
+
+    let dsl_eval = evaluate(&dsl_ws);
+    let legacy_eval = evaluate(&legacy_ws);
+
+    let collect = |eval: &build::Evaluation, kind: &str| {
+        let mut items: Vec<String> = eval
+            .declarations
+            .iter()
+            .filter(|d| d.kind == kind)
+            .filter_map(|d| {
+                d.arguments
+                    .first()
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        items.sort();
+        items.dedup();
+        items
+    };
+
+    assert_eq!(collect(&dsl_eval, "file"), collect(&legacy_eval, "file"));
+    assert_eq!(
+        collect(&dsl_eval, "packages"),
+        collect(&legacy_eval, "packages")
+    );
+    assert_eq!(
+        collect(&dsl_eval, "systemd_unit"),
+        collect(&legacy_eval, "systemd_unit")
+    );
+    assert_eq!(dsl_eval.ports.len(), legacy_eval.ports.len());
+    for (a, b) in dsl_eval.ports.iter().zip(legacy_eval.ports.iter()) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.value, b.value);
+    }
+
+    for path in [
+        "/etc/NetworkManager/system-connections/50-dotm-lan.nmconnection",
+        "/etc/NetworkManager/system-connections/50-dotm-wan.nmconnection",
+        "/etc/ppp/peers/isp",
+        "/etc/ppp/dotm-isp-pd.conf",
+        "/etc/easytier/config.toml",
+        "/etc/dnsmasq.conf",
+        "/etc/sysctl.d/60-dotm-system.conf",
+        "/etc/nftables.conf",
+        "/etc/dae/config.dae",
+    ] {
+        assert_eq!(
+            file_text(&dsl_eval, path),
+            file_text(&legacy_eval, path),
+            "mismatch on {path}"
+        );
+    }
+}

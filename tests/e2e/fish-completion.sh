@@ -94,7 +94,7 @@ reject_candidate() {
 }
 
 cd "$workspace"
-expect_candidates 'dotm ' apply build builtin check config disk doctor env import init installer plan ports repo secret status sync update
+expect_candidates 'dotm ' apply build builtin check config disk doctor env import init installer networks plan ports repo secret status sync update
 expect_candidates 'dotm u' update
 expect_candidates 'dotm update --h' --help
 expect_candidates 'dotm up --h' --help
@@ -197,6 +197,12 @@ for command in diff pull; do
     reject_candidate "dotm sync $command --host lab $workspace/import-s" "$workspace/import-source"
 done
 expect_candidates 'dotm sync pull --dry-run --delete --allow-shared --secret --' --host --json
+expect_candidates 'dotm networks ' get
+reject_candidate 'dotm networks --host lab ' get
+expect_candidates 'dotm networks --' --all --color --explain --help --host --json
+expect_candidates 'dotm networks get --' --help --host --json
+expect_candidates 'dotm networks get lan.interface --' --host --json
+reject_candidate 'dotm networks get --' --all
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get
 expect_candidates 'dotm ports --' --all --color --help --host --json

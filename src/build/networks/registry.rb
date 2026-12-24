@@ -445,7 +445,14 @@ module Dotm
       def compile!
         return unless @declared
 
-        Compiler.new(self, @evaluation).compile!
+        @compiler = Compiler.new(self, @evaluation)
+        @compiler.compile!
+      end
+
+      def snapshot
+        return nil unless @declared
+
+        (@compiler || Compiler.new(self, @evaluation)).snapshot
       end
 
       def format_location(site)

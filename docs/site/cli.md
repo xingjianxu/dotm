@@ -36,6 +36,8 @@
 | [`dotm doctor`](./cli/doctor.md) | 检查发起端与目标机环境。 |
 | [`dotm build`](./cli/build.md) | 仅在管理机离线构建 `.tar.zst` 配置包。 |
 | [`dotm check`](./cli/check.md) | 在管理机离线检查配置工作区，适用于本地验证和 CI。 |
+| [`dotm networks`](./networks.md) | 在管理机离线查看脱敏的网络拓扑、派生属性与自动生成的模块推导链（`--explain`）。 |
+| [`dotm networks get`](./networks.md#离线查看与解释) | 按属性路径读取一台主机的单个网络属性，供脚本使用。 |
 | [`dotm ports`](./cli/ports.md) | 在管理机离线查看一台或多台主机的端口值、占用状态与声明来源。 |
 | [`dotm ports get`](./cli/ports.md#get) | 按名称读取一台主机的生效端口值，供脚本使用。 |
 | [`dotm builtin`](./cli/builtin.md#list) / [`info`](./cli/builtin.md#info) | 查找内置 module 与 feature，查看其参数和调用示例。 |

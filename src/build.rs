@@ -72,6 +72,8 @@ pub struct Evaluation {
     pub declarations: Vec<Declaration>,
     #[serde(default)]
     pub ports: Vec<PortEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub networks: Option<Value>,
     #[serde(default)]
     pub active_features: Vec<String>,
     #[serde(default, skip_serializing)]

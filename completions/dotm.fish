@@ -178,6 +178,8 @@ function __dotm_seen
     set -l first 3
     if contains -- "$words[2]" builtin config disk installer repo secret; and set -q words[3]; and not string match -q -- '-*' "$words[3]"
         set first 4
+    else if test "$words[2]" = networks -a "$words[3]" = get
+        set first 4
     else if test "$words[2]" = ports -a "$words[3]" = get
         set first 4
     else if test "$words[2]" = sync; and contains -- "$words[3]" diff pull
@@ -385,13 +387,14 @@ complete -c __dotm_completion_context -n __dotm_at -a env -d 'Inspect or use the
 complete -c __dotm_completion_context -n __dotm_at -a import -d 'Import a file, directory or symlink'
 complete -c __dotm_completion_context -n __dotm_at -a init -d 'Create a workspace or clone a configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a installer -d 'Build Arch installers and write disk images'
+complete -c __dotm_completion_context -n __dotm_at -a networks -d 'Show resolved host network topology'
 complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configuration changes'
 complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a status -d 'Show target status and deployment history'
 complete -c __dotm_completion_context -n __dotm_at -a update -d 'Download and install the latest dotm Arch package'
 
-for command in apply build check config 'config get' 'config set' 'config unset' sync 'sync diff' 'sync pull' env 'env exec' 'env export' import init plan ports 'ports get' update
+for command in apply build check config 'config get' 'config set' 'config unset' sync 'sync diff' 'sync pull' env 'env exec' 'env export' import init networks 'networks get' plan ports 'ports get' update
     complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
 end
 for action in export import init public rotate
@@ -456,15 +459,19 @@ complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action_or_d
 
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --build' -l build -d 'Validate complete bundles in memory'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command check; and not __dotm_seen --strict' -l strict -d 'Fail on warnings'
+complete -c __dotm_completion_context -n '__dotm_at networks' -a get -d 'Get a host network property value'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command networks; and not __dotm_action networks get; and not __dotm_seen --explain' -l explain -d 'Show generated modules and derivations'
 complete -c __dotm_completion_context -n '__dotm_at ports' -a get -d 'Get a host port value'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build check ports; and not __dotm_action ports get; and not __dotm_seen --all' -s H -l host -x -a '(__dotm_multi_hosts hosts)' -d 'Select logical hosts'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command build check networks ports; and not __dotm_action networks get; and not __dotm_action ports get; and not __dotm_seen --all' -s H -l host -x -a '(__dotm_multi_hosts hosts)' -d 'Select logical hosts'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action networks get; and not __dotm_seen -H --host' -s H -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select one logical host'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_action ports get; and not __dotm_seen -H --host' -s H -l host -x -a '(__dotm_workspace_names hosts)' -d 'Select one logical host'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor; and not __dotm_seen --all' -s H -l host -x -a '(__dotm_multi_hosts ssh-hosts)' -d 'Select remote hosts'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor check build ports; and not __dotm_action ports get; and not __dotm_seen --all -H --host' -l all -d 'Select all workspace hosts'
-complete -c __dotm_completion_context -n '__dotm_command build check ports; and not __dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_multi_hosts hosts)'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply status doctor check build networks ports; and not __dotm_action networks get; and not __dotm_action ports get; and not __dotm_seen --all -H --host' -l all -d 'Select all workspace hosts'
+complete -c __dotm_completion_context -n '__dotm_command build check networks ports; and not __dotm_action networks get; and not __dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_multi_hosts hosts)'
+complete -c __dotm_completion_context -n '__dotm_action networks get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_workspace_names hosts)'
 complete -c __dotm_completion_context -n '__dotm_action ports get; and not __dotm_options; and __dotm_seen value-of:--host value-of:-H' -a '(__dotm_workspace_names hosts)'
 __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --bundle' '' -l bundle -d 'Select a bundle by digest or path'
-complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check ports sync; and not __dotm_seen --json --confirm' -l json -d 'Print JSON'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check networks ports sync; and not __dotm_seen --json --confirm' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm --json' -l confirm -d 'Preview and ask before applying'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm' -l no-confirm -d 'Disable the configured confirmation prompt'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
