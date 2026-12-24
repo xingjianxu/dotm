@@ -256,15 +256,6 @@ const builtinModules = [
     targets: '/etc/hostname · /etc/sysctl.d/60-dotm-system.conf · /etc/localtime · /etc/locale.conf · /etc/locale.gen · /etc/vconsole.conf · /etc/hosts · /etc/modules-load.d/60-dotm-system.conf',
   },
   {
-    name: 'system/shell',
-    link: '/builtin/modules/system/shell.html',
-    scope: 'system',
-    pkg: 'bind、btop、inetutils、iperf3、nmap、usbutils、wget',
-    pkgSource: 'official',
-    summary: '安装常用网络、硬件与系统监测工具。',
-    targets: '无',
-  },
-  {
     name: 'system/sudo',
     link: '/builtin/modules/system/sudo.html',
     scope: 'system',
@@ -399,6 +390,17 @@ use_module "network/ssh",
 启用 `shell/fish` 模块后，Fish 默认优先查找 `~/.local/bin` 中的命令。可用 [`path_prepend: nil`](./modules/shell/fish.md#参数参考) 关闭前置。
 
 直接调用 `shell/fish` 时，旧登录 shell 参数的替换方式见 [Fish 模块迁移说明](./modules/shell/fish.md#安全边界、迁移与撤回)。
+
+### 迁移 `system/shell`
+
+原内置模块 `system/shell` 已移除。在原主机或工作区 feature 中，用 [`packages`](../ruby-api.md#软件包与系统账号) 声明需要的工具。原来使用默认清单时，写成以下声明。
+
+```ruby
+packages %w[bind btop inetutils iperf3 nmap usbutils wget]
+```
+
+- 原来通过 `package:` 选择了单个包或部分包时，只在 `packages` 中列出原先选择的包。例如 `packages "bind", "wget"`。
+- 原来传入 `package: nil` 时，删除旧调用即可。移除声明后，已安装的软件包仍保留。
 
 ## 相关页面
 
