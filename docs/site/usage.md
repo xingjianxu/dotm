@@ -61,7 +61,7 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 dotm update
 ```
 
-本命令使用 `curl` 和 `jq`。Arch 包会安装 `jq`，运行更新前请确保可选依赖 `curl` 已安装。它从官方 GitHub 的 `latest` 渠道下载最新发布的 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。相同版本已经安装时，pacman 会跳过安装。
+本命令使用 `curl` 和 `jq`。Arch 包会安装 `jq`，运行更新前请确保可选依赖 `curl` 已安装。命令先读取官方 GitHub 的 `latest` 发行索引。已安装同一版本时，命令提示已是最新版本并退出，无需下载包或提权。需要更新时，命令下载 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。
 
 ### 使用已发布的 Arch 包
 

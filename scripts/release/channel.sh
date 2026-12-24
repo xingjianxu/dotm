@@ -116,20 +116,27 @@ resolve_index() {
 install_latest() {
     [[ -x /usr/bin/pacman && $(uname -sm) == 'Linux x86_64' ]] ||
         die 'dotm update requires an x86_64 Arch Linux host with /usr/bin/pacman'
-    local install_cmd=(/usr/bin/pacman)
-    if (( EUID != 0 )); then
-        [[ -x /usr/bin/sudo ]] || die 'missing /usr/bin/sudo'
-        install_cmd=(/usr/bin/sudo -- "${install_cmd[@]}")
-    fi
     require_tool curl
     require_tool jq
-    require_tool sha256sum
 
-    local data url
+    local data url latest_version installed
+    local install_cmd=(/usr/bin/pacman)
     scratch=$(mktemp -d)
     (
         trap cleanup EXIT
         data=$(resolve_index latest) || return 1
+        latest_version=$(jq -er '"\(.version)-\(.pkgrel)"' <<<"$data")
+        if installed=$(/usr/bin/pacman -Q -- dotm 2>/dev/null) &&
+            [[ "$installed" == "dotm $latest_version" ]]; then
+            printf 'dotm release: dotm %s is already up to date\n' "$latest_version"
+            return 0
+        fi
+
+        require_tool sha256sum
+        if (( EUID != 0 )); then
+            [[ -x /usr/bin/sudo ]] || die 'missing /usr/bin/sudo'
+            install_cmd=(/usr/bin/sudo -- "${install_cmd[@]}")
+        fi
         url=$(jq -er '.url' <<<"$data")
         package=$scratch/${url##*/}
         printf 'dotm release: downloading %s\n' "${url##*/}" >&2
