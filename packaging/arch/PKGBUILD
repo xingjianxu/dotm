@@ -8,7 +8,9 @@ url='https://github.com/xingjianxu/dotm'
 depends=('glibc' 'libgcc' 'systemd' 'shadow' 'sudo' 'gzip')
 makedepends=('git' 'rust')
 optdepends=('ruby: evaluate configuration on the initiating machine'
-            'ruby-erb: render templates on the initiating machine')
+            'ruby-erb: render templates on the initiating machine'
+            'curl: download the official Arch package with dotm update'
+            'jq: read the release index with dotm update')
 # rustc's linker cannot read GCC LTO objects from bundled SQLite and zstd.
 options=('!debug' '!lto')
 

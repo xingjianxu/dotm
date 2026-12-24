@@ -45,6 +45,7 @@ fn root_help_and_version_keep_their_streams() {
             "sync",
             "secret",
             "installer",
+            "update",
             "env",
         ] {
             assert!(
@@ -58,6 +59,7 @@ fn root_help_and_version_keep_their_streams() {
             "工作区、设置与查询",
             "敏感配置与密钥",
             "磁盘与装机",
+            "软件包更新",
         ] {
             assert!(help.contains(group), "{group}: {help}");
         }

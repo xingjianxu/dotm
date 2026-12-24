@@ -43,6 +43,8 @@ makepkg -si
 
 同一个 Arch 包安装 `/usr/bin/dotm`，并将内置模块、feature、配套文件和运行时脚本安装到 `/usr/share/dotm/`。发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包，通过 SSH 接收并处理配置包。Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://xingjianxu.github.io/dotm/usage.html)
 
+已安装 dotm 的 Arch Linux x86_64 主机可运行 `dotm update`，下载并校验 GitHub 上最新发布的 `master` 包，再调用本机 pacman 安装。更新需要 `curl` 和 `jq`。 [更新指南](https://xingjianxu.github.io/dotm/usage.html#update)
+
 ## 从 Arch LiveCD 安装主机
 
 在工作区用 `dotm installer script --host lab` 生成主机安装脚本。在原生 Arch 管理机可加 `--offline` 一并准备配套软件。安装目标以 64 位 UEFI 启动，并将本轮新建或重建的 GPT ESP 挂载到 `/boot`。进入 Arch LiveCD 后先运行 `bash install-lab.sh plan` 检查方案，再运行脚本、绑定目标设备并确认擦除范围。安装器会在首次启动前应用主机配置，完成后提示移除介质并重启。 [LiveCD 安装与恢复](https://xingjianxu.github.io/dotm/install.html)

@@ -385,8 +385,9 @@ complete -c __dotm_completion_context -n __dotm_at -a plan -d 'Preview configura
 complete -c __dotm_completion_context -n __dotm_at -a ports -d 'Show resolved host ports'
 complete -c __dotm_completion_context -n __dotm_at -a repo -d 'Manage Git synchronization of the configuration repository'
 complete -c __dotm_completion_context -n __dotm_at -a status -d 'Show target status and deployment history'
+complete -c __dotm_completion_context -n __dotm_at -a update -d 'Download and install the latest dotm Arch package'
 
-for command in apply build check config 'config get' 'config set' 'config unset' sync 'sync diff' 'sync pull' env 'env exec' 'env export' import init plan ports 'ports get'
+for command in apply build check config 'config get' 'config set' 'config unset' sync 'sync diff' 'sync pull' env 'env exec' 'env export' import init plan ports 'ports get' update
     complete -c __dotm_completion_context -n "__dotm_at $command" -s h -l help -d 'Show help'
 end
 for action in export import init public rotate
