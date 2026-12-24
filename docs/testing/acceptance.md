@@ -4,7 +4,7 @@
 
 ## 首个里程碑：一份包在本机与远程完成应用
 
-使用一个 feature 为测试用户生成 `~/.config/dotm-demo/config`。选用同一逻辑 host 和两个独立目标环境，先验证本机，再把同一份包传给 Arch 测试机。目标用户在两处可以使用不同的真实家目录。
+使用一个 feature 为测试用户生成 `~/.config/dotm-demo/config`。选用同一逻辑 host 和两个独立目标环境，先验证本机，再把同一份包传给 Arch 测试机。目标用户在两处可以使用不同的真实家目录。验收记录见 [#9](https://github.com/xingjianxu/dotm/issues/9)。
 
 | 步骤 | 验收条件 |
 |---|---|
@@ -91,7 +91,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 递归目录排除 | 用 [recursive-directory.sh](../../tests/e2e/recursive-directory.sh) 在 Arch A 提权导入，验证 CLI 与 Ruby 排除、子目录作用域、已有配套副本保留、跳过 FIFO 和未收录项缓存复用；在 A/B 的 `plan`、`apply` 中核对撤回候选、独立文件声明和目标实际内容。 |
 | Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd.mount`/`systemd.automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd.tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
 | 普通导入 | 通过 `dotm import <本机路径> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。导入本机文件 `lab:config` 后核对配套文件的字节，导入缺失的 `lab:/etc/example.conf` 应报告本机路径错误。两次均核对 SSH 调用次数为零。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
-| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Git。两端核对 `apply`、`diff`、`pull` 的实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。 |
+| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Git。从 A 分别对本机和 SSH 目标运行 `dotm apply`、`dotm sync diff` 和 `dotm sync pull`，核对实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。验收记录见 [#254](https://github.com/xingjianxu/dotm/issues/254)。 |
 | 反向同步来源和授权 | 在同一用例核对此前接管的静态源、递归目录中的二进制修改、新增执行文件、排除与删除确认。共用来源写入前报告受影响的主机，确认后在另一台主机 `plan` 看到待部署。核对 ERB 和 Ruby 字面量的来源诊断，确认 `dev/git` 唯一映射可回写并通过 `build` 和 `plan`，歧义时保留声明。使用临时密钥和合成数据核对敏感正文隐藏，显式授权后仅修改整份文件对应的密文，通过 `secret decrypt` 回读原始字节。 |
 | 整目录导入和 Git 克隆 | 在 Arch A 导入本机目录，提交并全新克隆后，在 A 本机和 SSH 目标 B 预览、应用同一份配置。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
 | 敏感导入 | 在 Arch A 上以无权访问 socket 的账号执行 `import --secret` 导入受保护文件，核对权限错误及工作区内容。以 `dotm` 组成员执行同一命令，核对本机特权服务加密整份文件，发起账号将声明写入指定的 Ruby 文件（含拆分文件）。核对密文路径、声明的相对路径和文件属主，在 SSH 目标 B 核对部署结果，并检查路径冲突。 |
@@ -104,7 +104,27 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 仓库与目标机单一私钥 | 在本地模板派生的 Arch A/B 客体安装同一构建，运行 `tests/e2e/age-identity.sh <运行目录>`。在 A 通过终端初始化仓库密钥和导出加密副本，在 B 核对唯一部署私钥的路径、属主权限、错误私钥、多私钥和无私钥的普通资源场景。对同一包执行远程预览与应用并恢复加密备份，核对结果和状态记录隐藏明文。 |
 | 删除与动作重试 | 三种删除选择分别验证（含远程两段式 stdin 帧传递确认及锁内指纹复核）。确认后文件变化时跳过；非交互待决定也可记录本轮成功；目录始终保留。验证用户作用域 `action` 降权到目标用户执行、超时控制与 stderr 捕获。删除后重载失败仅重试动作，执行结果未知时显示状态并按当前声明处理。 |
 
+### 跨卡验收
+
+按 [KVM 双机验收顺序](kvm.md#two-vms)分配覆盖盘。取得同一构建的实测证据后，在验收卡回写版本、运行记录、结果与完成日期。
+
+| 验收场景 | 关联任务 |
+| --- | --- |
+| 首个里程碑六步、同一份包在两个真实家目录应用 | [#9](https://github.com/xingjianxu/dotm/issues/9) |
+| 两种入口迁移、配置来源、绑定与缓存最新性 | [#2](https://github.com/xingjianxu/dotm/issues/2)、[#3](https://github.com/xingjianxu/dotm/issues/3)、[#4](https://github.com/xingjianxu/dotm/issues/4)、[#9](https://github.com/xingjianxu/dotm/issues/9) |
+| 功能组合、属性合并、强制值与列表排序 | [#2](https://github.com/xingjianxu/dotm/issues/2)、[#5](https://github.com/xingjianxu/dotm/issues/5)、[#21](https://github.com/xingjianxu/dotm/issues/21) |
+| 组权限与按需提权、安全写入、故障与恢复 | [#6](https://github.com/xingjianxu/dotm/issues/6)、[#7](https://github.com/xingjianxu/dotm/issues/7)、[#10](https://github.com/xingjianxu/dotm/issues/10) |
+| 多机绑定、同机锁、两段式传输与交互删除 | [#8](https://github.com/xingjianxu/dotm/issues/8)、[#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12) |
+| pacman、paru、账号、linger、系统与用户服务 | [#14](https://github.com/xingjianxu/dotm/issues/14)、[#15](https://github.com/xingjianxu/dotm/issues/15)、[#16](https://github.com/xingjianxu/dotm/issues/16) |
+| 导入普通与敏感文件、递归目录、Ruby 声明及源冲突 | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20)、[#57](https://github.com/xingjianxu/dotm/issues/57)、[#59](https://github.com/xingjianxu/dotm/issues/59)、[#73](https://github.com/xingjianxu/dotm/issues/73) |
+| 密钥与授权、纯目标机解密、首次覆盖及加密备份 | [#10](https://github.com/xingjianxu/dotm/issues/10)、[#18](https://github.com/xingjianxu/dotm/issues/18)、[#19](https://github.com/xingjianxu/dotm/issues/19)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
+| 删除决定、确认后变化、动作失败或未知结果的重试 | [#11](https://github.com/xingjianxu/dotm/issues/11)、[#12](https://github.com/xingjianxu/dotm/issues/12)、[#17](https://github.com/xingjianxu/dotm/issues/17) |
+| 环境四步：显式执行、systemd、PAM、撤回与恢复 | [#21](https://github.com/xingjianxu/dotm/issues/21)、[#22](https://github.com/xingjianxu/dotm/issues/22)、[#23](https://github.com/xingjianxu/dotm/issues/23)、[#24](https://github.com/xingjianxu/dotm/issues/24) |
+| 同一构建的整版回归与结果归档 | [#25](https://github.com/xingjianxu/dotm/issues/25) |
+
 ### 复跑第一版双机集成验收
+
+整版验收记录见 [#25](https://github.com/xingjianxu/dotm/issues/25)。
 
 从待验收的产品提交在锁定日期的 Arch VM-A 上构建一个原生安装包，并记录完整提交、源码归档、安装包和包内 `/usr/bin/dotm` 的 SHA-256。准备与 Arch 快照 libalpm 匹配的 `paru` release 归档。按 [KVM 实验室规程](kvm.md#kvm)准备宿主工具和可写的 `/data/dotm`。使用尚未分配的实验网段，`DOTM_V1_NETWORK_PREFIX` 选择这些独立 `/24` 的前两个八位组。
 
@@ -226,6 +246,10 @@ XRAY_PACKAGE="$xray_package" \
 
 ## Arch LiveCD 安装联合验收
 
+现行安装行为以安装规范为准，验收以本节为准。[安装规范](../spec/install.md)
+
+以下文档链接固定到清理前的提交，供历史追溯。[LiveCD 设计稿](https://github.com/xingjianxu/dotm/blob/a93cb8f5f56815313867c8d897a5a838bdc85bec/docs/superpowers/specs/2026-12-13-arch-livecd-install-design.md) · [LiveCD 实施计划](https://github.com/xingjianxu/dotm/blob/a93cb8f5f56815313867c8d897a5a838bdc85bec/docs/superpowers/plans/2026-12-13-arch-livecd-install.md)
+
 从仓库根目录运行，先准备本地 Arch LiveCD、VM-A 和同一提交的已验签发行包。环境参数、介质准备和客体隔离见 [LiveCD 联合验收环境](kvm.md#livecd-acceptance-environment)。产品结果以 [#215](https://github.com/xingjianxu/dotm/issues/215) 及其分场景记录为准。
 
 ```bash
@@ -246,7 +270,7 @@ env -u DOTM_LIVECD_CASES bash tests/e2e/livecd-acceptance.sh "$run_id"
 - 错误口令、版本不兼容、缺依赖、损坏资源包、误选介质盘、用不同磁盘续装和尝试保留 ESP 逐例走实际安装入口。保存预期拒绝原因和非零退出码，比较客体测试盘前后的写入与丢弃计数、分区或盘面摘要及数据标记。`plan` 的只读结果也用盘面证据核对。BIOS 和 ESP 未挂到 `/boot` 的拒绝由 `tests/e2e/install-boot.sh` 检查。
 - 在同一客体注入磁盘阶段完成后的配置动作失败，保存阶段报告、安装 ID 和磁盘证据。用原脚本、配对资源、设备绑定和状态执行 `--resume`，核对沿用安装 ID、已完成的磁盘操作与动作没有重做，失败的动作成功补做。选择性重装明确授权重建 ESP，核对 `@root` 和 ESP 已重建，分区表、HOME、已有快照及数据盘标记保留。[安装恢复规范](../spec/install.md#暂存阶段报告和恢复)
 - 每例拔除安装 ISO 和资源 ISO 后从实际系统盘冷启动，通过串口登录 root，核对已装 dotm 包版本和二进制摘要。按矩阵检查内核、挂载、登录账号、目标网络、身份文件权限、服务和已加载规则。离线客体使用 QMP 和客体接口清单证明无网卡，检查 LiveCD 无预装包缓存或配置工作区，目标系统也无管理端工作区或宿主目录挂载。从目标接收入口运行常规 `plan` 和 `apply`，核对无虚假接管、资源变更或待重跑动作。
-- 在线场景嵌入普通 Git 工作区，离线场景嵌入链接工作树。冷启动后核对 `/etc/dotm` 的权限、HEAD、历史、分支、标签、远端、暂存区和修改，并运行 `git fsck`、`sudo git -C /etc/dotm status` 及工作区外的 `dotm config`。核对发起端的 `.current` 不进入目标。离线续装遇到已修改目录和符号链接时均拒绝写入并保留原内容，恢复原仓库后沿用仓库、`.current` 和私钥。
+- 在线场景嵌入普通 Git 工作区，离线场景嵌入链接工作树。冷启动后核对 `/etc/dotm` 的权限、HEAD、历史、分支、标签、远端、暂存区和修改，并运行 `git fsck`、`sudo git -C /etc/dotm status` 及工作区外的 `dotm config`。核对发起端的 `.current` 不进入目标。离线续装遇到已修改目录和符号链接时均拒绝写入并保留原内容，恢复原仓库后沿用仓库、`.current` 和私钥。工作区嵌入与发现的验收记录见 [#378](https://github.com/xingjianxu/dotm/issues/378)。
 
 ### 裸盘镜像的工作区验收
 
