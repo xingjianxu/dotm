@@ -178,6 +178,24 @@ module Dotm
       PortsBlock.apply(PortsBlock.new(@evaluation), overrides, block)
     end
 
+    def networks(&block)
+      site = source_location
+      location = @evaluation.format_location(site)
+      if @module_origin
+        raise EvaluationError, "#{location}: networks is not available inside modules"
+      end
+      raise EvaluationError, "#{location}: networks requires a block" unless block
+
+      if @user_override
+        STDERR.puts "warning: #{location}: networks is system-only; ignoring for_user #{@user_override.inspect} and evaluating in system scope"
+      end
+      @evaluation.networks.apply(site: site, &block)
+    end
+
+    def net(name)
+      @evaluation.networks.net(name, source_location)
+    end
+
     def target_user
       return nil if @system_override
 
@@ -334,7 +352,7 @@ module Dotm
       snapshot = arguments.to_h { |key, value| [key, snapshot_parameter(value, source)] }
       call = ModuleCall.new(
         site, @feature_calls, @module_origin&.fetch(:name), @module_origin&.fetch(:user), snapshot,
-        workspace_callers(site)
+        workspace_callers(site), false
       )
       @evaluation.modules.add(name, target_user, call, explicit_for_user: @user_override)
     end

@@ -4,6 +4,13 @@ src/build/context.rb
 src/build/evaluate.rb
 src/build/evaluation.rb
 src/build/modules.rb
+src/build/networks/address.rb
+src/build/networks/backends/networkmanager.rb
+src/build/networks/compiler.rb
+src/build/networks/dsl.rb
+src/build/networks/registry.rb
+src/build/networks/topology.rb
+src/build/networks/validator.rb
 src/build/ports.rb
 src/build/prelude.rb
 src/build/secret_path.rb

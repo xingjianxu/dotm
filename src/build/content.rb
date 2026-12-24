@@ -273,7 +273,7 @@ module Dotm
   end
 
   class TemplateContext
-    RESERVED_LOCALS = %i[host_id target_user params param_provided? port validate secret concat json_content binding].freeze
+    RESERVED_LOCALS = %i[host_id target_user params param_provided? port net validate secret concat json_content binding].freeze
 
     def initialize(context, locals)
       @context = context
@@ -301,6 +301,7 @@ module Dotm
       end
       @context.port(name, host: host)
     end
+    def net(name) = @context.net(name)
     def validate = @context.validate
     def secret(path, format: :raw) = @context.secret(path, format: format)
     def concat(*values) = @context.concat(*values)
