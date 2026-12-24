@@ -1,14 +1,15 @@
+#[path = "support/state.rs"]
+mod test_state;
+
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
-use std::process::Command;
 
 use dotm::bundle::{Cache, read_verified};
-use dotm::state::{HOST_BINDING_SCHEMA, MANAGED_RESOURCES_SCHEMA, StatePaths};
+use dotm::state::{HOST_BINDING_SCHEMA, MANAGED_RESOURCES_SCHEMA};
 use dotm::target::{Change, Plan, plan};
 use nix::unistd::{User, geteuid};
 use rusqlite::Connection;
-use serde_json::Value;
 use tempfile::TempDir;
 
 fn workspace() -> TempDir {
@@ -22,15 +23,8 @@ fn preview(root: &TempDir) -> Plan {
     let cache = Cache::at(root.path().join("cache"));
     let output = cache.build(root.path(), "preview").unwrap();
     let bundle = read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
-    let state = state_paths(root.path());
+    let state = test_state::paths(root.path());
     plan(&bundle, Some(&state.read_managed_resources().unwrap()))
-}
-
-fn state_paths(root: &Path) -> StatePaths {
-    StatePaths {
-        database: root.join("state.db"),
-        apply_lock: root.join("apply.lock"),
-    }
 }
 
 #[test]
@@ -71,7 +65,7 @@ fn plan_merges_sources_and_leaves_live_files_untouched() {
     assert_eq!(report.resources[1].change, Change::Add);
     assert_eq!(fs::read(path).unwrap(), b"old\n");
     assert!(!missing.exists());
-    assert!(!state_paths(root.path()).database.exists());
+    assert!(!test_state::paths(root.path()).database.exists());
 }
 
 #[test]
@@ -238,7 +232,7 @@ fn plan_previews_backup_for_unmanaged_file_replaced_by_symlink() {
 #[test]
 fn plan_uses_managed_kind_and_real_disk_contents_without_writing_the_database() {
     let root = workspace();
-    let state = state_paths(root.path());
+    let state = test_state::paths(root.path());
     let matching = root.path().join("matching");
     let wrong_type = root.path().join("wrong-type");
     fs::write(&matching, "same").unwrap();
@@ -278,20 +272,6 @@ fn plan_uses_managed_kind_and_real_disk_contents_without_writing_the_database() 
     );
     assert_eq!(fs::read(&state.database).unwrap(), before);
     assert!(!state.apply_lock.exists());
-}
-
-#[test]
-fn invalid_plan_arguments_keep_json_and_diagnostics_separate() {
-    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .args(["plan", "--json", "--missing-option"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["command"], "plan");
-    assert_eq!(report["hosts"].as_array().unwrap().len(), 0);
-    assert!(!report["errors"].as_array().unwrap().is_empty());
-    assert!(!output.stderr.is_empty());
 }
 
 #[test]

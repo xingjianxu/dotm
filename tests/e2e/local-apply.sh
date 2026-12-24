@@ -91,7 +91,7 @@ file "~/.config/demo/new", content: "new", mode: 0o600
 symlink "~/.config/demo/current", to: "./new"
 RUBY
 "$dotm" apply | tee "$base/initial.txt"
-grep -q 'take over without modifying' "$base/initial.txt"
+grep -F "$matching" "$base/initial.txt" | grep -Fq '已接管'
 [[ $(stamp "$matching") == "$matching_before" && $(cat "$new") == new ]]
 [[ $(readlink /home/alice/.config/demo/current) == ./new ]]
 [[ $(stat -c '%U %a' "$new") == 'alice 600' ]]
@@ -162,7 +162,7 @@ grep -q 'cannot save backup.*No space left on device' "$base/backup-full.err"
 json 'abort if x.fetch("changes").first.key?("actual_backup_path")' < "$base/backup-full.json"
 mount -o remount,size=1m "$base/backup-disk"
 "$dotm" apply | tee "$base/backup-recovered.txt"
-grep -Fq "backed up to $full_backup.bak.1" "$base/backup-recovered.txt"
+grep -Fq "已备份至 $full_backup.bak.1" "$base/backup-recovered.txt"
 [[ $(cat "$full_backup") == 'small replacement' ]]
 [[ $(sha256sum "$full_backup.bak.1" | cut -d' ' -f1) == "${backup_hash%% *}" ]]
 [[ $(sql "SELECT count(*) FROM managed_resources WHERE path='$full_backup'") == 1 ]]

@@ -29,18 +29,8 @@ select_json() {
 }
 set_manifest() { on_a 'cat > hosts/lab.rb'; }
 base=.dotm-issue11
-sudo_policy=/etc/sudoers.d/zz-dotm-issue11
-restrict_b() {
-    remote admin-b "sudo -n tee '$sudo_policy' >/dev/null && sudo -n chmod 0440 '$sudo_policy' && sudo -n visudo -cf '$sudo_policy'" <<'SUDOERS'
-runner ALL=(root) !/usr/bin/dotm
-SUDOERS
-}
-allow_baseline_b() {
-    remote admin-b "sudo -n rm -f '$sudo_policy'"
-}
 cleanup() {
     local guest
-    allow_baseline_b
     for guest in a b; do
         remote "admin-$guest" "sudo -n chattr -i '$(home "$guest")/$base/breakable' 2>/dev/null || true"
     done
@@ -99,7 +89,7 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd],
         sys.stdout.buffer.write(output)
         sys.stdout.flush()
         text += output
-        for match in re.finditer(rb'已撤回 "([^"]+)"[^\r\n]*\? ', text):
+        for match in re.finditer(r'已撤回 "([^"]+)"[^\r\n]*\? '.encode(), text):
             name = Path(os.fsdecode(match[1])).name
             if name in seen:
                 continue
@@ -163,7 +153,6 @@ for scope in a b; do
     if [[ $scope == b ]]; then args=(--host lab); fi
     [[ $(sql "$scope" 'SELECT count(*) FROM apply_runs') == 0 ]]
     if [[ $scope == b ]]; then
-        restrict_b
         before=$(remote admin-b "sha256sum '$db'")
         result 0 b-socket-plan on_a 'dotm plan --host lab --json'
         result 4 b-trailing-v4 on_a "{ python versions.py '$initial_archive' 4; printf x; } | ssh -T lab /usr/bin/dotm __target --mode apply --json"
@@ -174,7 +163,6 @@ for scope in a b; do
         rg -F '主机 lab' "$out/b-socket-empty.txt"
         rg -F '应用成功' "$out/b-socket-empty.txt"
         [[ $(sql b 'SELECT count(*) FROM apply_runs') == 1 ]]
-        allow_baseline_b
     fi
     result 0 "$scope-initial" on_a "dotm apply --json ${args[*]}"
     [[ $(target cat "'$(home "$scope")/$base/revert'") == upper ]]
@@ -219,13 +207,9 @@ PYTHON
 done
 old_digest=$(select_json bundle_sha256 < "$out/a-pending.json")
 for scope in a b; do
-    if [[ $scope == b ]]; then restrict_b; fi
     python3 "$out/tty.py" "$config" "$scope" "$repo" "$(home "$scope")" interact > "$out/$scope-interact.txt"
-    if [[ $scope == b ]]; then
-        allow_baseline_b
-    fi
-    rg -F 'deletion skipped because the path changed after preflight' "$out/$scope-interact.txt"
-    rg -F 'kept and no longer managed' "$out/$scope-interact.txt"
+    rg -F '已跳过（本地已修改）' "$out/$scope-interact.txt"
+    rg -F '已保留' "$out/$scope-interact.txt"
     path=$(home "$scope")/$base
     target "test ! -e '$path/file'"
     target "test ! -L '$path/link'"

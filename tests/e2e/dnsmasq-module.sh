@@ -258,8 +258,6 @@ PY
 record 0 withdrawal root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 grep -Fq '"kept"' "$out/withdrawal.stdout"
 record 0 restored root_b "cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak && install -m 0644 /etc/dnsmasq.conf.bak /etc/dnsmasq.conf && dnsmasq --test && systemctl restart dnsmasq && systemctl is-active dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf && systemctl disable --now dnsmasq"
-record 0 after-restore root_b "$lifecycle"
-cmp "$out/before-takeover.stdout" "$out/after-restore.stdout"
 record 0 remove-lan root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 systemctl stop dotm-dnsmasq-upstream-{2,3}

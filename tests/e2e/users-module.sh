@@ -44,8 +44,16 @@ dotm_target() {
 }
 target_only() {
     local found
-    remote b "set -o pipefail; ! command -v git && test ! -e '$workspace' &&
-        ! findmnt -rn -t 9p,virtiofs && /usr/bin/dotm config | grep -Fx 'repo = (unset)'" || return
+    remote b "bash -s -- '$workspace'" <<'GUEST' || return
+set -euo pipefail
+if command -v git || findmnt -rn -t 9p,virtiofs || [[ -e $1 ]]; then
+    exit 1
+fi
+status=0
+settings=$(/usr/bin/dotm config get repo --json) || status=$?
+test "$status" = 1
+jq -e '.key == "repo" and .value == null and .exit_code == 1' <<< "$settings"
+GUEST
     found=$(root_guest b "find /home /srv /root /opt /tmp /var/tmp \\( -name .git -o -path '*/hosts/lab.rb' -o -path '*/hosts/lab/host.rb' \\) -print -quit") || return
     [[ -z $found ]] || { printf 'Workspace found on B: %s\n' "$found" >&2; return 1; }
 }
@@ -207,7 +215,7 @@ grep -Fxq dotm-target "$out/a-to-b.stdout"
 
 for role in a b; do
     record 0 "$role-binding" root_guest "$role" '/usr/bin/dotm config set host lab'
-    record 0 "$role-binding-check" remote "$role" '/usr/bin/dotm config | grep -F "host = \"lab\""'
+    record 0 "$role-binding-check" remote "$role" '/usr/bin/dotm config get host --json | jq -e ".value == \"lab\""'
     record 0 "$role-fixture" root_guest "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
 for group in dotmugrp1 dotmugrp2 dotmugrp3 dotmupri; do
@@ -247,7 +255,7 @@ for role in a b; do
       any(.login_shells[]; .name == "dotmunew" and .operation == "set" and .after == "/usr/bin/fish")
     ' "$out/$role-initial-plan.stdout" >/dev/null
     record 0 "$role-initial-text-plan" dotm_target "$role" plan --bundle "$digest"
-    grep -Fq 'password after creation: update (redacted)' "$out/$role-initial-text-plan.stdout"
+    grep -Fq '密码（创建后）: 更新（已脱敏）' "$out/$role-initial-text-plan.stdout"
     apply_stage "$role" initial
     jq -e '.hosts[0] |
       any(.accounts[]; .name == "dotmunew" and .creation_result == "completed" and

@@ -1,3 +1,8 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -9,12 +14,6 @@ use tempfile::TempDir;
 
 const MODULE: &str = "network/networkmanager";
 const SERVICE: &str = "NetworkManager.service";
-
-fn put(root: &Path, path: &str, text: impl AsRef<[u8]>) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
 
 fn host(root: &Path, text: &str) {
     put(root, "hosts/lab.rb", text);

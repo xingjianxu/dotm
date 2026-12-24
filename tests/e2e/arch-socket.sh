@@ -11,20 +11,12 @@ chmod 0755 "$base"
 printf 'Evidence: %s\n' "$base"
 db=/var/lib/dotm/state/state.db
 lock=/run/dotm/apply.lock
-sudo_log=/var/log/dotm-arch-socket.log
 member=dotm_member
 outside=dotm_outside
 host=issue7
 sql() { sqlite3 -readonly -batch "$db" "$1"; }
 json_value() {
     python3 -c 'import json, sys; print(json.load(sys.stdin)["hosts"][0][sys.argv[1]])' "$1"
-}
-attempts() {
-    if [[ -e $sudo_log ]]; then
-        awk '/COMMAND=\/usr\/bin\/dotm/ { count++ } END { print count+0 }' "$sudo_log"
-    else
-        echo 0
-    fi
 }
 at_workspace() {
     local user=$1
@@ -65,17 +57,10 @@ for user in "$member" "$outside"; do
     install -d -o "$user" -g "$(id -gn "$user")" -m 0755 "$base/$user/hosts"
 done
 
-cat > "$base/sudoers" <<'SUDOERS'
-Defaults:dotm_member,dotm_outside logfile="/var/log/dotm-arch-socket.log", timestamp_timeout=0
-dotm_member,dotm_outside ALL=(root) NOPASSWD: /usr/bin/dotm
-SUDOERS
-visudo -cf "$base/sudoers"
-install -m 0440 "$base/sudoers" /etc/sudoers.d/dotm-arch-socket
 umask 077
 cleanup() {
     if mountpoint -q "$base/full"; then umount "$base/full"; fi
     systemctl start dotm.socket
-    rm -f /etc/sudoers.d/dotm-arch-socket
 }
 trap cleanup EXIT
 systemctl is-active dotm.socket
@@ -92,22 +77,21 @@ default_user "dotm_outside", nopasswd: false
 file "~/.dotm-issue7-outside", content: "outside account", mode: 0o600
 RUBY
 chmod 0644 "$base/"*/hosts/"$host.rb"
-before=$(attempts)
 systemctl stop dotm.socket
 invoke 0 outside-plan at_workspace "$outside" /usr/bin/dotm plan --json
 [[ $(json_value status < "$base/outside-plan.json") == complete ]]
-[[ $(sql 'SELECT count(*) FROM host_binding') == 0 && $(attempts) == "$before" ]]
+[[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
 grep -q "initiating uid=$(id -u "$outside")" "$base/outside-plan.err"
 invoke 0 member-apply at_workspace "$member" /usr/bin/dotm apply --json
 [[ $(json_value status < "$base/member-apply.json") == succeeded ]]
 [[ $(stat -c '%U %a' /home/dotm_member/.dotm-issue7-member) == 'dotm_member 600' ]]
-[[ $(sql 'SELECT host FROM host_binding') == "$host" && $(attempts) == "$before" ]]
+[[ $(sql 'SELECT host FROM host_binding') == "$host" ]]
 grep -q "initiating uid=$(id -u "$member")" "$base/member-apply.err"
 
 invoke 3 outside-apply at_workspace "$outside" /usr/bin/dotm apply --json
 [[ $(json_value status < "$base/outside-apply.json") == incomplete ]]
 grep -F 'dotm.socket' "$base/outside-apply.err" "$base/outside-apply.json"
-[[ ! -e /home/dotm_outside/.dotm-issue7-outside && $(attempts) == "$before" ]]
+[[ ! -e /home/dotm_outside/.dotm-issue7-outside ]]
 printf 'Unprivileged preview and an authorized group member apply ran without the socket.
 '
 
@@ -124,16 +108,27 @@ invoke 3 no-socket-apply at_workspace "$member" /usr/bin/dotm apply --json
 [[ $(json_value status < "$base/no-socket-apply.json") == incomplete ]]
 grep -F 'dotm.socket' "$base/no-socket-plan.err" "$base/no-socket-plan.json"
 grep -F 'dotm.socket' "$base/no-socket-apply.err" "$base/no-socket-apply.json"
-[[ $(cat /etc/dotm-issue7-admin) == 'administrator data' && $(attempts) == "$before" ]]
+[[ $(cat /etc/dotm-issue7-admin) == 'administrator data' ]]
 
 systemctl start dotm.socket
+cp "$base/$member/hosts/$host.rb" "$base/$outside/hosts/$host.rb"
+state_before=$(sha256sum "$db")
+invoke 3 outside-protected-plan at_workspace "$outside" /usr/bin/dotm plan --json
+invoke 3 outside-protected-apply at_workspace "$outside" /usr/bin/dotm apply --json
+[[ $(json_value status < "$base/outside-protected-plan.json") == incomplete ]]
+[[ $(json_value status < "$base/outside-protected-apply.json") == incomplete ]]
+for operation in plan apply; do
+    jq -e 'any(.hosts[0].incomplete_reasons[]; .path == "/etc/dotm-issue7-admin")' \
+        "$base/outside-protected-$operation.json" >/dev/null
+done
+[[ $(sha256sum "$db") == "$state_before" ]]
+[[ $(cat /etc/dotm-issue7-admin) == 'administrator data' ]]
 invoke 0 privileged-plan at_workspace "$member" /usr/bin/dotm plan --json
 [[ $(json_value status < "$base/privileged-plan.json") == complete ]]
 [[ $(cat /etc/dotm-issue7-admin) == 'administrator data' ]]
 invoke 0 privileged-apply at_workspace "$member" /usr/bin/dotm apply --json
 [[ $(cat /etc/dotm-issue7-admin) == "evaluated as uid=$(id -u "$member")" ]]
 [[ $(stat -c '%U %a' /etc/dotm-issue7-admin) == 'root 600' ]]
-[[ $(attempts) == "$before" ]]
 printf 'The socket handled privileged preview and apply while Ruby ran as the caller.
 '
 
@@ -150,21 +145,18 @@ invoke 0 unreadable-state at_workspace "$member" /usr/bin/dotm apply --json
 grep -q "initiating uid=$(id -u "$member")" "$base/unreadable-state.err"
 [[ $(cat /home/dotm_member/.dotm-issue7-restricted-state) == 'used stored binding' ]]
 [[ $(stat -c '%U:%G %a' "$db") == 'root:dotm 664' ]]
-[[ $(attempts) == "$before" ]]
 
 # Run the remaining mount-namespace and direct write failures without the daemon.
 systemctl stop dotm.socket
-before=$(attempts)
 printf 'host = "wrong-host"\n' > /etc/dotm/.current/config.toml
 invoke 4 binding-conflict at_workspace "$outside" /usr/bin/dotm apply --json
-[[ $(attempts) == "$before" ]]
 printf 'host = "%s"\n' "$host" > /etc/dotm/.current/config.toml
 manifest "$outside" <<'RUBY'
 file "/etc/dotm-issue7-conflict", content: force("first")
 file "/etc/dotm-issue7-conflict", content: force("second")
 RUBY
 invoke 4 declarations-conflict at_workspace "$outside" /usr/bin/dotm apply --json
-[[ $(attempts) == "$before" && ! -e /etc/dotm-issue7-conflict ]]
+[[ ! -e /etc/dotm-issue7-conflict ]]
 printf 'damaged database\n' > "$base/corrupt.db"
 chmod 0664 "$base/corrupt.db"
 # shellcheck disable=SC2016
@@ -174,7 +166,6 @@ unshare --mount --propagation private -- bash -c '
     exec runuser -u dotm_outside -- /usr/bin/dotm apply --json
 ' dotm-test "$base/corrupt.db" "$base/$outside" > "$base/corrupt.json" 2> "$base/corrupt.err" && exit 1
 grep -q 'file is not a database' "$base/corrupt.err"
-[[ $(attempts) == "$before" ]]
 
 for user in "$member" "$outside"; do
     manifest "$user" <<'RUBY'
@@ -188,7 +179,7 @@ RUBY
         exec runuser -u "$2" -- /usr/bin/dotm apply --json
     ' dotm-test "$base/$user" "$user"
     grep -q 'read-only mount' "$base/read-only-$user.err"
-    [[ $(attempts) == "$before" && ! -e /etc/dotm-issue7-readonly ]]
+    [[ ! -e /etc/dotm-issue7-readonly ]]
 done
 
 mkdir "$base/read-only-resource"
@@ -202,7 +193,7 @@ invoke 3 read-only-resource unshare --mount --propagation private -- bash -euc '
     exec runuser -u "$3" -- /usr/bin/dotm apply --json
 ' dotm-test "$base/read-only-resource" "$base/$member" "$member"
 grep -q 'target filesystem is read-only' "$base/read-only-resource.err"
-[[ $(attempts) == "$before" && ! -e $base/read-only-resource/config ]]
+[[ ! -e $base/read-only-resource/config ]]
 
 # The first resource writes, then the second hits real ENOSPC. The non-root
 # group caller can write both locations and its failed application must not retry.
@@ -217,7 +208,7 @@ RUBY
 old=$(sql 'SELECT bundle_sha256 FROM last_success')
 invoke 1 in-flight at_workspace "$member" /usr/bin/dotm apply --json
 grep -q 'No space left on device' "$base/in-flight.err"
-[[ $(attempts) == "$before" && $(sql 'SELECT bundle_sha256 FROM last_success') == "$old" ]]
+[[ $(sql 'SELECT bundle_sha256 FROM last_success') == "$old" ]]
 [[ $(cat /home/dotm_member/.dotm-issue7-a-first) == completed && ! -e $base/full/b-second ]]
 [[ $(sql 'SELECT status FROM apply_runs ORDER BY id DESC LIMIT 1') == failed ]]
 printf '%s\n' 'Binding and declaration conflicts, corrupt or read-only state and ENOSPC preserved direct execution semantics.'

@@ -1,4 +1,8 @@
-#[allow(dead_code)]
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 #[path = "support/bundle_assertions.rs"]
@@ -9,7 +13,7 @@ use std::fs;
 use std::path::Path;
 
 use dotm::build::{Declaration, Evaluation, FileData, FileFragment, evaluate};
-use dotm::bundle::{Cache, VerifiedBundle, read_verified};
+use dotm::bundle::{Cache, read_verified};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -22,14 +26,8 @@ const DNS_DOWN_HOOK: &str = "/etc/ppp/ip-down.d/50-dotm-pppoe-dns.sh";
 const PPP_UNIT: &str = "ppp@pppoe.service";
 const DROPIN_PATH: &str = "/etc/systemd/system/ppp@pppoe.service.d/50-dotm-pppoe.conf";
 
-fn put(root: &Path, path: &str, contents: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
-
 fn host(root: &Path, options: &str) {
-    put(root, "hosts/lab.rb", &format!("{MODULE}, {options}\n"));
+    put(root, "hosts/lab.rb", format!("{MODULE}, {options}\n"));
 }
 
 fn lab(root: &Path) -> Evaluation {
@@ -119,7 +117,7 @@ fn defaults_enable_one_line_and_stage_a_sensitive_peer() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("default_user 'operator', nopasswd: false\n{MODULE}, {REQUIRED}\n"),
+        format!("default_user 'operator', nopasswd: false\n{MODULE}, {REQUIRED}\n"),
     );
     let result = lab(root);
     let entries = &result.declarations;
@@ -477,12 +475,12 @@ fn merges_one_system_instance_and_host_resolves_feature_conflicts() {
     put(
         root,
         "features/base.rb",
-        &format!("{MODULE}, {REQUIRED}, name: 'isp_a', mtu: 1470, extra_config: ['noccp']\n"),
+        format!("{MODULE}, {REQUIRED}, name: 'isp_a', mtu: 1470, extra_config: ['noccp']\n"),
     );
     put(
         root,
         "features/site.rb",
-        &format!("{MODULE}, name: 'isp_b', mtu: 1480\n"),
+        format!("{MODULE}, name: 'isp_b', mtu: 1480\n"),
     );
     let references = "use_feature 'base'\nuse_feature 'site'\n";
     put(root, "hosts/lab.rb", references);
@@ -493,7 +491,7 @@ fn merges_one_system_instance_and_host_resolves_feature_conflicts() {
 
     let overrides =
         format!("{MODULE}, name: 'pppoe', mtu: 1492, extra_config: nil, restart_on_change: true\n");
-    put(root, "hosts/lab.rb", &format!("{references}{overrides}"));
+    put(root, "hosts/lab.rb", format!("{references}{overrides}"));
     let entries = &lab(root).declarations;
     let (configured, _) = peer(entries);
     assert_lines(&configured, &["mtu 1492"]);
@@ -508,7 +506,7 @@ fn merges_one_system_instance_and_host_resolves_feature_conflicts() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("use_feature 'site'\nuse_feature 'base'\n{overrides}"),
+        format!("use_feature 'site'\nuse_feature 'base'\n{overrides}"),
     );
     assert_eq!(configured, peer(&lab(root).declarations).0);
 }

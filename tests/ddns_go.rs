@@ -1,5 +1,9 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use std::fs;
-use std::path::Path;
 
 use dotm::build::{Declaration, FileData, FileFragment, evaluate};
 use serde_json::{Value, json};
@@ -9,18 +13,12 @@ const CONFIG: &str = "/etc/ddns-go/config.yml";
 const HOME: &str =
     "{token_secret: '@/secrets/cloudflare.home.age', ipv4: {domains: 'Home.Example.Net'}}";
 
-fn put(root: &Path, name: &str, text: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
 fn workspace(options: &str) -> TempDir {
     let root = TempDir::new().unwrap();
     put(
         root.path(),
         "hosts/lab.rb",
-        &format!("use_module 'network/ddns-go', {options}"),
+        format!("use_module 'network/ddns-go', {options}"),
     );
     root
 }
@@ -51,7 +49,7 @@ fn rendered(declarations: &[Declaration]) -> String {
 }
 
 #[test]
-fn declares_cloudflare_defaults_and_non_root_headless_service() {
+fn declares_cloudflare_defaults_and_uses_packaged_service() {
     let root = workspace(&format!("updates: {{home: {HOME}}}"));
     let result = evaluate(root.path(), "lab").unwrap();
     assert!(result.inputs.reusable);
@@ -118,7 +116,7 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
     put(
         root.path(),
         "features/a/feature.rb",
-        &format!(
+        format!(
             "use_module 'network/ddns-go', updates: {{first: {HOME}, six: {HOME}}}, extra_config: {{lang: 'zh'}}"
         ),
     );
@@ -131,7 +129,7 @@ fn combines_features_and_applies_host_replacements_and_tombstones() {
     put(
         root.path(),
         "hosts/lab.rb",
-        &format!("use_feature 'a'\nuse_feature 'b'\n{host}"),
+        format!("use_feature 'a'\nuse_feature 'b'\n{host}"),
     );
     let result = evaluate(root.path(), "lab").unwrap();
     assert!(result.inputs.reusable);

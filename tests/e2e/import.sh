@@ -195,7 +195,7 @@ set -euo pipefail
 umask 077
 printf 'protected local data\n' > "$1"
 A
-expect 1 a-protected-denied without_socket "dotm import '$protected_local' hosts/dotm-control.rb"
+expect 3 a-protected-denied without_socket "dotm import '$protected_local' hosts/dotm-control.rb"
 rg -F 'dotm.socket' "$out/a-protected-denied.stderr"
 expect 0 a-protected-source-absent on_a "test ! -e hosts/dotm-control/$tag-protected && test ! -L hosts/dotm-control/$tag-protected"
 expect 0 a-protected-import on_a "dotm import '$protected_local' hosts/dotm-control.rb"
@@ -204,7 +204,7 @@ expect 0 a-protected-source on_a "
     test \"\$(cat hosts/dotm-control/$tag-protected)\" = 'protected local data'"
 
 # A readable directory can contain protected files that require the socket.
-expect 1 a-directory-denied without_socket "dotm import '/var/tmp/$tag' hosts/lab.rb"
+expect 3 a-directory-denied without_socket "dotm import '/var/tmp/$tag' hosts/lab.rb"
 rg -F 'dotm.socket' "$out/a-directory-denied.stderr"
 expect 0 a-denial-preserved on_a "cmp hosts/lab.rb first-host.rb && test ! -e hosts/lab/$tag"
 expect 0 a-directory on_a "dotm import '/var/tmp/$tag' hosts/lab.rb"

@@ -1,4 +1,9 @@
-use std::{fs, path::Path};
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
+use std::path::Path;
 
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
 use serde_json::json;
@@ -7,12 +12,6 @@ use tempfile::TempDir;
 const CONFIG: &str = "/etc/dnsmasq.conf";
 const USE: &str = "use_module 'network/dnsmasq'";
 const V4: &str = "{subnet: '192.168.10.0/24', start: '192.168.10.100', end: '192.168.10.199', reservations: {'02:00:00:00:00:20' => '192.168.10.20'}}";
-
-fn put(root: &Path, name: &str, contents: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
 
 fn build(root: &Path, host: &str) -> Vec<Declaration<FileContent>> {
     put(root, "hosts/lab.rb", host);
@@ -175,7 +174,7 @@ fn resolver_file_conflicts_and_router_only_options_fail_at_build() {
         put(
             workspace.path(),
             "hosts/lab.rb",
-            &format!("{USE}, {options}"),
+            format!("{USE}, {options}"),
         );
         let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(diagnostic), "{options}: {error}");
@@ -226,7 +225,7 @@ fn dns_and_named_pools_merge_and_withdraw_across_features() {
     put(
         root,
         "features/base.rb",
-        &format!(
+        format!(
             "{USE}, pools: {{old: {{ipv4: {V4}}}, retained: {{interface: 'eth2', ipv6: {{prefix: :interface, mode: :stateful, start: '::10', end: '::90'}}}}}}, hosts: {{'old.test' => '192.0.2.7'}}"
         ),
     );
@@ -288,7 +287,7 @@ fn invalid_roles_pools_and_escape_directives_are_rejected() {
             "ipv6",
         ),
     ] {
-        put(temp.path(), "hosts/lab.rb", &format!("{USE}, {opts}"));
+        put(temp.path(), "hosts/lab.rb", format!("{USE}, {opts}"));
         let error = evaluate(temp.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(why), "{opts}: {error}");
     }
@@ -312,7 +311,7 @@ fn address_ranges_and_reservations_are_checked_across_applicable_pools() {
         ("ipv6: {prefix: :interface, mode: :ra_only}".into(),
          "interface: 'br0', ipv6: {prefix: :interface, mode: :stateless}".into(),"overlapping ipv6"),
     ] {
-        put(temp.path(), "hosts/lab.rb", &pools(&a,&b));
+        put(temp.path(), "hosts/lab.rb", pools(&a,&b));
         let error=evaluate(temp.path(),"lab").unwrap_err().to_string();
         assert!(error.contains(why),"{why}: {error}");
     }
@@ -341,7 +340,7 @@ fn malformed_networks_addresses_and_unknown_nested_fields_fail_at_build() {
         put(
             temp.path(),
             "hosts/lab.rb",
-            &format!("{USE}, role: :router, pools: {{x: {{{pool}}}}}"),
+            format!("{USE}, role: :router, pools: {{x: {{{pool}}}}}"),
         );
         let error = evaluate(temp.path(), "lab").unwrap_err().to_string();
         assert!(error.contains("pools"), "{pool}: {error}");
@@ -425,7 +424,7 @@ fn named_fixed_prefix_can_share_one_interface_after_pool_withdrawal() {
     put(
         temp.path(),
         "features/router.rb",
-        &format!(
+        format!(
             "{USE}, role: :router, pools: {{wide: {{ipv4: {V4}}}, fixed: {{interface: 'br0', ipv6: {{prefix: 'fd01::/64', mode: :ra_only}}}}}}"
         ),
     );
@@ -455,7 +454,7 @@ fn wildcard_fixed_prefix_can_coexist_with_an_interface_specific_pool() {
     let items = build(root, &host(""));
     assert!(config(&items).contains("local-service=net"));
     assert!(config(&items).contains("dhcp-range=fd10::20,fd10::30,64"));
-    put(root, "hosts/lab.rb", &host("interface: 'br0',"));
+    put(root, "hosts/lab.rb", host("interface: 'br0',"));
     let error = evaluate(root, "lab").unwrap_err().to_string();
     assert!(error.contains("fixed IPv6 prefix"), "{error}");
 }

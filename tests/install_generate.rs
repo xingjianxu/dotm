@@ -15,10 +15,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
-#[allow(dead_code)]
 #[path = "support/terminal.rs"]
 mod terminal;
 
@@ -27,19 +25,43 @@ const SCRIPT: &str = "install-lab.sh";
 const RESOURCES: &str = "install-lab.tar.zst";
 const DISK: &str = "disk :system, device: :runtime, preset: :gpt_btrfs";
 
-struct Workspace(TempDir);
+const ARCH_AGE_CACHE: &str = "/var/cache/pacman/pkg/age-1.3.2-1-x86_64.pkg.tar.zst";
+
+struct Workspace {
+    root: TempDir,
+    arch_age_package: PathBuf,
+}
 
 impl Workspace {
     fn new() -> Self {
-        let site = Self(tempfile::tempdir().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let site = Self {
+            // Make the normal test run fail locally if generation needs the packaged age tools.
+            arch_age_package: root.path().join("missing-arch-age.pkg.tar.zst"),
+            root,
+        };
         site.host("");
         fs::create_dir(site.path("repo/subdir")).unwrap();
         fs::create_dir(site.path("home")).unwrap();
         site
     }
 
+    fn with_arch_age_package() -> Self {
+        let mut site = Self::new();
+        let package = env::var_os("DOTM_INSTALL_AGE_PACKAGE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(ARCH_AGE_CACHE));
+        assert!(
+            package.is_file(),
+            "put the verified Arch age package in the pacman cache or set DOTM_INSTALL_AGE_PACKAGE (checked {})",
+            package.display()
+        );
+        site.arch_age_package = fs::canonicalize(package).unwrap();
+        site
+    }
+
     fn path(&self, relative: &str) -> PathBuf {
-        self.0.path().join(relative)
+        self.root.path().join(relative)
     }
 
     fn put(&self, relative: &str, data: impl AsRef<[u8]>) {
@@ -59,6 +81,8 @@ impl Workspace {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
         command
             .current_dir(self.path("repo/subdir"))
+            .env_remove("DOTM_WORKSPACE")
+            .env("DOTM_INSTALL_AGE_PACKAGE", &self.arch_age_package)
             .env("HOME", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_CACHE_HOME", self.path("cache"))
@@ -853,8 +877,9 @@ fn installer_refuses_runtime_files_in_git_index_or_history() {
 }
 
 #[test]
-fn selected_identity_inside_workspace_is_not_embedded_as_a_repository_file() {
-    let site = Workspace::new();
+#[ignore = "requires the pinned Arch age package and a compatible runtime loader"]
+fn livecd_age_excludes_the_selected_identity_from_the_repository_payload() {
+    let site = Workspace::with_arch_age_package();
     let identity = site.path("repo/build-identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
     site.host("file '/tmp/install-private-fixture', content: secret('@/secrets/fixture.age')");
@@ -914,8 +939,9 @@ fn installer_refuses_a_repository_alias_of_the_selected_identity() {
 }
 
 #[test]
-fn repository_change_while_authorizing_the_build_preserves_previous_output() {
-    let site = Workspace::new();
+#[ignore = "requires the pinned Arch age package and a compatible runtime loader"]
+fn livecd_age_rejects_repository_changes_while_authorizing_the_build() {
+    let site = Workspace::with_arch_age_package();
     let identity = site.path("identity.txt");
     age_fixture::workspace_identity(&site.path("repo"), &identity);
     site.host("file '/tmp/install-private-fixture', content: secret('@/secrets/fixture.age')");
@@ -931,8 +957,10 @@ fn repository_change_while_authorizing_the_build_preserves_previous_output() {
     terminal.send(terminal::PASSPHRASE);
     terminal.prompt();
     terminal.send(terminal::PASSPHRASE);
-    let result = terminal.finish();
-    assert!(!result.status.success(), "{result:?}");
+    failure(
+        terminal.finish(),
+        "workspace repository changed during installer generation",
+    );
     assert_eq!(fs::read(site.path(&output)).unwrap(), b"previous script");
     assert_eq!(site.outputs(), [SCRIPT]);
 }
@@ -1025,7 +1053,7 @@ fn installer_binding_is_root_private_and_rejects_changed_or_symlinked_state() {
     let esp_partuuid = "0f3b61d9-cc31-4f26-92d0-55bb59e0e366";
     let run = |mode: &str, partuuid: &str| {
         Command::new(program("bash").unwrap())
-            .current_dir(site.0.path())
+            .current_dir(site.root.path())
             .args([
                 "-euo",
                 "pipefail",
@@ -1486,7 +1514,7 @@ fn generation_keeps_staged_inputs_private_while_waiting_for_the_installation_pas
     );
     let shared = site.path("shared");
     fs::create_dir(&shared).unwrap();
-    for path in [site.0.path(), shared.as_path()] {
+    for path in [site.root.path(), shared.as_path()] {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let output = shared.join(SCRIPT);
@@ -1548,10 +1576,9 @@ fn rejects_conflicting_or_mismatched_installer_identity_options() {
 }
 
 #[test]
-#[ignore = "requires the verified Arch age package in DOTM_INSTALL_AGE_PACKAGE and its runtime loader"]
-fn livecd_secret_preflight_without_installed_age_or_dotm() {
-    assert!(env::var_os("DOTM_INSTALL_AGE_PACKAGE").is_some());
-    let site = Workspace::new();
+#[ignore = "requires the pinned Arch age package and a compatible runtime loader"]
+fn livecd_age_verifies_secrets_without_installed_age_or_dotm() {
+    let site = Workspace::with_arch_age_package();
     site.host("disable_cache!\ninclude_file 'hosts/lab/network/wifi.rb'");
     site.put(
         "repo/hosts/lab/network/wifi.rb",

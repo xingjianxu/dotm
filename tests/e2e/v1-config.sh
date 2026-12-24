@@ -106,13 +106,21 @@ step b-role-before 0 role_b "$base"
 
 # Neither scope is configured initially. The real runner home also tests the
 # fallback when XDG_CONFIG_HOME is empty.
-step a-defaults 0 remote a "cd /var/tmp && test ! -e \"\$HOME/.config/dotm/config.toml\" && XDG_CONFIG_HOME= dotm config"
-grep -Fx 'host = "dotm-control" (system hostname)' "$out/a-defaults.stdout"
-grep -Fx 'repo = (unset)' "$out/a-defaults.stdout"
-grep -Fx 'jobs = 4 (default)' "$out/a-defaults.stdout"
-grep -Fx 'User config: /home/runner/.config/dotm/config.toml' "$out/a-defaults.stdout"
+step a-defaults 0 remote a "cd /var/tmp && test ! -e \"\$HOME/.config/dotm/config.toml\" && XDG_CONFIG_HOME= dotm config --json"
+python3 - "$out/a-defaults.stdout" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    config = json.load(stream)
+settings = config["settings"]
+assert settings["host"] == {"value": "dotm-control", "source": "系统主机名"}, settings
+assert settings["repo"] == {"value": None, "source": None}, settings
+assert settings["jobs"] == {"value": 4, "source": "默认"}, settings
+assert config["files"]["user"] == "/home/runner/.config/dotm/config.toml", config
+PYTHON
 step a-no-repo 2 remote a 'cd /var/tmp && XDG_CONFIG_HOME= dotm build'
-grep -F 'config set repo' "$out/a-no-repo.stderr"
+grep -F '未找到 dotm 工作区' "$out/a-no-repo.stderr"
 
 step a-fixtures 0 remote a "bash -s -- '$base' '$target'" <<'A'
 set -euo pipefail
@@ -181,13 +189,25 @@ grep -Fx 'alice' "$out/runner-relaxed-config.stdout"
 step a-config-restore 0 admin a "chmod 0644 '$machine'"
 step a-current-restore 0 admin a 'chgrp root /etc/dotm/.current && chmod 0755 /etc/dotm/.current'
 
-step runner-config 0 on_a /var/tmp 'dotm config'
-step member-config 0 as_member /var/tmp 'config'
-grep -Fx "host = \"lab\" (preset in $machine)" "$out/runner-config.stdout" "$out/member-config.stdout"
-grep -Fx "repo = \"$runner_repo\" ($runner_conf/dotm/config.toml)" "$out/runner-config.stdout"
-grep -Fx "repo = \"$member_repo\" ($member_conf/dotm/config.toml)" "$out/member-config.stdout"
-grep -Fx "jobs = 1 ($runner_conf/dotm/config.toml)" "$out/runner-config.stdout"
-grep -Fx "jobs = 2 ($member_conf/dotm/config.toml)" "$out/member-config.stdout"
+step runner-config 0 on_a /var/tmp 'dotm config --json'
+step member-config 0 as_member /var/tmp 'config --json'
+assert_preset_config() {
+    python3 - "$out/$1-config.stdout" "$machine" "$2" "$3/dotm/config.toml" "$4" <<'PYTHON'
+import json
+import sys
+
+path, machine, repo, user_settings, jobs = sys.argv[1:]
+with open(path) as stream:
+    config = json.load(stream)
+settings = config["settings"]
+assert settings["host"] == {"value": "lab", "source": f"预设 ({machine})"}, settings
+assert settings["repo"] == {"value": repo, "source": user_settings}, settings
+assert settings["jobs"] == {"value": int(jobs), "source": user_settings}, settings
+assert config["files"] == {"machine": machine, "user": user_settings}, config
+PYTHON
+}
+assert_preset_config runner "$runner_repo" "$runner_conf" 1
+assert_preset_config member "$member_repo" "$member_conf" 2
 step runner-outside 0 on_a /var/tmp 'dotm plan --json'
 step member-outside 0 as_member /var/tmp 'plan --json'
 step runner-inside 0 on_a "$repo/nested/dir" 'dotm plan --json'
@@ -291,9 +311,17 @@ for role in a b; do
     step "$role-unset-host" 0 admin "$role" 'dotm config unset host'
     step "$role-after-unset" 0 sql "$role" 'SELECT host FROM host_binding; SELECT bundle_sha256 FROM last_success'
     cmp "$out/$role-before-unset.stdout" "$out/$role-after-unset.stdout"
-    step "$role-bound-config" 0 remote "$role" 'dotm config'
-    grep -Fx "host = \"lab\" (binding in $db)" "$out/$role-bound-config.stdout"
-    grep -Fx "aur_user = \"alice\" ($machine)" "$out/$role-bound-config.stdout"
+    step "$role-bound-config" 0 remote "$role" 'dotm config --json'
+    python3 - "$out/$role-bound-config.stdout" "$db" "$machine" <<'PYTHON'
+import json
+import sys
+
+path, db, machine = sys.argv[1:]
+with open(path) as stream:
+    settings = json.load(stream)["settings"]
+assert settings["host"] == {"value": "lab", "source": f"绑定 ({db})"}, settings
+assert settings["aur_user"] == {"value": "alice", "source": machine}, settings
+PYTHON
 done
 step user-settings-after 0 admin a "sha256sum '$runner_conf/dotm/config.toml' '$member_conf/dotm/config.toml'"
 cmp "$out/user-settings-before.stdout" "$out/user-settings-after.stdout"
@@ -313,7 +341,7 @@ for operation in plan apply; do
     step "local-mismatch-$operation" 4 workspace "dotm $operation --json"
     step "ssh-mismatch-$operation" 4 workspace "dotm $operation --host lab --json"
     for mode in local ssh; do
-        grep -E 'host binding conflict.*lab.*v1-other' "$out/$mode-mismatch-$operation."{stdout,stderr}
+        grep -E '主机绑定冲突.*lab.*v1-other' "$out/$mode-mismatch-$operation."{stdout,stderr}
     done
 done
 for role in a b; do
@@ -453,7 +481,7 @@ for role in ("a", "b"):
     assert changes[f"{target}/type-winner"]["kind"] == "symlink"
 PYTHON
 
-step cycle-fixture 0 workspace "printf 'feature \"wrapper\", name: params[:name], value: params[:value]\n' >> features/shared/feature.rb"
+step cycle-fixture 0 workspace "printf 'use_feature \"wrapper\", name: params[:name], value: params[:value]\n' >> features/shared/feature.rb"
 step cycle-build 2 workspace 'dotm build --host lab'
 grep -E 'feature cycle.*wrapper.*hosts/lab.rb:[0-9]+.*shared.*features/wrapper.rb:[0-9]+.*wrapper.*features/shared/feature.rb:[0-9]+' "$out/cycle-build.stderr"
 step cycle-restore 0 workspace 'cp shared-feature.rb features/shared/feature.rb'

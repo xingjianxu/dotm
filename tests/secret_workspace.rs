@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
@@ -10,7 +13,6 @@ use dotm::bundle::{BlobData, BlobFragment, VerifiedBundle};
 use serde_json::Value;
 use tempfile::TempDir;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 use age_fixture::{native_identity, set_secret, workspace_identity};
@@ -36,15 +38,12 @@ impl Workspace {
     }
 
     fn put(&self, path: &str, bytes: impl AsRef<[u8]>) {
-        let path = self.path(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        test_workspace::put(&self.path(""), path, bytes);
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dotm"));
-        cmd.current_dir(self.path(""))
-            .env("XDG_CONFIG_HOME", self.path("config"))
+        let mut cmd = test_workspace::dotm(&self.path(""));
+        cmd.env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("XDG_DATA_HOME", self.0.path().join("data"))
             .args(args);
@@ -172,7 +171,7 @@ fn assert_bundled_secrets(
 }
 
 #[test]
-fn livecd_k1_contract_shares_only_referenced_ciphertext() {
+fn shares_only_referenced_ciphertext() {
     let site = Workspace::new();
     let public = age::pq::Identity::generate().to_public();
     site.put("keys/dotm.pub", format!("{public}\n"));

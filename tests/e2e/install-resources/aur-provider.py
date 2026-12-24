@@ -69,7 +69,7 @@ with patch.object(resources, "download", rpc_fixture), patch.object(resources, "
         try:
             aur.lookup(virtual + operator)
         except ValueError as error:
-            assert "requires one provider" in str(error), error
+            assert "需要唯一提供者" in str(error), error
         else:
             raise AssertionError(f"{virtual}{operator} should report {reason}")
         verify_metadata_requests()

@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# == 3 && -f $1/current/ssh_config && -f $2 && -f $3 ]] || {
-    echo 'Usage: packages.sh /data/dotm/runs/<fresh-dual-run> <arch-package> <pre-package-support-arch-package>' >&2
+[[ $# == 2 && -f $1/current/ssh_config && -f $2 ]] || {
+    echo 'Usage: packages.sh /data/dotm/runs/<fresh-dual-run> <arch-package>' >&2
     exit 2
 }
 run=$1
 package=$2
-previous=$3
 config=$run/current/ssh_config
 out=$run/package-acceptance
 mkdir "$out"
@@ -49,18 +48,20 @@ cleanup() {
     remote admin-a 'if test -f ~/dotm-issue14-mirrorlist; then sudo -n install -m644 ~/dotm-issue14-mirrorlist /etc/pacman.d/mirrorlist; fi
         if test -f ~/dotm-issue14-http.pid; then kill "$(cat ~/dotm-issue14-http.pid)" 2>/dev/null || true; fi
         if sudo -n test -f /usr/bin/paru.issue14-parked; then sudo -n mv /usr/bin/paru.issue14-parked /usr/bin/paru; fi
-        sudo -n rm -f /etc/sudoers.d/zz-dotm-issue14-no-dotm' || true
+        sudo -n systemctl start dotm.socket' || true
 }
 trap cleanup EXIT
-sha256sum "$package" "$previous" > "$out/package.sha256"
+sha256sum "$package" > "$out/package.sha256"
 for guest in a b; do
     scp -q -F "$config" "$package" "admin-$guest:issue14-dotm.pkg.tar.zst"
     remote "admin-$guest" 'pacman --version; cat /etc/pacman.d/mirrorlist' > "$out/environment-$guest"
 done
-scp -q -F "$config" "$previous" admin-b:issue14-old-dotm.pkg.tar.zst
-scp -q -F "$config" "$previous" a:issue14-old-dotm.pkg.tar.zst
-result 0 install-new-a admin_a 'pacman -U --noconfirm /home/labadmin/issue14-dotm.pkg.tar.zst'
-result 0 install-old-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-old-dotm.pkg.tar.zst'
+result 0 install-new-a remote admin-a 'sudo -n pacman -U --noconfirm ~/issue14-dotm.pkg.tar.zst'
+result 0 install-new-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-dotm.pkg.tar.zst'
+for guest in a b; do
+    remote "$guest" 'sha256sum /usr/bin/dotm' > "$out/elf-$guest.sha256"
+done
+cmp "$out/elf-a.sha256" "$out/elf-b.sha256"
 remote a 'paru --version; makepkg --version | head -2; pacman -Q base-devel' >> "$out/environment-a"
 remote b '! command -v paru' > "$out/pure-b-before"
 remote admin-a 'id dotm-aur-build >/dev/null 2>&1 || sudo -n useradd --create-home --home-dir /srv/dotm-aur-build --shell /bin/bash dotm-aur-build'
@@ -70,7 +71,7 @@ TOML
 repo=$(remote a 'mktemp -d /var/tmp/dotm-packages.XXXXXXXX')
 on_a 'chmod 0755 .'
 on_a 'mkdir hosts features; cat > hosts/lab.rb' <<'RUBY'
-default_user 'alice'
+default_user 'alice', nopasswd: false
 use_feature 'common'
 for_user 'runner' do
   use_feature 'repeat'
@@ -84,24 +85,34 @@ on_a 'cat > features/repeat.rb' <<'RUBY'
 packages 'xorg-fonts', 'awk'
 aur_packages 'hello'
 RUBY
-on_a 'bsdtar -xOf ~/issue14-old-dotm.pkg.tar.zst usr/bin/dotm > old-dotm; chmod 0755 old-dotm'
-result 0 legacy-cache on_a './old-dotm build --host lab'
-result 0 rebuilt-cache on_a '/usr/bin/dotm build --json --host lab'
-python3 - "$out/legacy-cache.stdout" "$out/rebuilt-cache.stdout" <<'PY'
-import json, sys
-with open(sys.argv[1]) as old, open(sys.argv[2]) as new:
-    assert json.load(old)['sha256'] != json.load(new)['hosts'][0]['sha256']
+# Send a correctly framed archive to isolate manifest version rejection.
+python3 - "$out/unsupported-manifest.frame" <<'PY'
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tarfile
+
+manifest = json.dumps({"format_version": 93}).encode()
+archive = BytesIO()
+with tarfile.open(fileobj=archive, mode="w") as bundle:
+    member = tarfile.TarInfo("manifest.json")
+    member.size = len(manifest)
+    bundle.addfile(member, BytesIO(manifest))
+payload = subprocess.run(
+    ["zstd", "-q", "-c"], input=archive.getvalue(), stdout=subprocess.PIPE, check=True
+).stdout
+header = dict(frame_version=1, expect_sha256=sha256(payload).hexdigest(), bundle_size=len(payload),
+              delete_decisions=[])
+Path(sys.argv[1]).write_bytes(json.dumps(header).encode() + b"\n" + payload)
 PY
 before_b=$(db_sha b)
-result 4 old-receiver on_a '/usr/bin/dotm apply --host lab --json'
-grep -F 'unsupported manifest format version 2' "$out/old-receiver.stderr"
+result 4 unsupported-manifest remote b '/usr/bin/dotm __target --mode apply --json' < "$out/unsupported-manifest.frame"
+grep -F 'unsupported manifest format version 93' "$out/unsupported-manifest.stderr"
 [[ $(db_sha b) == "$before_b" ]]
 remote b '! pacman -Q xorg-font-util'
-result 0 install-new-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-dotm.pkg.tar.zst'
-for guest in a b; do
-    remote "$guest" 'sha256sum /usr/bin/dotm' > "$out/elf-$guest.sha256"
-done
-cmp "$out/elf-a.sha256" "$out/elf-b.sha256"
 before_b=$(db_sha b)
 result 3 remote-no-paru on_a '/usr/bin/dotm apply --host lab --json'
 grep -F '/usr/bin/paru' "$out/remote-no-paru.stderr"
@@ -215,12 +226,10 @@ assert all(' -Sy' not in l and '--refresh' not in l and '--sysupgrade' not in l 
 PY
 admin_a 'cat /var/log/dotm-issue14-aur-sudo.log' > "$out/aur-build-sudo.log"
 admin_a 'cp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
-remote admin-a 'sudo -n tee /etc/sudoers.d/zz-dotm-issue14-no-dotm >/dev/null && sudo -n chmod 0440 /etc/sudoers.d/zz-dotm-issue14-no-dotm' <<'SUDOERS'
-runner ALL=(root) !/usr/bin/dotm
-SUDOERS
+admin_a 'systemctl stop dotm.socket'
 result 0 populated-noop on_a '/usr/bin/dotm apply --json'
 package_plan populated-noop '' ''
-if grep -F 'dotm.socket' "$out/populated-noop.stderr"; then exit 1; fi
+admin_a 'systemctl start dotm.socket'
 admin_a 'cmp /var/log/pacman.log /var/tmp/dotm-issue14-pacman-before'
 on_a 'cat > features/common.rb' <<'RUBY'
 packages 'sh', 'awk', 'xorg-fonts', 'xorg-font-util'

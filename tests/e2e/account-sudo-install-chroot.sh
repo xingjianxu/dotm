@@ -16,22 +16,16 @@ policy=/etc/sudoers.d/50-dotm-account-sudo
 [[ ! -e $root$policy && ! -L $root$policy ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
 cmp /usr/bin/dotm "$root/usr/bin/dotm"
+# shellcheck source=tests/e2e/install-chroot/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/install-chroot/common.sh"
+unset DOTM_WORKSPACE
 # shellcheck source=/dev/null
 source "$installer"
 
 work=$(mktemp -d /var/tmp/dotm-account-sudo-offline.XXXXXXXX)
 machine=${work##*/}
 machine=${machine,,}
-pid=
-mounted=false
-cleanup() {
-    if [[ -n $pid ]]; then
-        machinectl poweroff "$machine" 2>/dev/null || kill "$pid" 2>/dev/null || true
-        wait "$pid" || true
-    fi
-    if [[ $mounted == true ]]; then umount "$root"; fi
-}
-trap cleanup EXIT
+trap chroot_cleanup EXIT
 echo "Evidence directory $work"
 pacman --root "$root" -Q dotm sudo
 sha256sum /usr/bin/dotm "$root/usr/bin/dotm" "$installer"
@@ -47,11 +41,9 @@ use_module "system/users", users: {
   "dotm367locked" => { nopasswd: false }
 }
 RUBY
-/usr/bin/dotm build --json --host lab > "$work/build.json"
-readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/build.json")
-[[ ${#build_info[@]} == 2 ]]
-mount --bind "$root" "$root"
-mounted=true
+record 0 build /usr/bin/dotm build --json --host lab
+read_build_info build_info "$work/build.json"
+chroot_mount_root
 install_apply "$root" e30583479af39903ced3a308a069486e "${build_info[@]}" \
     > "$work/install.json" 2> "$work/install.stderr"
 stat -c '%a %U:%G' "$root$policy" | grep -Fx '440 root:root'
@@ -62,19 +54,14 @@ grep -E '^dotm367offline:[^:]*:[0-9]+:[0-9]+:Offline default account:/home/dotm3
 [[ -d $root/home/dotm367offline && ! -S $root/run/systemd/private ]]
 chroot "$root" /usr/bin/visudo -c > "$work/visudo.stdout"
 
-systemd-nspawn --directory="$root" --machine="$machine" --boot --private-network \
-    --link-journal=no --settings=no > "$work/boot.log" 2>&1 &
-pid=$!
-target_command() {
-    nsenter --target "$leader" --mount --pid --uts --net --root --wd=/ "$@"
-}
+chroot_start_target "$work/boot.log"
 for ((i=0; i<150; i++)); do
     leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
     if [[ $leader =~ ^[1-9][0-9]*$ ]] &&
         target_command /usr/bin/systemctl is-active --quiet multi-user.target 2> "$work/readiness.err"; then
         break
     fi
-    kill -0 "$pid"
+    kill -0 "$chroot_pid"
     sleep .2
 done
 (( i < 150 ))

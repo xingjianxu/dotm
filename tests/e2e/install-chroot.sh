@@ -19,6 +19,9 @@ initiator_dotm=/usr/bin/dotm
 target_dotm=$root/usr/bin/dotm
 pacman -Q dotm
 cmp -- "$initiator_dotm" "$target_dotm"
+# shellcheck source=tests/e2e/install-chroot/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/install-chroot/common.sh"
+unset DOTM_WORKSPACE
 # shellcheck source=/dev/null
 source "$installer"
 work=$(mktemp -d /var/tmp/dotm-c1-evidence.XXXXXXXX)
@@ -29,38 +32,9 @@ user_home=$root/home/c1alice
 first_id=0123456789abcdef0123456789abcdef
 second_id=abcdef0123456789abcdef0123456789
 bad_id=00112233445566778899aabbccddeeff
-pid=
-mounted=false
 
-stop_target() {
-    if [[ -n $pid ]]; then
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" || true
-        pid=
-    fi
-}
-
-cleanup() {
-    stop_target
-    if [[ $mounted == true ]]; then
-        umount "$root"
-    fi
-}
-trap cleanup EXIT
+trap chroot_cleanup EXIT
 trap 'printf "C1 failed at line %s. Evidence %s\n" "$LINENO" "$work" >&2' ERR
-
-record() {
-    local expected=$1 name=$2 code=0
-    shift 2
-    "$@" > "$work/$name.json" 2> "$work/$name.err" || code=$?
-    printf '%s\t%s\t%s\n' "$name" "$expected" "$code" >> "$work/exits.tsv"
-    if [[ $expected == reject && $code -ne 0 || $expected == "$code" ]]; then
-        return 0
-    fi
-    cat "$work/$name.json" "$work/$name.err" >&2
-    printf 'Expected %s, observed %s for %s\n' "$expected" "$code" "$name" >&2
-    return 1
-}
 
 fingerprint() {
     if [[ -f $1 ]]; then
@@ -142,29 +116,16 @@ action 'user-initialize', watch: '~/.dotm-c1/input', on_install: :run,
 RUBY
 
 build_bundle() {
-    "$initiator_dotm" build --json --host "${2:-lab}" > "$work/$1.json"
-    readarray -t build_info < <(python -c 'import json, sys; d=json.load(sys.stdin); print(d["path"]); print(d["sha256"])' < "$work/$1.json")
+    record 0 "$1" "$initiator_dotm" build --json --host "${2:-lab}"
+    read_build_info build_info "$work/$1.json"
 }
 build_bundle bundle
 bundle=${build_info[0]}
 sha=${build_info[1]}
 printf 'Bundle SHA-256 %s\n' "$sha"
 
-frame() {
-    python - "$bundle" "$sha" "$1" <<'PY'
-import json, sys
-from pathlib import Path
-
-bundle, sha, install_id = sys.argv[1:]
-data = Path(bundle).read_bytes()
-header = dict(frame_version=1, expect_sha256=sha, bundle_size=len(data), delete_decisions=[])
-if install_id:
-    header["install_id"] = install_id
-sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
-PY
-}
-frame "$first_id" > "$work/install.frame"
-frame '' > "$work/normal.frame"
+write_target_frame "$bundle" "$sha" "$first_id" > "$work/install.frame"
+write_target_frame "$bundle" "$sha" > "$work/normal.frame"
 guest_before=$(fingerprint /var/lib/dotm/state/state.db)
 guest_file_before=$(fingerprint /etc/dotm-c1.conf)
 record reject ordinary-root env DOTM_INSTALL_CONTEXT=1 DOTM_INSTALL_MODE=1 \
@@ -176,9 +137,8 @@ grep -Fq 'install_id is only accepted by installation mode' "$work/ordinary-fram
 [[ $(fingerprint /etc/dotm-c1.conf) == "$guest_file_before" ]]
 
 record reject unmounted-root install_apply "$root" "$first_id" "$bundle" "$sha"
-grep -Fq 'requires a mounted target distinct from the LiveCD root' "$work/unmounted-root.json" "$work/unmounted-root.err"
-mount --bind "$root" "$root"
-mounted=true
+grep -Fq '需要已挂载且不同于 LiveCD 根目录、并已安装 dotm 的目标根' "$work/unmounted-root.json" "$work/unmounted-root.err"
+chroot_mount_root
 state_before=$(fingerprint "$db")
 file_before=$(fingerprint "$root/etc/dotm-c1.conf")
 record reject wrong-digest install_apply "$root" "$first_id" "$bundle" "$(printf '%064d' 0)"
@@ -210,7 +170,7 @@ grep -Fq 'install_id belongs to a different bundle' "$work/wrong-identity.json" 
 printf '%s\n' 'file "/etc/dotm-c1-unexpected", content: "wrong host"' > hosts/wrong.rb
 build_bundle wrong-host wrong
 record reject wrong-host install_apply "$root" "$second_id" "${build_info[@]}"
-grep -Fq 'host binding conflict' "$work/wrong-host.json" "$work/wrong-host.err"
+grep -Fq '主机绑定冲突' "$work/wrong-host.json" "$work/wrong-host.err"
 [[ $(fingerprint "$db") == "$bound_state" && ! -e $root/etc/dotm-c1-unexpected ]]
 
 touch "$root/var/tmp/dotm-c1-allow-retry"
@@ -237,14 +197,9 @@ cmp "$work/preserved" "$user_home/.dotm-c1/preserved"
 [[ $(sqlite3 -readonly "$db" 'SELECT bundle_sha256 FROM last_success') == "$sha" ]]
 [[ $(sqlite3 -readonly "$db" 'SELECT count(*) FROM pending_actions') == 0 ]]
 
-target_command() {
-    nsenter --target "$leader" --mount --pid --uts --net --root --wd=/ "$@"
-}
 boot_target() {
     local stage=$1 i
-    systemd-nspawn --directory="$root" --machine="$machine" --boot --private-network \
-        --link-journal=no --settings=no > "$work/$stage-boot.log" 2>&1 &
-    pid=$!
+    chroot_start_target "$work/$stage-boot.log"
     for ((i=0; i<100; i++)); do
         leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
         if [[ $leader =~ ^[1-9][0-9]*$ ]] && target_command \
@@ -253,7 +208,7 @@ boot_target() {
             2> "$work/$stage-boot-readiness.err"; then
             return 0
         fi
-        kill -0 "$pid"
+        kill -0 "$chroot_pid"
         sleep .2
     done
     return 1
@@ -274,7 +229,7 @@ record 0 stale-plan target_command /usr/bin/dotm __target --mode plan --json < "
 record 3 stale-apply target_command /usr/bin/dotm __target --mode apply --json < "$work/normal.frame"
 record reject group-member-still-missing target_command pacman -Q xorg-font-util
 [[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
-stop_target
+chroot_stop_target
 
 stale_state=$(fingerprint "$db")
 record 3 stale-install-retry install_apply "$root" "$second_id" "$bundle" "$sha"

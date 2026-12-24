@@ -39,7 +39,7 @@ def main():
             if answered or prompt not in tail:
                 continue
             if action == "truncate":
-                other = subprocess.run([*command, "--plan"], stdout=subprocess.PIPE,
+                other = subprocess.run([*command, "--dry-run"], stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, timeout=10, check=False)
                 sys.stdout.buffer.write(other.stdout)
                 sys.stdout.buffer.flush()

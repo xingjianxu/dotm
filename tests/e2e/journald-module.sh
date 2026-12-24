@@ -147,7 +147,7 @@ from pathlib import Path
 
 build, bundle = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes()
 digest = hashlib.sha256(bundle).hexdigest()
-assert json.loads(build.read_text())["sha256"] == digest
+assert json.loads(build.read_text())["hosts"][0]["sha256"] == digest
 decisions = []
 if sys.argv[4]:
     host, = json.loads(Path(sys.argv[4]).read_text())["hosts"]

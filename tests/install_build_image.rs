@@ -1,4 +1,8 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::env;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -20,6 +24,12 @@ fn build_image_py() -> PathBuf {
 
 fn installer_py() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/install_cli/installer.py")
+}
+
+fn python(executable: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    command.args(["-I", "-B"]);
+    command
 }
 
 fn find_program(name: &str) -> PathBuf {
@@ -64,8 +74,7 @@ fn run_plan(dir: &Path, name: &str, layout: Value) -> Output {
             "kernel_params": [],
         }),
     );
-    Command::new("python3")
-        .arg("-I")
+    python("python3")
         .arg(build_image_py())
         .arg("plan")
         .arg(&case_dir)
@@ -98,8 +107,7 @@ impl Workspace {
     }
 
     fn dotm(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_dotm"))
-            .current_dir(self.path("repo/subdir"))
+        test_workspace::dotm(&self.path("repo/subdir"))
             .env("HOME", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_CACHE_HOME", self.path("cache"))
@@ -158,8 +166,7 @@ mod.run_install_apply(
 )
 "#;
 
-    let output = Command::new("python3")
-        .arg("-I")
+    let output = python("python3")
         .arg("-c")
         .arg(script)
         .arg(build_image_py())
@@ -245,8 +252,7 @@ sys.exit(0)
         )
         .unwrap();
 
-        let output = Command::new("python3")
-            .arg("-I")
+        let output = python("python3")
             .arg("-c")
             .arg(runner)
             .arg(build_image_py())
@@ -298,8 +304,7 @@ sys.exit(0)
         )
         .unwrap();
 
-        let output = Command::new("python3")
-            .arg("-I")
+        let output = python("python3")
             .arg("-c")
             .arg(runner)
             .arg(build_image_py())
@@ -370,9 +375,8 @@ spec.loader.exec_module(mod)
 mod.check_required_tools({"root_fs": "btrfs", "has_snapshots": True})
 "#;
 
-    let output = Command::new(&python3)
+    let output = python(&python3)
         .env("PATH", &bin)
-        .arg("-I")
         .arg("-c")
         .arg(script)
         .arg(build_image_py())
@@ -426,8 +430,8 @@ mod.publish_image_disks(
     ("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "22222222-2222-2222-2222-222222222222"),
 )
 "#;
-    let output = Command::new("python3")
-        .args(["-I", "-B", "-c", script])
+    let output = python("python3")
+        .args(["-c", script])
         .arg(build_image_py())
         .arg(installer_py())
         .arg(tmp.path())
@@ -518,8 +522,8 @@ for path in ("/link", "/link/nested", "/file"):
 assert list(external.iterdir()) == []
 assert (root / "file").read_text(encoding="utf-8") == "preserve"
 "#;
-    let output = Command::new("python3")
-        .args(["-I", "-B", "-c", script])
+    let output = python("python3")
+        .args(["-c", script])
         .arg(build_image_py())
         .arg(fixture.path())
         .output()
@@ -740,9 +744,8 @@ mod.build_image(SimpleNamespace(
 ))
 "#;
 
-    let child = Command::new("python3")
+    let child = python("python3")
         .env("TMPDIR", &work_root)
-        .arg("-I")
         .arg("-c")
         .arg(runner)
         .arg(build_image_py())
@@ -810,7 +813,11 @@ fn cli_build_image_preflight_validation() {
         "{}",
         String::from_utf8_lossy(&bad_host.stderr)
     );
-    assert!(String::from_utf8_lossy(&bad_host.stderr).contains("无效"));
+    let diagnostic = String::from_utf8_lossy(&bad_host.stderr);
+    assert!(
+        diagnostic.contains(r#"安装主机名 "../bad" 无效"#),
+        "{diagnostic}"
+    );
 
     // Invalid --mirror -> exit code 2.
     let bad_mirror = ws.dotm(&[
@@ -901,9 +908,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
     // Case 1: no password_hash -> root initial (no secrets directory needed).
     let initial_dir = tmp.path().join("initial");
     write_bundle(&initial_dir, json!([]));
-    let out = Command::new("python3")
+    let out = python("python3")
         .env("PATH", &path_with_stub)
-        .arg("-I")
         .arg(installer_py())
         .arg("login-plan")
         .arg(&initial_dir)
@@ -934,9 +940,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
             }
         ]),
     );
-    let out = Command::new("python3")
+    let out = python("python3")
         .env("PATH", &path_with_stub)
-        .arg("-I")
         .arg(installer_py())
         .arg("login-plan")
         .arg(&configured_dir)
@@ -1005,9 +1010,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
         }]),
         trimmed_hash.as_bytes(),
     );
-    let ok_accounts = Command::new("python3")
+    let ok_accounts = python("python3")
         .env("PATH", &path_with_stub)
-        .arg("-I")
         .arg(installer_py())
         .arg("accounts")
         .arg(&accounts_ok_dir)
@@ -1038,9 +1042,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
         }]),
         bad_blob,
     );
-    let bad_accounts = Command::new("python3")
+    let bad_accounts = python("python3")
         .env("PATH", &path_with_stub)
-        .arg("-I")
         .arg(installer_py())
         .arg("accounts")
         .arg(&accounts_bad_dir)
@@ -1061,9 +1064,8 @@ fn installer_login_plan_without_secrets_and_validate_password() {
             }
         }]),
     );
-    let legacy_accounts = Command::new("python3")
+    let legacy_accounts = python("python3")
         .env("PATH", &path_with_stub)
-        .arg("-I")
         .arg(installer_py())
         .arg("accounts")
         .arg(&legacy_dir)
@@ -1096,8 +1098,7 @@ class FakeStat:
 Path.lstat = lambda self: FakeStat(orig_lstat(self))
 mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
 "#;
-    let ok = Command::new("python3")
-        .arg("-I")
+    let ok = python("python3")
         .arg("-c")
         .arg(check_py)
         .arg(installer_py())
@@ -1112,8 +1113,7 @@ mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
     );
 
     // Wrong account must fail.
-    let wrong_user = Command::new("python3")
-        .arg("-I")
+    let wrong_user = python("python3")
         .arg("-c")
         .arg(check_py)
         .arg(installer_py())
@@ -1125,8 +1125,7 @@ mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
 
     // Loose permissions must fail.
     fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o644)).unwrap();
-    let loose_mode = Command::new("python3")
-        .arg("-I")
+    let loose_mode = python("python3")
         .arg("-c")
         .arg(check_py)
         .arg(installer_py())
@@ -1139,8 +1138,7 @@ mod.validate_initial_password(Path(sys.argv[2]), sys.argv[3])
     // Invalid crypt hash must fail.
     fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&pw_file, "root:plaintext\n").unwrap();
-    let bad_hash = Command::new("python3")
-        .arg("-I")
+    let bad_hash = python("python3")
         .arg("-c")
         .arg(check_py)
         .arg(installer_py())
@@ -1172,12 +1170,9 @@ fn write_image_fixture(root: &Path, ssh: &str) -> (Command, Vec<u8>) {
         std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(root);
     command
-        .current_dir(root)
         .env("PATH", path)
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env_remove("DOTM_WORKSPACE")
         .args(["installer", "image", "write"])
         .arg(image_path)
         .args([
@@ -1196,7 +1191,7 @@ fn write_image_dry_run_only_sends_the_probe_frame() {
     let area = tempfile::tempdir().unwrap();
     let (mut command, image) = write_image_fixture(
         area.path(),
-        r#"#!/usr/bin/env python3
+        r#"#!/usr/bin/env -S python3 -B
 import json
 import sys
 
@@ -1225,7 +1220,7 @@ const PROGRESS_DONE: &str =
 fn write_image_progress_fixture(root: &Path) -> Command {
     let (mut command, _) = write_image_fixture(
         root,
-        r#"#!/usr/bin/env python3
+        r#"#!/usr/bin/env -S python3 -B
 import json
 import os
 from pathlib import Path
@@ -1246,7 +1241,7 @@ if "PROGRESS_GATE" in os.environ:
         assert time.monotonic() < deadline, "progress was buffered until SSH exited"
         time.sleep(0.01)
     # Like an OpenSSH helper, this child inherits stderr and outlives SSH.
-    subprocess.Popen([sys.executable, "-c", """
+    subprocess.Popen([sys.executable, "-B", "-c", """
 from pathlib import Path
 import time
 for _ in range(800):

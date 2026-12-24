@@ -1,19 +1,24 @@
+#[path = "support/bundle_assertions.rs"]
+mod bundle_assertions;
+
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
 use std::fs;
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use dotm::build::{Declaration, FileData, FileFragment, SecretFormat, evaluate};
 use dotm::bundle::{BundleInfo, read_verified};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
@@ -22,12 +27,6 @@ const UUID: &str = "3d7ac508-f8b0-45d7-9b4c-fa76dc228967";
 const PUBLIC_KEY: &str = "m2GQFKUheTrE1yHZKFL1dS9ID8bGsig5uI6URCEoL0Y";
 const SERVER_PARAMS: &str = r#"role: :server, uuid_secret: "@/secrets/xray.uuid.age", private_key_secret: "@/secrets/xray.private_key.age""#;
 const CLIENT_PARAMS: &str = r#"role: :client, server: "example.com""#;
-
-fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
 
 fn declaration<'a>(declarations: &'a [Declaration], argument: &str) -> &'a Declaration {
     declarations
@@ -974,12 +973,8 @@ fn xray_rejects_cross_role_and_invalid_reality_parameters() {
 }
 
 fn dotm(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-    command
-        .current_dir(root)
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .args(args);
+    let mut command = workspace::dotm(root);
+    command.args(args);
     command
 }
 
@@ -1000,14 +995,11 @@ fn build_bundle(root: &Path) -> BundleInfo {
 }
 
 fn set_secret(root: &Path, name: &str, value: &[u8]) {
-    let mut child = dotm(root, &["secret", "encrypt", &format!("secrets/{name}.age")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(value).unwrap();
-    success(child.wait_with_output().unwrap());
+    success(age_fixture::set_secret(
+        &mut workspace::dotm(root),
+        &format!("secrets/{name}.age"),
+        value,
+    ));
 }
 
 fn age_workspace(root: &Path) {
@@ -1039,24 +1031,8 @@ fn verified_reader_rejects_forged_json_string_bundle_without_capability() {
         .retain(|capability| capability != "secret_format");
     for version in [2, 1] {
         bundle.manifest.format_version = version;
-        let manifest = serde_json::to_vec(&bundle.manifest).unwrap();
-        let compressor = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
-        let mut archive = tar::Builder::new(compressor);
-        for (name, bytes) in std::iter::once(("manifest.json".to_owned(), manifest.as_slice()))
-            .chain(
-                bundle
-                    .blobs
-                    .iter()
-                    .map(|(digest, bytes)| (format!("blobs/{digest}"), bytes.as_slice())),
-            )
-        {
-            let mut header = tar::Header::new_ustar();
-            header.set_size(bytes.len() as u64);
-            archive.append_data(&mut header, name, bytes).unwrap();
-        }
-        let bytes = archive.into_inner().unwrap().finish().unwrap();
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        let error = read_verified(&bytes, &digest).unwrap_err();
+        let manifest = serde_json::to_value(&bundle.manifest).unwrap();
+        let error = bundle_assertions::read_with_bundle_manifest(&bundle, &manifest).unwrap_err();
         assert_eq!(error.exit_code(), 4);
         assert!(
             error

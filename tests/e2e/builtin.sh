@@ -295,7 +295,8 @@ for command in disk install; do
 done
 step 0 disk-requirements remote b "cd '$b_scripts' && bash disk.sh requirements"
 step 0 install-help remote b "cd '$b_scripts' && bash install.sh --help"
-grep -Fq 'Usage: bash SCRIPT' "$out/install-help.stdout"
+grep -Fxq '用法:' "$out/install-help.stdout"
+grep -Fq 'bash SCRIPT' "$out/install-help.stdout"
 
 for case in "disk:$disk_runtime" "installer:$install_preflight"; do
     command=${case%%:*}

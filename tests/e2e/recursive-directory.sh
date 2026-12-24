@@ -109,7 +109,7 @@ A
 expect 0 remove-live remote admin-a "sudo -n rm '$local_tree/retained' && sudo -n chmod 0644 '$local_tree/sub/private'"
 expect 0 import-again on_a "dotm import '$local_tree' features/editor.rb --as editor-tree"
 rg -F "$local_tree/retained" "$out/import-again.stdout"
-rg -F "Ruby 0600, source 0644" "$out/import-again.stdout"
+rg -F "Ruby 0600, 源文件 0644" "$out/import-again.stdout"
 expect 0 restore-live-mode remote admin-a "sudo -n chmod 0600 '$local_tree/sub/private'"
 expect 0 retained on_a "git diff --exit-code && grep -Fx 'managed copy survives source removal' features/editor/editor-tree/retained"
 
@@ -294,9 +294,9 @@ printf 'keep sibling\n' > "$1/session.tmp"
 chmod 0644 "$1/session.tmp" "$1/sub/session.tmp"
 GUEST
 expect 0 exclude-import on_a "dotm import '$local_tree' features/editor.rb --exclude .git --exclude '*.swp'"
-rg -F 'excluded by directory rule' "$out/exclude-import.stdout"
+rg -F '被目录规则排除' "$out/exclude-import.stdout"
 expect 0 exclude-direct on_a "dotm import '$local_tree/.git/pipe' features/editor.rb"
-rg -F 'excluded by directory rule' "$out/exclude-direct.stdout"
+rg -F '被目录规则排除' "$out/exclude-direct.stdout"
 expect 0 exclude-partial on_a "dotm import '$local_tree/sub' features/editor.rb --exclude '*.tmp'"
 expect 0 exclude-withdraw on_a "dotm import '$local_tree' features/editor.rb --exclude retained --exclude .hidden"
 expect 0 exclude-fixture on_a "bash -s -- '$local_tree'" <<'A'

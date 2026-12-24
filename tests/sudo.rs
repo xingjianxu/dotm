@@ -1,3 +1,6 @@
+#[path = "support/state.rs"]
+mod test_state;
+
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -9,19 +12,19 @@ use dotm::build::evaluate;
 use dotm::bundle::{BlobContent, BlobData, Cache, VerifiedBundle, read_verified};
 use dotm::state::StatePaths;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+
+#[path = "support/bundle_assertions.rs"]
+mod bundle_assertions;
+
+#[path = "support/workspace.rs"]
+mod test_workspace;
+use test_workspace::put;
 
 const HOST: &str = "hosts/lab.rb";
 const DIRECTORY: &str = "/etc/sudoers.d";
 const DEFAULT_PATH: &str = "/etc/sudoers.d/50-dotm";
 const HEADER: &str = "# Managed by dotm (builtin/system/sudo)";
-
-fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
 
 fn build(root: &Path) -> VerifiedBundle {
     let output = Cache::at(root.join("cache")).build(root, "lab").unwrap();
@@ -390,10 +393,7 @@ fn sudo_runs_in_system_scope_even_under_for_user() {
 }
 
 fn state_at(root: &Path) -> StatePaths {
-    let state = StatePaths {
-        database: root.join("state.db"),
-        apply_lock: root.join("apply.lock"),
-    };
+    let state = test_state::paths(root);
     fs::write(&state.database, []).unwrap();
     fs::write(&state.apply_lock, []).unwrap();
     state
@@ -448,6 +448,9 @@ fn sudo_invalid_extra_config_preserves_the_original_file() {
         .map(|dir| dir.join("visudo"))
         .find(|path| path.is_absolute() && path.is_file())
     else {
+        eprintln!(
+            "skipping sudo_invalid_extra_config_preserves_the_original_file: visudo is unavailable"
+        );
         return;
     };
     let root = TempDir::new().unwrap();
@@ -622,24 +625,8 @@ fn file_validate_can_be_cleared_by_host_and_requires_manifest_capability() {
     bundle.manifest.required_capabilities.clear();
     for version in [2, 1] {
         bundle.manifest.format_version = version;
-        let manifest = serde_json::to_vec(&bundle.manifest).unwrap();
-        let compressor = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
-        let mut archive = tar::Builder::new(compressor);
-        for (name, bytes) in std::iter::once(("manifest.json".to_owned(), manifest.as_slice()))
-            .chain(
-                bundle
-                    .blobs
-                    .iter()
-                    .map(|(digest, bytes)| (format!("blobs/{digest}"), bytes.as_slice())),
-            )
-        {
-            let mut header = tar::Header::new_ustar();
-            header.set_size(bytes.len() as u64);
-            archive.append_data(&mut header, name, bytes).unwrap();
-        }
-        let bytes = archive.into_inner().unwrap().finish().unwrap();
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        let error = read_verified(&bytes, &digest).unwrap_err();
+        let manifest = serde_json::to_value(&bundle.manifest).unwrap();
+        let error = bundle_assertions::read_with_bundle_manifest(&bundle, &manifest).unwrap_err();
         assert_eq!(error.exit_code(), 4);
         assert!(
             error

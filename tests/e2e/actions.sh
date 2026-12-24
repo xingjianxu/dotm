@@ -246,7 +246,7 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", f"cd '{repo}' && dotm ap
         if not step:
             break
         output += step
-        if not decided and b"Withdrawn" in output and b"? " in output:
+        if not decided and "已撤回".encode() in output and b"? " in output:
             child.stdin.write(b"delete\n")
             child.stdin.flush()
             decided = True

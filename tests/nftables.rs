@@ -1,3 +1,8 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use std::{fs, path::Path};
 
 use dotm::build::evaluate;
@@ -8,12 +13,6 @@ use tempfile::TempDir;
 const CONFIG: &str = "/etc/nftables.conf";
 const UNIT: &str = "nftables.service";
 const DROPIN: &str = "50-dotm-config.conf";
-
-fn put(root: &Path, path: &str, content: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
 
 fn build(root: &Path, declaration: &str) -> VerifiedBundle {
     put(root, "hosts/lab.rb", declaration);
@@ -256,7 +255,7 @@ fn local_redirect_rejects_removed_health_timeout_and_invalid_rules() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'network/nftables', role: :{role}, local_redirect: {{{rules}}}"),
+            format!("use_module 'network/nftables', role: :{role}, local_redirect: {{{rules}}}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(
@@ -507,7 +506,7 @@ fn source_nat_rejects_overlapping_address_pairs() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!(
+            format!(
                 r##"
 use_module "network/nftables", role: :gateway, source_nat: {{
   blanket: {{in_interface: ["lan0", "lan1"], out_interface: ["wan0", "wan1"]{blanket}}},
@@ -714,7 +713,7 @@ fn invalid_forward_rules_and_nat_interface_lists_are_rejected() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'network/nftables', {args}"),
+            format!("use_module 'network/nftables', {args}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(expected), "{args}: {error}");
@@ -750,7 +749,7 @@ fn invalid_forward_rules_and_nat_interface_lists_are_rejected() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!(
+            format!(
                 "use_module 'network/nftables', role: :gateway, forward_policy: :drop, forward: {{test: {{{entry}}}}}"
             ),
         );
@@ -843,7 +842,7 @@ fn invalid_rules_are_rejected_during_evaluation() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'network/nftables'{args}"),
+            format!("use_module 'network/nftables'{args}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(

@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
@@ -16,70 +19,16 @@ fn dotm(workspace: &Path, arguments: &[&str]) -> Command {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = workspace::dotm(workspace);
     command
         .args(arguments)
-        .current_dir(workspace)
         .stdin(Stdio::null())
-        .env("PATH", path)
-        .env("XDG_CACHE_HOME", workspace.join("cache"))
-        .env("XDG_CONFIG_HOME", workspace.join("config"));
+        .env("PATH", path);
     command
 }
 
 fn run(workspace: &Path, arguments: &[&str]) -> Output {
     dotm(workspace, arguments).output().unwrap()
-}
-
-#[test]
-fn sshd_uses_and_validates_the_resolved_port_list() {
-    use dotm::build::{FileData, PortValue, evaluate};
-    let root = tempfile::tempdir().unwrap();
-    let host = root.path().join("hosts/lab.rb");
-    fs::create_dir(host.parent().unwrap()).unwrap();
-    fs::write(
-        &host,
-        "port :sshd, [2222, 22, 2222]\nuse_module 'network/sshd'",
-    )
-    .unwrap();
-    let result = evaluate(root.path(), "lab").unwrap();
-    assert!(result.inputs.reusable);
-    let config = result
-        .declarations
-        .iter()
-        .find(|d| d.arguments == ["/etc/ssh/sshd_config"])
-        .unwrap();
-    assert_eq!(
-        config.attributes["package_config"],
-        serde_json::json!({"package": "openssh", "service": "sshd.service"})
-    );
-    for attribute in ["owner", "group", "mode"] {
-        assert!(!config.attributes.contains_key(attribute), "{attribute}");
-    }
-    let FileData::Plain { bytes } = &config.content.as_ref().unwrap().data else {
-        panic!("expected sshd config");
-    };
-    assert!(String::from_utf8_lossy(bytes).contains("\nPort 22\nPort 2222\n"));
-    assert_eq!(
-        result.ports[0].value,
-        PortValue::List {
-            ports: vec![22, 2222]
-        }
-    );
-    for (code, reason) in [
-        (
-            "port :sshd, (1..9).to_a\nuse_module 'network/sshd'",
-            "at most 8",
-        ),
-        (
-            "port :sshd, 2222\nuse_module 'network/sshd', ports: [22]",
-            "claim and override conflict",
-        ),
-    ] {
-        fs::write(&host, code).unwrap();
-        let error = evaluate(root.path(), "lab").unwrap_err();
-        assert!(error.to_string().contains(reason), "{error}");
-    }
 }
 
 #[test]

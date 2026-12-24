@@ -1,10 +1,12 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use dotm::build::{Declaration, Evaluation, FileData, evaluate};
 use std::fs;
 use tempfile::TempDir;
 
 fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     root
 }

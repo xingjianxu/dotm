@@ -1,17 +1,15 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use dotm::build::{Evaluation, evaluate};
 use serde_json::json;
-use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
 const VI: &str = "/usr/local/bin/vi";
 const VIM: &str = "/usr/local/bin/vim";
-
-fn put(root: &Path, path: &str, body: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, body).unwrap();
-}
 
 fn host(root: &Path, body: &str) {
     put(root, "hosts/lab.rb", body);

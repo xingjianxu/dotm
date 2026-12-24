@@ -122,8 +122,8 @@ record 0 b-preserved remote b 'test ! -e ~/.gitconfig.bak.1 && sha256sum ~/.gitc
 cmp "$out/b-original.stdout" "$out/b-preserved.stdout"
 
 on_a 'mv withdrawn hosts/lab.rb'
-record 0 withdrawal on_a 'dotm build --host lab'
-bundle=$(jq -er .path "$out/withdrawal.stdout")
+record 0 withdrawal on_a 'dotm build --host lab --json'
+bundle=$(jq -er '.hosts[0].path' "$out/withdrawal.stdout")
 on_a "cat -- $(printf '%q' "$bundle")" > "$out/withdraw.bundle"
 for role in a b; do
     record 0 "$role-withdraw-plan" run_dotm "$role" plan

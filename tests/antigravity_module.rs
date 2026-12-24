@@ -71,19 +71,3 @@ fn rejects_package_names_outside_the_allowlist() {
         "{error}"
     );
 }
-
-#[test]
-fn rejects_old_module_name() {
-    let root = tempfile::tempdir().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    fs::write(
-        root.path().join("hosts/lab.rb"),
-        "use_module 'dev/antigravity'",
-    )
-    .unwrap();
-    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
-    assert!(
-        error.contains("no built-in module \"dev/antigravity\""),
-        "{error}"
-    );
-}

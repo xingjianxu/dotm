@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
@@ -7,13 +10,10 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use age::secrecy::ExposeSecret;
 use sha2::{Digest, Sha256};
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
-#[allow(dead_code)]
 #[path = "support/terminal.rs"]
 mod terminal;
 
@@ -23,10 +23,9 @@ use terminal::{PASSPHRASE, run};
 const IDENTITY: &str = "../keys.txt";
 
 fn dotm(directory: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(directory);
     let state = directory.parent().unwrap();
     command
-        .current_dir(directory)
         .env("HOME", state)
         .env("XDG_CONFIG_HOME", state.join("config"))
         .env("XDG_CACHE_HOME", state.join("cache"))
@@ -37,8 +36,7 @@ fn dotm(directory: &Path) -> Command {
 }
 
 fn workspace(root: &Path) {
-    fs::create_dir(root.join("hosts")).unwrap();
-    fs::write(root.join("hosts/lab.rb"), "# test host\n").unwrap();
+    test_workspace::host(root, "# test host\n");
 }
 
 fn private_file(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -301,7 +299,7 @@ fn historical_backup_can_be_restored_using_pre_rotation_encrypted_export() {
 }
 
 #[test]
-fn livecd_k1_contract_rejects_multiple_identities_and_wrong_public_key() {
+fn rejects_multiple_identities_and_wrong_public_key() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");
     fs::create_dir(&worktree).unwrap();
@@ -589,19 +587,9 @@ fn decrypt_rejects_non_age_input_without_creating_output() {
 fn decrypt_preserves_binary_data_and_never_publishes_truncated_output() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let identity = age::pq::Identity::generate();
-    let key = identity.to_string();
-    private_file(&root.join("keys.txt"), key.expose_secret()).unwrap();
-    let recipient = identity.to_public();
-
+    let recipient = native_identity(&root.join("keys.txt"));
     let plaintext = b"\0\xff\nplaintext fixture\n".repeat(5000);
-    let mut ciphertext = Vec::new();
-    let encryptor =
-        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-            .unwrap();
-    let mut writer = encryptor.wrap_output(&mut ciphertext).unwrap();
-    writer.write_all(&plaintext).unwrap();
-    writer.finish().unwrap();
+    let mut ciphertext = age_fixture::encrypt_for_recipient(&recipient, &plaintext);
     fs::write(root.join("backup.bak.1"), &ciphertext).unwrap();
 
     let decrypt = |args: &[&str]| {

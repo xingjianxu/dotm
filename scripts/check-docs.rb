@@ -60,7 +60,11 @@ def check_build(binary)
   index = File.read("docs/site/builtin/index.md").split("## 调用方式与查找优先级").fetch(1)
   fields = File.read("docs/spec/environment.md").split("## 配置包与 Rust 数据结构").fetch(1)
   Dir.mktmpdir do |dir|
-    env = {"HOME" => dir, "XDG_CACHE_HOME" => "#{dir}/cache", "XDG_CONFIG_HOME" => "#{dir}/config"}
+    env = {
+      "HOME" => dir, "DOTM_WORKSPACE" => nil,
+      "XDG_CACHE_HOME" => "#{dir}/cache", "XDG_CONFIG_HOME" => "#{dir}/config",
+      "XDG_DATA_HOME" => "#{dir}/data", "XDG_STATE_HOME" => "#{dir}/state",
+    }
     Dir.mkdir("#{dir}/hosts")
     {"index" => index, "fields" => fields}.each do |host, text|
       File.write("#{dir}/hosts/#{host}.rb", snippet(text, "ruby", host))

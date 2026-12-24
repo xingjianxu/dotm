@@ -64,6 +64,17 @@ PATH="$target_dir/debug:$PATH" bash tests/e2e/fish-completion.sh completions
 printf '==> Install release channel fixture\n'
 bash tests/e2e/install-release.sh
 
+printf '==> Install resource and boot fixtures\n'
+bash tests/e2e/install-resources.sh
+bash tests/e2e/install-boot.sh
+
+printf '==> Install network fixtures\n'
+bash tests/e2e/install-network.sh
+bash tests/e2e/install-network.sh --online-probes "$target_dir/debug/dotm"
+
+printf '==> Remote image write progress fixture\n'
+python3 -B tests/e2e/installer-write-image/progress.py src/install_cli/write_image.py
+
 if (( ! skip_docs )); then
     printf '==> Documentation build\n'
     if (( clean_docs )) || [[ ! -d docs/site/node_modules ]]; then

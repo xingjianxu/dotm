@@ -1,19 +1,26 @@
+#[path = "support/bundle_assertions.rs"]
+mod bundle_assertions;
+
+#[path = "support/ssh_keys.rs"]
+mod ssh_keys;
+
+use ssh_keys::public_key;
+
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::{host, put};
+
 use std::fs;
 use std::path::Path;
 
-use dotm::build::{ContentOrigin, FileData, Priority, evaluate};
+use dotm::build::{ContentOrigin, FileData, FileFragment, Priority, SecretFormat, evaluate};
 use dotm::bundle::{BlobData, Cache, VerifiedBundle, read_verified};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const HOST: &str = "hosts/lab.rb";
-
-fn put(root: &Path, name: &str, contents: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
 
 fn build(root: &Path) -> VerifiedBundle {
     let built = Cache::at(root.join("cache")).build(root, "lab").unwrap();
@@ -209,6 +216,134 @@ fn account_rejects_invalid_and_secret_password_hashes() {
     }
 }
 
+fn authorized_keys<'a>(bundle: &'a VerifiedBundle, user: &str) -> &'a str {
+    let file = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|entry| {
+            entry.kind == "file"
+                && entry.arguments == [json!("~/.ssh/authorized_keys")]
+                && entry.target_user.as_deref() == Some(user)
+        })
+        .unwrap_or_else(|| panic!("missing authorized_keys for {user}"));
+    assert_eq!(file.attributes["mode"], 0o600);
+    let BlobData::Plain { blob } = &file.content.as_ref().unwrap().data else {
+        panic!("authorized_keys must contain plain public keys");
+    };
+    std::str::from_utf8(&bundle.blobs[blob]).unwrap()
+}
+
+#[test]
+fn users_forward_ssh_fields_to_each_account() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("keys")).unwrap();
+    let inline_key = public_key(&root.join("keys/inline.pub"));
+    let key_from_file = public_key(&root.join("keys/from-file.pub"));
+    host(
+        root,
+        format!(
+            r#"
+use_module "system/users", users: {{
+  alice: {{identity_secret: "@/secrets/alice.age", identity_file: "~/.ssh/id_work", authorized_keys: {inline_key:?}}},
+  bob: {{authorized_keys_files: "keys/from-file.pub"}}
+}}
+"#
+        ),
+    );
+    let result = evaluate(root, "lab").unwrap();
+    assert!(result.inputs.reusable);
+    assert!(result.inputs.read_files.contains_key("keys/from-file.pub"));
+    let identity = result
+        .declarations
+        .iter()
+        .find(|entry| entry.kind == "file" && entry.arguments == [json!("~/.ssh/id_work")])
+        .expect("missing SSH identity");
+    assert_eq!(identity.target_user.as_deref(), Some("alice"));
+    assert_eq!(identity.attributes["mode"], 0o600);
+    let FileData::Sensitive { fragments } = &identity.content.as_ref().unwrap().data else {
+        panic!("identity must contain an encrypted reference");
+    };
+    let [FileFragment::Secret { item, format, .. }] = fragments.as_slice() else {
+        panic!("expected exactly one identity reference");
+    };
+    assert_eq!(item.name, "secrets/alice.age");
+    assert_eq!(*format, SecretFormat::Raw);
+
+    for (user, key) in [("alice", inline_key), ("bob", key_from_file)] {
+        let file = result
+            .declarations
+            .iter()
+            .find(|entry| {
+                entry.kind == "file"
+                    && entry.arguments == [json!("~/.ssh/authorized_keys")]
+                    && entry.target_user.as_deref() == Some(user)
+            })
+            .unwrap_or_else(|| panic!("missing authorized_keys for {user}"));
+        assert_eq!(file.attributes["mode"], 0o600);
+        let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
+            panic!("authorized_keys must contain plain public keys");
+        };
+        assert_eq!(bytes, format!("{key}\n").as_bytes());
+    }
+}
+
+#[test]
+fn authorized_keys_file_list_from_a_feature_preserves_order_and_deduplicates() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("keys/ssh")).unwrap();
+    let first = public_key(&root.join("keys/ssh/xingjian.pub"));
+    let second = public_key(&root.join("keys/ssh/other.pub"));
+    put(root, "keys/ssh/duplicate.pub", format!("{second}\n"));
+    put(
+        root,
+        "features/access/feature.rb",
+        r#"account target_user, authorized_keys_files: %w[
+  keys/ssh/other.pub keys/ssh/xingjian.pub keys/ssh/other.pub keys/ssh/duplicate.pub
+]"#,
+    );
+    host(
+        root,
+        r#"default_user "alice"
+use_feature "access""#,
+    );
+    assert_eq!(
+        authorized_keys(&build(root), "alice"),
+        format!("{second}\n{first}\n")
+    );
+}
+
+#[test]
+fn rejects_invalid_authorized_keys_files_during_build() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    fs::create_dir_all(root.join("keys/ssh")).unwrap();
+    let key = public_key(&root.join("keys/ssh/xingjian.pub"));
+    put(root, "keys/ssh/blank.pub", " \t\r\n");
+    put(root, "keys/ssh/invalid.pub", "ssh-ed25519 AAAA\n");
+    put(root, "keys/ssh/multiline.pub", format!("{key}\n{key}\n"));
+    let absolute_path = root.join("keys/ssh/xingjian.pub");
+    for (value, diagnostic) in [
+        ("[]", "authorized_keys_files must not be empty"),
+        ("0", "relative to the workspace"),
+        (&format!("{absolute_path:?}"), "relative to the workspace"),
+        ("'../outside.pub'", "leaves workspace"),
+        ("'keys/ssh'", "not a regular input file"),
+        ("'keys/missing.pub'", "cannot read keys/missing.pub"),
+        ("'keys/ssh/blank.pub'", "valid OpenSSH public-key line"),
+        ("'keys/ssh/invalid.pub'", "valid OpenSSH public-key line"),
+        ("'keys/ssh/multiline.pub'", "valid OpenSSH public-key line"),
+    ] {
+        rejects(
+            root,
+            &format!("default_user 'alice', authorized_keys_files: {value}"),
+            diagnostic,
+        );
+    }
+}
+
 #[test]
 fn users_defaults_and_full_entries_expand_in_account_order() {
     let workspace = TempDir::new().unwrap();
@@ -310,7 +445,7 @@ fn users_merge_feature_entries_and_host_tombstones_by_key() {
         put(
             root,
             HOST,
-            &format!(
+            format!(
                 "use_feature '{}'\nuse_feature '{}'\n{host_override}",
                 features[0], features[1]
             ),
@@ -433,20 +568,7 @@ fn users_reject_bad_entries_and_protect_root() {
 }
 
 fn reject_manifest(bundle: &VerifiedBundle, manifest: &Value, expected: &str) {
-    let compressor = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
-    let mut archive = tar::Builder::new(compressor);
-    let mut append = |path: &str, bytes: &[u8]| {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(bytes.len() as u64);
-        archive.append_data(&mut header, path, bytes).unwrap();
-    };
-    append("manifest.json", &serde_json::to_vec(manifest).unwrap());
-    for (digest, bytes) in &bundle.blobs {
-        append(&format!("blobs/{digest}"), bytes);
-    }
-    let bytes = archive.into_inner().unwrap().finish().unwrap();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
-    let error = read_verified(&bytes, &digest).unwrap_err();
+    let error = bundle_assertions::read_with_bundle_manifest(bundle, manifest).unwrap_err();
     assert_eq!(error.exit_code(), 4, "{error}");
     assert!(error.to_string().contains(expected), "{error}");
 }
@@ -556,7 +678,7 @@ fn default_user_forwards_and_validates_password_hash() {
     put(
         root,
         HOST,
-        &format!("default_user 'alice', password_hash: '{first}'"),
+        format!("default_user 'alice', password_hash: '{first}'"),
     );
     let bundle = build(root);
     let declaration = bundle
@@ -579,7 +701,7 @@ fn default_user_forwards_and_validates_password_hash() {
     put(
         root,
         HOST,
-        &format!(
+        format!(
             "default_user '{conflict_name}', password_hash: '{first}'\naccount '{conflict_name}', password_hash: '{second}'\n"
         ),
     );
@@ -595,7 +717,7 @@ fn default_user_forwards_and_validates_password_hash() {
     put(
         root,
         HOST,
-        &format!(
+        format!(
             "default_user '{conflict_name}', password_hash: default('{first}')\naccount '{conflict_name}', password_hash: force('{second}')\n"
         ),
     );
@@ -783,18 +905,9 @@ fn users_package_password_hash_as_plain_blob_without_age_key() {
         let bad_digest = format!("{:x}", Sha256::digest(bad_bytes));
         let mut manifest = json!(bundle.manifest);
         manifest["declarations"][0]["content"]["blob"] = json!(bad_digest);
-        let compressor = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
-        let mut archive = tar::Builder::new(compressor);
-        let mut append = |path: &str, bytes: &[u8]| {
-            let mut header = tar::Header::new_ustar();
-            header.set_size(bytes.len() as u64);
-            archive.append_data(&mut header, path, bytes).unwrap();
-        };
-        append("manifest.json", &serde_json::to_vec(&manifest).unwrap());
-        append(&format!("blobs/{bad_digest}"), bad_bytes);
-        let bytes = archive.into_inner().unwrap().finish().unwrap();
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        let error = read_verified(&bytes, &digest).unwrap_err();
+        let error =
+            bundle_assertions::read_with_blobs(&manifest, [(bad_digest.as_str(), bad_bytes)])
+                .unwrap_err();
         assert_eq!(error.exit_code(), 4, "{error}");
         assert!(
             error.to_string().contains("invalid crypt(3) password hash"),
@@ -811,7 +924,7 @@ fn target_resolves_password_hash_priorities_and_conflicts() {
     let first = "$6$fixture$first-synthetic-password-hash";
     let second = "$6$fixture$second-synthetic-password-hash";
     let plan = |body: &str| {
-        put(root, HOST, &body.replace("ACCOUNT", &format!("{name:?}")));
+        put(root, HOST, body.replace("ACCOUNT", &format!("{name:?}")));
         dotm::target::plan(&build(root), None)
     };
 
@@ -885,7 +998,7 @@ fn target_checks_shell_membership_and_uid_conflicts() {
     put(
         root,
         HOST,
-        &format!(
+        format!(
             "account {name:?}, primary_group: 'dotm_no_such_primary', groups: 'dotm_no_such_group'"
         ),
     );
@@ -907,7 +1020,7 @@ fn target_merges_groups_and_rejects_cross_declaration_conflicts() {
         put(
             root,
             HOST,
-            &format!("{options}\n").replace("ACCOUNT", &format!("{name:?}")),
+            format!("{options}\n").replace("ACCOUNT", &format!("{name:?}")),
         );
         dotm::target::plan(&build(root), None)
     };

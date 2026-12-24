@@ -430,3 +430,77 @@ fn known_overrides(
     }
     overrides.into_values().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{Declaration, SourceLocation};
+    use serde_json::json;
+
+    #[test]
+    fn publishes_unit_values_and_drop_in_in_the_user_managers_unit_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let user = TargetUser {
+            name: "dotm-test".to_owned(),
+            home: home.path().to_owned(),
+            uid: 1000,
+            gid: 1000,
+        };
+        let manager = Manager::user_for_mode(user, true);
+        let unit = "demo.service";
+        let declaration = |line, values| Declaration {
+            kind: "systemd_unit".to_owned(),
+            arguments: vec![json!(unit)],
+            attributes: BTreeMap::from([("environment".to_owned(), values)]),
+            target_user: Some("dotm-test".to_owned()),
+            source: SourceLocation {
+                path: "hosts/lab.rb".to_owned(),
+                line,
+                builtin: false,
+            },
+            feature_calls: Vec::new(),
+            module_origin: None,
+            content: None,
+        };
+        let defaults = declaration(
+            1,
+            json!({"SHARED": {"$dotm": "default", "value": "fallback"}}),
+        );
+        let service = declaration(
+            2,
+            json!({"PATH": ["/bin", "/opt/custom"], "SHARED": "$HOME # 中文"}),
+        );
+        let units = BTreeMap::from([(
+            (Some(1000), unit.to_owned()),
+            (manager, vec![&defaults, &service]),
+        )]);
+        let mut desired = BTreeMap::new();
+        let mut plan = Plan::default();
+        resources(&[], &units, &mut desired, &mut plan);
+        assert!(plan.errors.is_empty(), "{:?}", plan.errors);
+        assert_eq!(desired.len(), 2);
+
+        let unit_directory = home.path().join(".config/systemd/user/demo.service.d");
+        let values = unit_directory.join(UNIT_VALUES);
+        let file = |path: &Path| {
+            let Some(ResolvedResource::Complete(resource)) = &desired[path] else {
+                panic!("missing generated file {}", path.display());
+            };
+            let DesiredKind::File {
+                content: Some(bytes),
+            } = &resource.kind
+            else {
+                panic!("missing content for {}", path.display());
+            };
+            std::str::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(
+            file(&values),
+            "PATH=\"/bin:/opt/custom\"\nSHARED=\"$HOME # 中文\"\n"
+        );
+        assert_eq!(
+            file(&unit_directory.join(DROP_IN)),
+            format!("[Service]\nEnvironmentFile={}\n", values.display())
+        );
+    }
+}

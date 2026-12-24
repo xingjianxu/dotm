@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -5,7 +8,7 @@ use std::process::Command;
 use age::secrecy::ExposeSecret;
 
 fn dotm(xdg: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut cmd = test_workspace::dotm(xdg.parent().unwrap());
     cmd.env("XDG_CONFIG_HOME", xdg)
         .env("GIT_AUTHOR_NAME", "Test User")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -602,4 +605,110 @@ fn default_repo_status_and_json_push_use_the_explicit_workspace() {
     assert_eq!(fs::read(fx.repo.join(".git/index")).unwrap(), index_before);
     assert_eq!(git(&fx.repo, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git(&fx.bare, &["rev-parse", "main"]), head_before);
+}
+
+fn repo_sync(fixture: &Fixture, args: &[&str], command: &str, code: i32) -> serde_json::Value {
+    let output = dotm(&fixture.xdg)
+        .current_dir(&fixture.repo)
+        .arg("repo")
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["command"], command);
+    assert_eq!(report["exit_code"], code);
+    report
+}
+
+fn push_upstream(fixture: &Fixture) -> String {
+    let seed = fixture.root().join("seed");
+    fs::write(seed.join("hosts/lab.rb"), "# upstream change\n").unwrap();
+    git(&seed, &["add", "hosts/lab.rb"]);
+    git(&seed, &["commit", "-m", "upstream change"]);
+    git(&seed, &["push", fixture.bare.to_str().unwrap(), "main"]);
+    git(&seed, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn status_fetch_and_pull_dry_run_leave_the_checkout_untouched_before_fast_forward() {
+    let fixture = Fixture::new();
+    let initial = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    let incoming = push_upstream(&fixture);
+    let index = fixture.repo.join(".git/index");
+    let index_before = fs::read(&index).unwrap();
+
+    let cached = repo_sync(&fixture, &["status"], "repo_status", 0);
+    assert_eq!(cached["behind"], 0);
+    let fetched = repo_sync(&fixture, &["status", "--fetch"], "repo_status", 0);
+    assert_eq!(fetched["behind"], 1);
+    assert_eq!(fetched["ahead"], 0);
+    assert_eq!(fetched["head"], initial);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "origin/main"]), incoming);
+    assert_eq!(fs::read(&index).unwrap(), index_before);
+
+    let preview = repo_sync(&fixture, &["pull", "--dry-run"], "repo_pull", 0);
+    assert_eq!(preview["new_sha"], incoming);
+    assert_eq!(preview["old_sha"], initial);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["updated"], false);
+    assert_eq!(preview["affected_hosts"], serde_json::json!(["lab"]));
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), initial);
+    assert_eq!(fs::read(&index).unwrap(), index_before);
+    let host = fixture.repo.join("hosts/lab.rb");
+    assert_eq!(fs::read_to_string(&host).unwrap(), "# initial\n");
+
+    let pulled = repo_sync(&fixture, &["pull"], "repo_pull", 0);
+    assert_eq!(pulled["new_sha"], incoming);
+    assert_eq!(pulled["can_fast_forward"], true);
+    assert_eq!(pulled["updated"], true);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), incoming);
+    assert_eq!(git(&fixture.repo, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(host).unwrap(), "# upstream change\n");
+}
+
+#[test]
+fn pull_preserves_dirty_or_diverged_checkouts_until_explicit_rebase() {
+    let fixture = Fixture::new();
+    let incoming = push_upstream(&fixture);
+    let initial = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    let local = fixture.repo.join("hosts/local.rb");
+    fs::write(&local, "# local change\n").unwrap();
+    git(&fixture.repo, &["add", "hosts/local.rb"]);
+    let index = fixture.repo.join(".git/index");
+    let staged = fs::read(&index).unwrap();
+
+    let dirty = repo_sync(&fixture, &["pull"], "repo_pull", 4);
+    assert!(dirty["error"].as_str().unwrap().contains("未提交改动"));
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), initial);
+    assert_eq!(fs::read(&index).unwrap(), staged);
+
+    git(&fixture.repo, &["commit", "-m", "local change"]);
+    let before = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    let diverged = repo_sync(&fixture, &["pull"], "repo_pull", 4);
+    assert!(diverged["error"].as_str().unwrap().contains("--rebase"));
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("hosts/lab.rb")).unwrap(),
+        "# initial\n"
+    );
+
+    let preview = repo_sync(&fixture, &["pull", "--rebase", "--dry-run"], "repo_pull", 0);
+    assert!(preview["new_sha"].is_null(), "{preview}");
+    assert_eq!(preview["ahead"], 1);
+    assert_eq!(preview["behind"], 1);
+    assert_eq!(preview["updated"], false);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD"]), before);
+
+    let rebased = repo_sync(&fixture, &["pull", "--rebase"], "repo_pull", 0);
+    let head = git(&fixture.repo, &["rev-parse", "HEAD"]);
+    assert_eq!(rebased["new_sha"], head);
+    assert_eq!(rebased["updated"], true);
+    assert_eq!(rebased["rebase"], true);
+    assert_ne!(head, before);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "HEAD^"]), incoming);
+    assert_eq!(git(&fixture.repo, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(local).unwrap(), "# local change\n");
 }

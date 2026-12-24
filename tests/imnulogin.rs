@@ -1,9 +1,12 @@
-#[allow(dead_code)]
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use dotm::build::{Declaration, Evaluation, FileData, FileFragment, SecretFormat, evaluate};
@@ -18,12 +21,6 @@ const COMMAND: &str = "/usr/local/bin/imnulogin";
 const POLICY: &str = "/etc/polkit-1/rules.d/50-imnulogin.rules";
 const CREDENTIALS: &str = "/etc/imnulogin/credentials";
 const SITE: &str = "/etc/imnulogin/site.json";
-
-fn put(root: &Path, name: &str, contents: impl AsRef<[u8]>) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
 
 fn workspace(source: &str) -> TempDir {
     let root = TempDir::new().unwrap();
@@ -137,7 +134,7 @@ fn defaults_generate_two_sensitive_files_and_a_dynamic_user_service() {
     assert!(
         !entries
             .iter()
-            .any(|entry| matches!(entry.kind.as_str(), "account" | "systemd_sysuser"))
+            .any(|entry| matches!(entry.kind.as_str(), "ensure_user" | "systemd_sysuser"))
     );
     assert!(
         !entries.iter().any(|entry| {

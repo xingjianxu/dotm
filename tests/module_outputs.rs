@@ -1,17 +1,12 @@
-use std::fs;
-use std::path::Path;
-use std::process::Command;
+#[path = "support/workspace.rs"]
+mod test_workspace;
 
 use base64::Engine;
 use dotm::build::{self, BuildErrorKind};
 use serde_json::Value;
 use tempfile::TempDir;
 
-fn put(root: &Path, path: &str, source: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, source).unwrap();
-}
+use test_workspace::put;
 
 fn fixture(host: &str, files: &[(&str, &str)]) -> TempDir {
     let workspace = TempDir::new().unwrap();
@@ -427,7 +422,8 @@ use_module "network/dnsmasq",
 
 #[test]
 fn builtin_info_reports_pppoe_module_outputs() {
-    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+    let root = tempfile::tempdir().unwrap();
+    let output = test_workspace::dotm(root.path())
         .args(["builtin", "info", "network/pppoe", "--json"])
         .output()
         .unwrap();
@@ -442,7 +438,7 @@ fn builtin_info_reports_pppoe_module_outputs() {
         serde_json::json!(["dns_resolv_file"])
     );
 
-    let text = Command::new(env!("CARGO_BIN_EXE_dotm"))
+    let text = test_workspace::dotm(root.path())
         .args(["builtin", "info", "network/pppoe"])
         .output()
         .unwrap();

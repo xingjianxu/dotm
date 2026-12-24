@@ -167,6 +167,7 @@ use_module "dev/rust", mirror: :official, base_devel: false, profile: :minimal, 
     env = {**os.environ, **{key: str(root / key.lower()) for key in (
         "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
     )}}
+    env.pop("DOTM_WORKSPACE", None)
     (root / "home").mkdir()
     result = subprocess.run(
         [DOTM, "installer", "script", "-H", "lab", "--no-identities"],

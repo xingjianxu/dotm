@@ -66,7 +66,7 @@ RUBY
 write_host() {
     local extra=$1
     on_a 'cat > hosts/lab.rb' <<RUBY
-default_user "runner"
+default_user "runner", nopasswd: false
 use_feature "git_defaults"
 
 use_module "dev/git", name: 'Runner "QA" # Test', email: "runner@example.org",
@@ -211,7 +211,7 @@ record 0 a-invalid-no-backup remote a 'shopt -s nullglob; files=("$HOME"/.gitcon
 
 # Seed the previous managed file identity before applying the renamed declaration.
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-default_user "runner"
+default_user "runner", nopasswd: false
 file "~/.gitconfig", mode: 0o600, content: "# Managed by dotm (builtin/development/git)\n[user]\n  name = Previous module\n"
 RUBY
 record 0 a-previous-module on_a 'dotm apply --json'

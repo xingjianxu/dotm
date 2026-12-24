@@ -1,25 +1,17 @@
-#[allow(dead_code)]
+#[path = "support/workspace.rs"]
+mod workspace;
+
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
 use std::fs;
 
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
+use dotm::bundle::{BlobData, BlobFragment, Cache, read_verified};
 use serde_json::json;
-use tempfile::TempDir;
 
 const MODULE: &str = "dev/git";
 const HEADER: &str = "# Managed by dotm (builtin/dev/git)\n";
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
-
-fn host(root: &TempDir, content: &str) {
-    fs::write(root.path().join("hosts/lab.rb"), content).unwrap();
-}
 
 fn rendered(file: &Declaration<FileContent>) -> &str {
     let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
@@ -43,10 +35,10 @@ fn module_declarations(evaluation: &dotm::build::Evaluation) -> Vec<&Declaration
 
 #[test]
 fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
-    let root = workspace();
-    host(
-        &root,
-        &format!("default_user 'alice'\nuse_module '{MODULE}'"),
+    let root = workspace::new();
+    workspace::host(
+        root.path(),
+        format!("default_user 'alice'\nuse_module '{MODULE}'"),
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
@@ -57,9 +49,9 @@ fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
     assert_eq!(package.kind, "packages");
     assert_eq!(package.arguments, [json!("git")]);
 
-    host(
-        &root,
-        &format!("default_user 'alice'\nuse_module '{MODULE}', package: nil, aliases: {{}}"),
+    workspace::host(
+        root.path(),
+        format!("default_user 'alice'\nuse_module '{MODULE}', package: nil, aliases: {{}}"),
     );
     let evaluation = evaluate(root.path(), "lab").unwrap();
     assert!(evaluation.inputs.reusable);
@@ -68,7 +60,7 @@ fn defaults_to_the_official_package_and_only_manages_requested_configuration() {
 
 #[test]
 fn merges_feature_settings_per_user_and_renders_stable_escaped_config() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/git_defaults.rb"),
@@ -92,9 +84,9 @@ fn merges_feature_settings_per_user_and_renders_stable_escaped_config() {
             r#""[fetch]\n\tprune = true""#,
         ),
     ] {
-        host(
-            &root,
-            &format!(
+        workspace::host(
+            root.path(),
+            format!(
                 r##"default_user "alice"
 use_feature "git_defaults"
 use_feature "git_aliases"
@@ -152,7 +144,7 @@ end
 
 #[test]
 fn rejects_invalid_arguments_and_requires_a_target_user() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, reason) in [
         ("package: 'git-git'", "package"),
         ("name: :alice", "name"),
@@ -175,37 +167,22 @@ fn rejects_invalid_arguments_and_requires_a_target_user() {
             "extra_config",
         ),
     ] {
-        host(
-            &root,
-            &format!("default_user 'alice'\nuse_module '{MODULE}', {args}"),
+        workspace::host(
+            root.path(),
+            format!("default_user 'alice'\nuse_module '{MODULE}', {args}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(reason), "{args}: {error}");
     }
 
-    host(&root, &format!("use_module '{MODULE}'"));
+    workspace::host(root.path(), format!("use_module '{MODULE}'"));
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
     assert!(error.contains("scope :user"), "{error}");
 }
 
 #[test]
-fn renamed_builtin_rejects_the_old_name() {
-    let root = workspace();
-    host(&root, "default_user 'alice'\nuse_module 'development/git'");
-    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
-    assert!(error.contains("no built-in module"), "{error}");
-    assert!(error.contains("development/git"), "{error}");
-
-    host(&root, "default_user 'alice'\nuse_module 'dev/git'");
-    assert_eq!(
-        module_declarations(&evaluate(root.path(), "lab").unwrap()).len(),
-        1
-    );
-}
-
-#[test]
 fn helper_presets_merge_per_user_and_reset_the_previous_helpers() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/git_credentials.rb"),
@@ -214,8 +191,8 @@ fn helper_presets_merge_per_user_and_reset_the_previous_helpers() {
         }"#,
     )
     .unwrap();
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         r#"default_user "alice"
 use_feature "git_credentials"
 use_module "dev/git", credential_helpers: {
@@ -247,7 +224,7 @@ for_user("bob") { use_module "dev/git", package: nil }
 
 #[test]
 fn rejects_invalid_credential_declarations_before_loading_secrets() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, reason) in [
         ("credential_helpers: []", "credential_helpers"),
         (
@@ -308,9 +285,9 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
             "token_secret",
         ),
     ] {
-        host(
-            &root,
-            &format!("default_user 'alice'\nuse_module 'dev/git', {args}"),
+        workspace::host(
+            root.path(),
+            format!("default_user 'alice'\nuse_module 'dev/git', {args}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(reason), "{args}: {error}");
@@ -319,19 +296,10 @@ fn rejects_invalid_credential_declarations_before_loading_secrets() {
 
 #[test]
 fn declared_credentials_use_global_encrypted_items() {
-    let root = workspace();
+    let root = workspace::new();
     age_fixture::workspace_identity(root.path(), &root.path().join("workspace.key"));
-    host(&root, "# test host\n");
-    let mut setter = std::process::Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .current_dir(root.path())
-        .env("XDG_CACHE_HOME", root.path().join("cache"))
-        .env("XDG_CONFIG_HOME", root.path().join("config"))
-        .args(["secret", "encrypt", "secrets/git.token.age"])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(&mut setter.stdin.take().unwrap(), b"fixture:p@ss").unwrap();
-    assert!(setter.wait().unwrap().success());
+    let marker = "fixture:p@ss";
+    let ciphertext = age_fixture::seal(root.path(), "git.token", marker.as_bytes());
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/git_credentials.rb"),
@@ -341,8 +309,8 @@ fn declared_credentials_use_global_encrypted_items() {
         }"#,
     )
     .unwrap();
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         r#"default_user "alice"
 use_feature "git_credentials"
 use_module "dev/git", credential_helpers: { default: :store }, credentials: {
@@ -386,8 +354,45 @@ for_user("bob") { use_module "dev/git", package: nil, credential_helpers: { defa
         }
     }
 
-    host(
-        &root,
+    let built = Cache::at(root.path().join("cache"))
+        .build(root.path(), "lab")
+        .unwrap();
+    let bytes = fs::read(built.info.path).unwrap();
+    let bundle = read_verified(&bytes, &built.info.sha256).unwrap();
+    let credentials = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|file| file.arguments == [json!("~/.git-credentials")])
+        .unwrap();
+    let BlobData::Sensitive { secret_parts } = &credentials.content.as_ref().unwrap().data else {
+        panic!("bundle credentials must contain encrypted references");
+    };
+    let [
+        BlobFragment::Literal { blob: prefix_blob },
+        BlobFragment::Secret { blob, item, format },
+        BlobFragment::Literal { blob: suffix_blob },
+    ] = secret_parts.as_slice()
+    else {
+        panic!("expected one ciphertext between the URL components");
+    };
+    assert_eq!(item.name, "secrets/git.token.age");
+    assert_eq!(*format, dotm::build::SecretFormat::UrlUserinfo);
+    assert_eq!(bundle.blobs[blob], ciphertext);
+    assert_eq!(&bundle.blobs[prefix_blob], prefix);
+    assert_eq!(&bundle.blobs[suffix_blob], suffix);
+    let manifest = serde_json::to_string(&bundle.manifest).unwrap();
+    for value in [marker, "fixture%3Ap%40ss"] {
+        assert!(!manifest.contains(value));
+        assert!(bundle.blobs.values().all(|bytes| {
+            !bytes
+                .windows(value.len())
+                .any(|window| window == value.as_bytes())
+        }));
+    }
+
+    workspace::host(
+        root.path(),
         r#"default_user "alice"
 use_module "dev/git", package: nil, credentials: {
     "git.example.org" => { username: "alice", token_secret: "@/secrets/git.token.age" }

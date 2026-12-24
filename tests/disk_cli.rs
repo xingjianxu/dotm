@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -34,15 +37,12 @@ impl Workspace {
     }
 
     fn put(&self, relative: &str, content: impl AsRef<[u8]>) {
-        let path = self.path().join(relative);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+        test_workspace::put(self.path(), relative, content);
     }
 
     fn dotm(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+        let mut command = test_workspace::dotm(self.path());
         command
-            .current_dir(self.path())
             .env("XDG_CONFIG_HOME", self.path().join("config"))
             .env("XDG_CACHE_HOME", self.path().join("cache"))
             .args(args);
@@ -385,7 +385,7 @@ end
 }
 
 #[test]
-fn livecd_d1_contract_default_output_refuses_to_overwrite() {
+fn disk_script_default_output_refuses_to_overwrite() {
     let workspace = Workspace::new();
     workspace.disks(GPT_BTRFS);
     let caller = workspace.path().join("out");
@@ -408,7 +408,7 @@ fn livecd_d1_contract_default_output_refuses_to_overwrite() {
 }
 
 #[test]
-fn livecd_d1_contract_home_options() {
+fn disk_script_home_options() {
     let workspace = Workspace::new();
     workspace.mock_package_manifest();
     workspace.disks(&format!(
@@ -501,7 +501,7 @@ fn livecd_d1_contract_home_options() {
 }
 
 #[test]
-fn livecd_d1_contract_fixed_home_respects_small_disk_and_sector_boundaries() {
+fn disk_script_fixed_home_respects_small_disk_and_sector_boundaries() {
     let workspace = Workspace::new();
     workspace.disks(
         "disk :system, device: :runtime, preset: :gpt_xfs, home: true, home_size: '300MiB'\n",
@@ -592,7 +592,7 @@ fi
 }
 
 #[test]
-fn livecd_d1_contract_custom_layout_still_requires_remaining_to_be_last() {
+fn disk_script_custom_layout_still_requires_remaining_to_be_last() {
     let workspace = Workspace::new();
     workspace.disks(
         r#"disk :system, device: :runtime do
@@ -910,7 +910,7 @@ fn snapper_requires_package_manifest_and_rejects_invalid_sources() {
 }
 
 #[test]
-fn livecd_d2_contract_advertises_selective_reinstall() {
+fn installer_reinstall_advertises_selective_reinstall() {
     let workspace = Workspace::new();
     workspace.disks(GPT_BTRFS);
     stdout(workspace.generate("lab.sh", &[]));
@@ -927,7 +927,7 @@ fn livecd_d2_contract_advertises_selective_reinstall() {
 }
 
 #[test]
-fn livecd_d2_contract_rejects_invalid_reinstall_requests_before_device_access() {
+fn installer_reinstall_rejects_invalid_reinstall_requests_before_device_access() {
     let workspace = Workspace::new();
     workspace.disks(
         r#"disk :system, device: :runtime, preset: :gpt_xfs

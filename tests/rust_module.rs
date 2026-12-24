@@ -1,3 +1,8 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::dotm;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
@@ -14,20 +19,10 @@ const MANIFEST: &str = "~/.config/dotm/rust-toolchains.json";
 const CARGO: &str = "~/.cargo/config.toml";
 const ACTION: &str = "install-rust-toolchains";
 
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
-
-fn host(root: &TempDir, body: &str) {
-    fs::write(root.path().join("hosts/lab.rb"), body).unwrap();
-}
-
 fn build(root: &TempDir, body: &str) -> Evaluation {
-    host(
-        root,
-        &format!("default_user 'alice', nopasswd: false\n{body}"),
+    workspace::host(
+        root.path(),
+        format!("default_user 'alice', nopasswd: false\n{body}"),
     );
     let build = evaluate(root.path(), "lab").unwrap();
     assert!(build.inputs.reusable);
@@ -75,7 +70,7 @@ fn packages(build: &Evaluation) -> Vec<&str> {
 
 #[test]
 fn defaults_install_stable_with_both_tuna_mirrors_and_a_user_action() {
-    let root = workspace();
+    let root = workspace::new();
     let build = build(&root, "use_module 'dev/rust'");
     assert_eq!(packages(&build), ["base-devel", "python", "rustup"]);
     assert_eq!(
@@ -131,7 +126,7 @@ fn defaults_install_stable_with_both_tuna_mirrors_and_a_user_action() {
 
 #[test]
 fn pinned_default_and_optional_packages_do_not_pull_in_stable_or_system_rust() {
-    let root = workspace();
+    let root = workspace::new();
     let pinned = build(
         &root,
         r#"use_module "dev/rust", default_toolchain: "1.90.0",
@@ -189,7 +184,7 @@ fn pinned_default_and_optional_packages_do_not_pull_in_stable_or_system_rust() {
 
 #[test]
 fn host_resolves_feature_conflicts_and_merges_toolchains_per_user() {
-    let root = workspace();
+    let root = workspace::new();
     let features = root.path().join("features");
     fs::create_dir(&features).unwrap();
     fs::write(
@@ -207,8 +202,8 @@ fn host_resolves_feature_conflicts_and_merges_toolchains_per_user() {
     }"#,
     )
     .unwrap();
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_feature 'web'\nuse_feature 'native'",
     );
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
@@ -272,7 +267,7 @@ end"#,
 
 #[test]
 fn cargo_can_be_unmanaged_or_extended_independently_of_rustup() {
-    let root = workspace();
+    let root = workspace::new();
     let unmanaged = build(&root, "use_module 'dev/rust', manage_cargo: false");
     assert!(
         !unmanaged
@@ -304,17 +299,13 @@ fn cargo_can_be_unmanaged_or_extended_independently_of_rustup() {
 
 #[test]
 fn rustup_bundle_is_reusable_without_ruby() {
-    let root = workspace();
-    host(
-        &root,
+    let root = workspace::new();
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_module 'dev/rust', default_toolchain: 'nightly'",
     );
     let cli = |cached| -> BundleInfo {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-        command
-            .current_dir(root.path())
-            .env("XDG_CACHE_HOME", root.path().join("cache"))
-            .env("XDG_CONFIG_HOME", root.path().join("config"));
+        let mut command = dotm(root.path());
         if cached {
             command.env("PATH", "");
         }
@@ -331,8 +322,8 @@ fn rustup_bundle_is_reusable_without_ruby() {
     };
     let first = cli(false);
     assert_eq!(first.sha256, cli(true).sha256);
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_module 'dev/rust', default_toolchain: '1.90'",
     );
     assert_ne!(first.sha256, cli(false).sha256);
@@ -340,8 +331,8 @@ fn rustup_bundle_is_reusable_without_ruby() {
 
 #[test]
 fn rejects_invalid_toolchains_options_and_unsafe_cargo_overrides() {
-    let root = workspace();
-    host(&root, "use_module 'dev/rust'");
+    let root = workspace::new();
+    workspace::host(root.path(), "use_module 'dev/rust'");
     assert!(
         evaluate(root.path(), "lab")
             .unwrap_err()
@@ -404,9 +395,9 @@ fn rejects_invalid_toolchains_options_and_unsafe_cargo_overrides() {
         ),
         (r#"extra_config: "[net]\nretry = 3\u0000""#, "extra_config"),
     ] {
-        host(
-            &root,
-            &format!("default_user 'alice'\nuse_module 'dev/rust', {args}"),
+        workspace::host(
+            root.path(),
+            format!("default_user 'alice'\nuse_module 'dev/rust', {args}"),
         );
         let message = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(message.contains(reason), "{args}: {message}");
@@ -415,7 +406,7 @@ fn rejects_invalid_toolchains_options_and_unsafe_cargo_overrides() {
 
 #[test]
 fn staged_validators_reject_invalid_dates_and_cargo_overrides_before_publication() {
-    let root = workspace();
+    let root = workspace::new();
     let build = build(
         &root,
         r#"use_module "dev/rust",
@@ -465,7 +456,7 @@ fn staged_validators_reject_invalid_dates_and_cargo_overrides_before_publication
 
 #[test]
 fn equivalent_component_sets_resolve_before_module_evaluation() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     let calls = "use_feature 'one'\nuse_feature 'two'";
     for (feature, value) in [("one", "'clippy'"), ("two", "['clippy','clippy']")] {
@@ -488,8 +479,12 @@ fn equivalent_component_sets_resolve_before_module_evaluation() {
             .to_string()
             .contains("conflicting parameter")
     );
-    build(
+    let cleared = build(
         &root,
         &format!("{calls}\nuse_module 'dev/rust', components: nil"),
+    );
+    assert_eq!(
+        manifest(&cleared, "alice")["toolchains"]["stable"]["components"],
+        json!([])
     );
 }

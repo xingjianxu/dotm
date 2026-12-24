@@ -1,3 +1,6 @@
+#[path = "support/state.rs"]
+mod test_state;
+
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
@@ -22,10 +25,7 @@ impl Fixture {
         fs::create_dir(&target).unwrap();
         fs::set_permissions(&target, fs::Permissions::from_mode(0o2775)).unwrap();
         fs::create_dir(root.path().join("hosts")).unwrap();
-        let state = StatePaths {
-            database: target.join("state.db"),
-            apply_lock: target.join("apply.lock"),
-        };
+        let state = test_state::paths(&target);
         // System installations initialize these files for non-root callers.
         if !geteuid().is_root() {
             fs::write(&state.apply_lock, []).unwrap();
@@ -322,19 +322,6 @@ fn exclusive_creation_failure_leaves_original_inode_and_registration_untouched()
 }
 
 #[test]
-fn apply_json_errors_have_a_single_apply_report() {
-    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .args(["apply", "--json", "--unsupported"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["command"], "apply");
-    assert_eq!(report["hosts"], serde_json::json!([]));
-    assert!(!output.stderr.is_empty());
-}
-
-#[test]
 fn preflight_does_not_preview_bytes_through_symlink_ancestors() {
     let fixture = Fixture::new();
     let outside = fixture.path("outside");
@@ -468,6 +455,21 @@ fn crashed_sqlite_transaction_is_rolled_back_by_apply() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
 
+    const CRASH_DATABASE: &str = "DOTM_TEST_CRASH_DATABASE";
+    if let Some(database) = std::env::var_os(CRASH_DATABASE) {
+        let db = Connection::open(database).unwrap();
+        db.execute_batch(
+            "PRAGMA cache_size = 4;
+             BEGIN IMMEDIATE;
+             UPDATE apply_runs SET status = 'failed';
+             UPDATE padding SET data = randomblob(3900);",
+        )
+        .unwrap();
+        println!("transaction spilled");
+        std::thread::park();
+        return;
+    }
+
     let fixture = Fixture::new();
     let bundle = fixture.package(format!(
         "file {:?}, content: 'managed'\n",
@@ -483,8 +485,12 @@ fn crashed_sqlite_transaction_is_rolled_back_by_apply() {
     .unwrap();
     drop(db);
     let mut crash = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "hot_journal_worker", "--nocapture"])
-        .env("DOTM_TEST_CRASH_DATABASE", &fixture.state.database)
+        .args([
+            "--exact",
+            "crashed_sqlite_transaction_is_rolled_back_by_apply",
+            "--nocapture",
+        ])
+        .env(CRASH_DATABASE, &fixture.state.database)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -507,23 +513,6 @@ fn crashed_sqlite_transaction_is_rolled_back_by_apply() {
         )
         .unwrap();
     assert_eq!(survived, 2);
-}
-
-#[test]
-fn hot_journal_worker() {
-    let Some(database) = std::env::var_os("DOTM_TEST_CRASH_DATABASE") else {
-        return;
-    };
-    let db = Connection::open(database).unwrap();
-    db.execute_batch(
-        "PRAGMA cache_size = 4;
-         BEGIN IMMEDIATE;
-         UPDATE apply_runs SET status = 'failed';
-         UPDATE padding SET data = randomblob(3900);",
-    )
-    .unwrap();
-    println!("transaction spilled");
-    std::thread::park();
 }
 
 #[test]

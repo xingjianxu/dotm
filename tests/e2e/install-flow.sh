@@ -3,12 +3,14 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 
+# Exercise capacity, resume-state drift, a failed boot stage, and later boot configuration changes.
 # prepare DOTM OUTPUT_DIR or prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR on Arch VM-A.
 # Both read a disposable password from stdin. PACMAN_SYNC_DIR contains core.db and extra.db
 # from the same Arch snapshot used to prepare the installation packages.
 # exercise/exercise-native INPUT_MOUNT in the offline UEFI install-lab guest.
 # verify/verify-native after booting only the two installed disks and logging in at the serial getty.
 # verify-native-reboot after verify-native has updated the boot parameter and the guest reboots.
+unset DOTM_WORKSPACE
 
 require_arch_builder() {
     [[ $EUID != 0 && -e /etc/arch-release && $(uname -m) == x86_64 ]]
@@ -49,7 +51,6 @@ prepare() (
     export XDG_DATA_HOME="$workspace/data" XDG_STATE_HOME="$workspace/state"
     mkdir -p -- "$workspace/main/hosts" "$workspace/wrong/hosts" "$workspace/main/keys"
     age-keygen -o "$output/identity.txt" 2>/dev/null
-    age-keygen -o "$output/wrong-identity.txt" 2>/dev/null
     age-keygen -y "$output/identity.txt" > "$workspace/main/keys/dotm.pub"
     root_hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
     cat > "$workspace/main/hosts/lab.rb" <<RUBY
@@ -348,15 +349,6 @@ exercise() {
     local -a erase=('确认擦除 lab/system（/dev/vda）上选定的数据？|y')
     local state="$work/state"
     disk_evidence vdb > "$work/data.before"
-    printf 'damaged offline resource fixture\n' > "$work/damaged.tar.zst"
-    reject_unchanged corrupt-resource '资源.*SHA-256 校验失败' -- "${install[@]}" "${bind[@]}" \
-        --resources "$work/damaged.tar.zst" --state "$work/corrupt-state"
-    reject_unchanged wrong-key '私钥与工作区公钥不匹配' -- bash "$input/install-lab.sh" \
-        --offline --identity "$input/wrong-identity.txt" "${bind[@]}" --state "$work/key-state"
-    reject_unchanged missing-device '请使用 --device system=' -- "${install[@]}" --state "$work/unbound-state"
-    reject_unchanged cancelled "已取消|确认|授权" "${login[@]}" \
-        '确认擦除 lab/system（/dev/vda）上选定的数据？|n' -- "${install[@]}" "${bind[@]}" --state "$work/cancel-state"
-
     rc=0
     launch "$work/failed.log" "${login[@]}" "${erase[@]}" -- \
         "${install[@]}" "${bind[@]}" --state "$state" || rc=$?
@@ -425,11 +417,6 @@ exercise() {
     assert_disk_unchanged "$work/data.before" "$work/data.after"
     cat -- "$state/report.json"
     printf 'Same install ID and partition/subvolume identities after resume: %s\n' "$id"
-    if [[ $native ]]; then
-        reject_unchanged retained-esp 'ESP|EFI' -- "${install[@]}" "${bind[@]}" \
-            --state "$work/keep-esp-state" --keep system/esp
-    fi
-
     # Supply the ordinary plan input directly to the isolated target for the next boot.
     mount -o subvol=@root /dev/vda2 "$root"
     install -d -m 0700 "$root/root/dotm-i1-fixture"

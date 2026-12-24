@@ -1,5 +1,8 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use dotm::bundle::{Cache, read_verified};
 use serde_json::json;
@@ -79,7 +82,7 @@ fn regular_target_rejects_an_install_frame_even_with_mode_environment() {
         &["__install-apply", "--bundle", "-", "--json"][..],
         &["__install-a", "--j", "--bu=-"],
     ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        let result = test_workspace::dotm(workspace.path())
             .args(args)
             .env("DOTM_INSTALL_CONTEXT", "1")
             .env("DOTM_INSTALL_MODE", "1")

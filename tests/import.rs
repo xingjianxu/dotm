@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -6,15 +9,10 @@ use std::process::{Command, Output};
 use dotm::build::{self, ContentOrigin};
 use serde_json::{Value, json};
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
-fn put(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
+use test_workspace::put;
 
 // Tests which compare generated Ruby exactly require the recursive defaults.
 // Change only new files and directories inside the temporary source tree.
@@ -34,14 +32,21 @@ fn put_standard(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
 }
 
 fn import(repo: &Path, source: &Path, options: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .current_dir(repo)
+    test_workspace::dotm(repo)
         .env("XDG_CONFIG_HOME", repo.join(".test-config"))
         .arg("import")
         .arg(source)
         .args(options)
         .output()
         .unwrap()
+}
+
+fn local_host() -> String {
+    let machine =
+        dotm::config::load_machine(Path::new(dotm::config::ConfigPaths::MACHINE)).unwrap();
+    dotm::config::effective_host(&machine, &dotm::state::StatePaths::default())
+        .unwrap()
+        .name
 }
 
 fn success(output: Output) -> String {
@@ -823,14 +828,7 @@ fn a_source_hosts_static_declaration_does_not_take_ownership_from_the_destinatio
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     let tree = temp.path().join("tree");
-    let settings = dotm::config::ConfigPaths::from_environment()
-        .unwrap()
-        .load()
-        .unwrap();
-    let source_host =
-        dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
-            .unwrap()
-            .name;
+    let source_host = local_host();
     let dest_host = format!("{source_host}-destination");
     let dest = format!("hosts/{dest_host}.rb");
     let source_file = format!("hosts/{source_host}.rb");
@@ -1107,17 +1105,8 @@ fn rejects_import_over_recursive_tree_owned_by_module_dependency() {
     let repo = temp.path().join("repo");
     let tree = temp.path().join("source");
     put(&tree, "leaf", "live");
-    let config = dotm::config::ConfigPaths::from_environment()
-        .unwrap()
-        .load()
-        .unwrap();
-    let host =
-        dotm::config::effective_host(&config.machine, &dotm::state::StatePaths::default()).unwrap();
-    put(
-        &repo,
-        &format!("hosts/{}.rb", host.name),
-        "use_feature 'scene'",
-    );
+    let host = local_host();
+    put(&repo, &format!("hosts/{host}.rb"), "use_feature 'scene'");
     put(&repo, "features/scene.rb", "use_module '@/outer'");
     put(&repo, "modules/outer.rb", "use_module '@/inner'");
     put(&repo, "modules/inner.rb", "use_module '@/leaf'");
@@ -1370,10 +1359,7 @@ fn import_handles_system_scoped_feature_entries() {
 fn module_import_preserves_included_fragments_in_namespace_directories() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    let settings = dotm::config::Settings::default();
-    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
-        .unwrap()
-        .name;
+    let host = local_host();
     put(
         &repo,
         &format!("hosts/{host}.rb"),
@@ -1395,10 +1381,7 @@ fn module_import_preserves_included_fragments_in_namespace_directories() {
 fn module_import_rejects_a_parent_that_would_hide_an_active_module() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    let settings = dotm::config::Settings::default();
-    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
-        .unwrap()
-        .name;
+    let host = local_host();
     put(
         &repo,
         &format!("hosts/{host}.rb"),
@@ -1420,10 +1403,7 @@ fn module_import_rejects_a_parent_that_would_hide_an_active_module() {
 fn module_import_preserves_top_level_companions_for_included_flat_entries() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
-    let settings = dotm::config::Settings::default();
-    let host = dotm::config::effective_host(&settings.machine, &dotm::state::StatePaths::default())
-        .unwrap()
-        .name;
+    let host = local_host();
     put(
         &repo,
         &format!("hosts/{host}.rb"),
@@ -1558,11 +1538,9 @@ fn dry_run_reports_the_same_writes_as_import_without_touching_workspace() {
 
     let entry = repo.join("hosts/lab.rb");
     let import = |options: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_dotm"))
-            .current_dir(root)
+        test_workspace::dotm(root)
             .env("XDG_CONFIG_HOME", root.join("xdg"))
             .env("XDG_CACHE_HOME", root.join("cache"))
-            .env_remove("DOTM_WORKSPACE")
             .arg("-C")
             .arg(&repo)
             .args(["import", "input.conf"])
