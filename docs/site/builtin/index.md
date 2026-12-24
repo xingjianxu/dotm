@@ -180,7 +180,7 @@ const builtinModules = [
     scope: 'system',
     pkg: 'nftables',
     pkgSource: 'official',
-    summary: '管理主机入站端口白名单、IPv4 出网转换、入站端口转发、本地端口重定向与 TCP MSS 钳制。',
+    summary: '管理主机入站端口白名单、IPv4 转发策略及 NAT，并支持本地端口重定向和 TCP MSS 钳制。',
     targets: '/etc/nftables.conf · /etc/systemd/system/nftables.service.d/50-dotm-config.conf · /etc/nftables.d/50-dotm.nft',
   },
   {
@@ -368,6 +368,8 @@ use_module "network/ssh",
 ## 升级现有模块调用
 
 用旧版本完成待重试的应用。更新工作区中的调用，然后用新版重新构包并预览。
+
+`network/nftables` 网关在重新应用后默认允许 IPv4 转发。要保留原有的转发白名单，请先显式设置 `forward_policy: :drop`。[网关升级与首次接管检查](./modules/network/nftables.md#安全边界、迁移与撤回)
 
 | 旧的内置模块名（含旧 `builtin/` 写法） | 新的内置模块名 |
 | --- | --- |

@@ -87,47 +87,58 @@ PY
 cat > topology.sh <<'TOPOLOGY'
 set -euo pipefail
 ip netns add nft-lan
+ip netns add nft-guest
 ip netns add nft-wan
 ip netns add nft-edge
 ip link add ln-dotm type veth peer name ln-peer netns nft-lan
+ip link add gs-dotm type veth peer name gs-peer netns nft-guest
 ip link add wn-dotm type veth peer name wn-peer netns nft-wan
 ip link add ed-dotm type veth peer name ed-peer netns nft-edge
 ip addr add 10.201.0.1/24 dev ln-dotm
 ip addr add 10.201.1.1/24 dev ln-dotm
+ip addr add 10.201.2.1/24 dev gs-dotm
 ip addr add 198.18.0.1/24 dev wn-dotm
 ip addr add 198.18.0.3/24 dev wn-dotm
 ip addr add 198.18.1.1/24 dev ed-dotm
 ip addr add 2001:db8:1::1/64 dev ln-dotm nodad
 ip addr add 2001:db8:2::1/64 dev wn-dotm nodad
 ip link set ln-dotm up
+ip link set gs-dotm up
 ip link set wn-dotm up
 ip link set ed-dotm up
 ip -n nft-lan link set lo up
 ip -n nft-wan link set lo up
 ip -n nft-lan link set ln-peer up
+ip -n nft-guest link set lo up
+ip -n nft-guest link set gs-peer up
 ip -n nft-wan link set wn-peer up
 ip -n nft-edge link set lo up
 ip -n nft-edge link set ed-peer up
 ip -n nft-lan addr add 10.201.0.2/24 dev ln-peer
 ip -n nft-lan addr add 10.201.1.2/24 dev ln-peer
+ip -n nft-guest addr add 10.201.2.2/24 dev gs-peer
 ip -n nft-wan addr add 198.18.0.2/24 dev wn-peer
 ip -n nft-edge addr add 198.18.1.2/24 dev ed-peer
 ip -n nft-edge addr add 198.18.1.3/24 dev ed-peer
 ip -n nft-lan addr add 2001:db8:1::2/64 dev ln-peer nodad
 ip -n nft-wan addr add 2001:db8:2::2/64 dev wn-peer nodad
 ip -n nft-lan route add default via 10.201.0.1
+ip -n nft-guest route add default via 10.201.2.1
 ip -n nft-wan route add 10.201.0.0/16 via 198.18.0.1
+ip -n nft-edge route add 10.201.0.0/16 via 198.18.1.1
 ip -n nft-lan -6 route add default via 2001:db8:1::1
 ip -n nft-wan -6 route add 2001:db8:1::/64 via 2001:db8:2::1
 nft add table inet nft_test_external
 nft add chain inet nft_test_external sentinel
 systemd-run --quiet --unit=dotm-nft-test-host python /var/tmp/dotm-nft-test/server.py 18080 18081 18082
 systemd-run --quiet --unit=dotm-nft-test-lan ip netns exec nft-lan python /var/tmp/dotm-nft-test/server.py 18100
+systemd-run --quiet --unit=dotm-nft-test-guest ip netns exec nft-guest python /var/tmp/dotm-nft-test/server.py 18100
 systemd-run --quiet --unit=dotm-nft-test-wan ip netns exec nft-wan python /var/tmp/dotm-nft-test/server.py 18100
 systemd-run --quiet --unit=dotm-nft-test-edge ip netns exec nft-edge python /var/tmp/dotm-nft-test/server.py 18100
 for _ in {1..20}; do
     if python /var/tmp/dotm-nft-test/client.py ::1 18080 '' &&
        ip netns exec nft-lan python /var/tmp/dotm-nft-test/client.py ::1 18100 '' &&
+       ip netns exec nft-guest python /var/tmp/dotm-nft-test/client.py ::1 18100 '' &&
        ip netns exec nft-wan python /var/tmp/dotm-nft-test/client.py ::1 18100 '' &&
        ip netns exec nft-edge python /var/tmp/dotm-nft-test/client.py ::1 18100 ''; then exit 0; fi
     sleep 0.2
@@ -192,12 +203,70 @@ PYTHON
 record 0 after-bad-snapshot root_b "$snapshot"
 cmp "$out/original-snapshot.stdout" "$out/after-bad-snapshot.stdout"
 
-on_a 'cat > features/firewall.rb' <<'RUBY'
+on_a 'cat > features/routing.rb' <<'RUBY'
 use_module "system/base", sysctl: {
   "net.ipv4.ip_forward" => true,
   "net.ipv6.conf.all.forwarding" => true
 }
+RUBY
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway
+RUBY
+preview default-router-plan
+apply default-router-apply
+probe 0 routed-lan-to-guest nft-lan 10.201.2.2 18100 10.201.0.2
+probe 0 routed-guest-to-lan nft-guest 10.201.0.2 18100 10.201.2.2
+probe 0 routed-lan-to-wan nft-lan 198.18.0.2 18100 10.201.0.2
+probe 0 routed-wan-to-lan nft-wan 10.201.0.2 18100 198.18.0.2
+
+record 0 external-forward-drop root_b 'bash -s' <<'GUEST'
+nft -f - <<'NFT'
+table inet filter {
+  chain forward {
+    type filter hook forward priority filter + 10; policy drop;
+    iifname != "wn-dotm" accept
+    ct state { established, related } accept
+  }
+}
+NFT
+GUEST
+probe 1 external-drop-before-reload nft-wan 10.201.0.2 18100
+
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway,
+  source_nat: {
+    internet: { in_interface: ["gs-dotm", "ln-dotm"], out_interface: ["wn-dotm", "ed-dotm"] }
+  },
+  port_forward: {
+    web: { in_interface: "ed-dotm", protocol: :tcp, port: 18443, to_address: "10.201.0.2", to_port: 18100 }
+  },
+  extra_config: 'add rule inet dotm_filter forward_extra ip daddr 198.18.1.3 drop'
+RUBY
+apply default-nat-apply
+record 0 external-drop-after-reload root_b 'nft list chain inet filter forward | grep -F "policy drop"'
+probe 1 external-drop-still-effective nft-wan 10.201.0.2 18100
+probe 0 nat-lan-wan nft-lan 198.18.0.2 18100 198.18.0.1
+probe 0 nat-guest-wan nft-guest 198.18.0.2 18100 198.18.0.1
+probe 0 nat-lan-edge nft-lan 198.18.1.2 18100 198.18.1.1
+probe 0 nat-guest-edge nft-guest 198.18.1.2 18100 198.18.1.1
+probe 0 nat-guest-other-egress nft-guest 10.201.0.2 18100 10.201.2.2
+probe 0 nat-other-ingress nft-edge 10.201.2.2 18100 198.18.1.2
+probe 0 dnat-with-default-policy nft-edge 198.18.1.1 18443 198.18.1.2
+probe 1 default-forward-extra nft-guest 198.18.1.3 18100
+record 0 default-omits-whitelist root_b '! grep -E "ct label|ct state new accept" /etc/nftables.conf'
+check_idempotent default-idempotent
+record 0 external-forward-drop-removed root_b 'nft destroy table inet filter'
+probe 0 default-dnat-config-wan-to-lan nft-wan 10.201.0.2 18100 198.18.0.2
+
+on_a 'cat > features/firewall.rb' <<'RUBY'
+use_feature "routing"
 use_module "network/nftables", role: :gateway, mss_clamp: "wn-dotm",
+  forward: {
+    internal: { interfaces: ["gs-dotm", "ln-dotm"] },
+    management: { in_interface: ["gs-dotm"], out_interface: "ed-dotm" }
+  },
   source_nat: {
     dynamic: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.0.0/24" },
     static: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.1.0/24", snat_to: "198.18.0.3" },
@@ -216,6 +285,7 @@ use_module "network/nftables", role: :gateway, mss_clamp: "wn-dotm",
 RUBY
 write_host <<'RUBY'
 use_feature "firewall"
+use_module "network/nftables", forward_policy: :drop
 RUBY
 preview gateway-plan
 apply gateway-apply
@@ -235,6 +305,10 @@ for direction in ("iifname", "oifname"):
     assert any(match in rule and rewrite in rule for rule in rules), rules
 PY
 probe 0 masquerade nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
+probe 0 whitelist-lan-to-guest nft-lan 10.201.2.2 18100 10.201.0.2
+probe 0 whitelist-guest-to-lan nft-guest 10.201.0.2 18100 10.201.2.2
+probe 0 whitelist-one-way nft-guest 198.18.1.2 18100 10.201.2.2
+probe 1 whitelist-one-way-reverse nft-edge 10.201.2.2 18100
 probe 0 snat nft-lan 198.18.0.2 18100 198.18.0.3 10.201.1.2
 probe 0 edge-narrow nft-lan 198.18.1.2 18100 198.18.1.1 10.201.0.2
 probe 1 edge-other-destination nft-lan 198.18.1.3 18100 '' 10.201.0.2
@@ -265,13 +339,13 @@ record 1 fixed-redirect-no-dynamic-table root_b 'nft list table ip dotm_local_re
 
 write_host <<'RUBY'
 use_feature "firewall"
-use_module "network/nftables", source_nat: {
-  edge: { in_interface: "ln-dotm", out_interface: "ed-dotm" }
+use_module "network/nftables", forward_policy: :drop, source_nat: {
+  edge: { in_interface: ["ln-dotm", "gs-dotm"], out_interface: "ed-dotm", destination: "198.18.1.3" }
 }
 RUBY
 apply edge-interface-pair
 probe 0 edge-pair nft-lan 198.18.1.3 18100 198.18.1.1 10.201.1.2
-record 0 edge-reverse-route root_b 'ip -n nft-edge route add 10.201.0.0/24 via 198.18.1.1'
+probe 0 edge-pair-second-ingress nft-guest 198.18.1.3 18100 198.18.1.1
 probe 1 edge-reverse-initiation nft-edge 10.201.0.2 18100
 check_idempotent edge-idempotent
 
@@ -288,16 +362,57 @@ record 0 b-after-reboot root_b 'systemctl is-active nftables.service && nft list
 record 0 b-rebuild-topology root_b 'bash /var/tmp/dotm-nft-test/topology.sh'
 probe 0 dnat-after-reboot nft-wan 198.18.0.1 18443 198.18.0.2
 probe 0 edge-after-reboot nft-lan 198.18.1.3 18100 198.18.1.1 10.201.1.2
+probe 0 whitelist-after-reboot nft-guest 198.18.1.2 18100 10.201.2.2
+probe 1 whitelist-reverse-after-reboot nft-edge 10.201.2.2 18100
 
 write_host <<'RUBY'
 use_feature "firewall"
-use_module "network/nftables", source_nat: { edge: nil }, port_forward: { service: nil }, mss_clamp: nil
+use_module "network/nftables", forward_policy: :drop, forward: { management: nil },
+  source_nat: { edge: nil }, port_forward: { service: nil }, mss_clamp: nil
 RUBY
 apply rule-withdrawal
 record 1 withdrawn-mss-chain root_b 'nft list chain inet dotm_filter forward_mangle'
 probe 1 withdrawn-dnat nft-wan 198.18.0.1 18443
 probe 1 withdrawn-edge nft-lan 198.18.1.3 18100
+probe 1 withdrawn-one-way nft-guest 198.18.1.2 18100
+probe 0 retained-group nft-lan 10.201.2.2 18100 10.201.0.2
 probe 0 masquerade-after-rule-withdrawal nft-lan 198.18.0.2 18100 198.18.0.1 10.201.0.2
+
+write_host <<'RUBY'
+use_feature "firewall"
+use_module "network/nftables", forward_policy: :unmanaged, forward: { management: nil, internal: nil },
+  source_nat: { edge: nil }, port_forward: { service: nil }
+RUBY
+apply unmanaged-with-mss
+record 0 unmanaged-mss-chain root_b 'nft list chain inet dotm_filter forward_mangle'
+record 1 unmanaged-no-forward-chain root_b 'nft list chain inet dotm_filter forward'
+record 1 unmanaged-no-extra-chain root_b 'nft list chain inet dotm_filter forward_extra'
+probe 0 unmanaged-direct-forward nft-wan 10.201.0.2 18100 198.18.0.2
+probe 0 unmanaged-masquerade nft-lan 198.18.0.2 18100 198.18.0.1
+probe 0 unmanaged-dnat nft-wan 198.18.0.3 18444 198.18.0.2
+record 0 unmanaged-omits-dnat-label root_b '! grep -F "ct label" /etc/nftables.conf'
+
+on_a "sed -i 's/port_forward: { service: nil }$/port_forward: { service: nil }, mss_clamp: nil/' hosts/lab.rb"
+apply unmanaged-without-mss
+record 1 unmanaged-no-filter-table root_b 'nft list table inet dotm_filter'
+
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway, forward_policy: :drop,
+  forward: { invalid: { interfaces: ["ln-dotm", "ln*"] } }
+RUBY
+record 2 invalid-forward-build on_a 'dotm build --host lab'
+grep -F 'literal Linux interface name' "$out/invalid-forward-build.stderr"
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway,
+  source_nat: {
+    broad: { in_interface: ["gs-dotm", "ln-dotm"], out_interface: ["ed-dotm", "wn-dotm"] },
+    narrow: { in_interface: "ln-dotm", out_interface: "wn-dotm", source: "10.201.0.2" }
+  }
+RUBY
+record 2 overlapping-nat-build on_a 'dotm build --host lab'
+grep -F 'overlapping source NAT matches' "$out/overlapping-nat-build.stderr"
 
 record 0 stop-and-disable root_b 'systemctl disable --now nftables.service && nft destroy table inet dotm_filter && nft destroy table ip dotm_nat'
 record 1 no-filter-table root_b 'nft list table inet dotm_filter'

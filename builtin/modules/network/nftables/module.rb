@@ -4,8 +4,9 @@ param :role, required: true, values: [:host, :gateway]
 param :package, default: "nftables", values: ["nftables", nil]
 param :loader, default: :systemd, values: [:systemd, :external]
 param :input_policy, default: :unmanaged, values: [:unmanaged, :drop]
-param :forward_policy, default: :drop, values: [:unmanaged, :drop]
+param :forward_policy, default: :accept, values: [:accept, :drop, :unmanaged]
 param :allow_input, merge: :by_key, default: {}
+param :forward, merge: :by_key, default: {}
 param :source_nat, merge: :by_key, default: {}
 param :port_forward, merge: :by_key, default: {}
 param :local_redirect, merge: :by_key, default: {}
@@ -14,12 +15,13 @@ param :extra_config
 
 gateway = params[:role] == :gateway
 unless gateway
-  [:input_policy, :forward_policy, :source_nat, :port_forward, :local_redirect, :mss_clamp].each do |name|
+  [:input_policy, :forward_policy, :forward, :source_nat, :port_forward, :local_redirect, :mss_clamp].each do |name|
     raise "#{name}: requires role: :gateway" if param_provided?(name)
   end
 end
 filter_input = !gateway || params[:input_policy] == :drop
-filter_forward = gateway && params[:forward_policy] == :drop
+filter_forward = gateway && params[:forward_policy] != :unmanaged
+restrict_forward = gateway && params[:forward_policy] == :drop
 
 entries = lambda do |name|
   validate.keyed_entries(params[name], name.to_s).sort_by(&:first).filter_map do |key, value|
@@ -34,6 +36,16 @@ interface = lambda do |value, label|
   end
   value
 end
+interface_list = lambda do |value, label, allow_single: true|
+  validate.list(value, label, allow_single: allow_single) do |item, item_label|
+    interface.call(item, item_label)
+  end.sort
+end
+
+interface_match = lambda do |ingress, egress|
+  "iifname \"#{ingress}\" oifname \"#{egress}\""
+end
+
 protocols = lambda do |value, label|
   validate.enum(value, [:tcp, :udp, :tcp_udp], label)
   value == :tcp_udp ? [:tcp, :udp] : [value]
@@ -79,23 +91,53 @@ input = entries.call(:allow_input).flat_map do |label, raw|
   end
 end
 
+forward_pairs = entries.call(:forward).flat_map do |label, raw|
+  raise "#{label}: requires forward_policy: :drop" unless restrict_forward
+
+  rule = validate.mapping(raw, [:interfaces, :in_interface, :out_interface], label)
+  if rule.key?(:interfaces)
+    if rule.key?(:in_interface) || rule.key?(:out_interface)
+      raise "#{label}: interfaces is mutually exclusive with in_interface and out_interface"
+    end
+
+    group = interface_list.call(rule[:interfaces], "#{label} interfaces", allow_single: false)
+    raise "#{label}: interfaces requires at least two distinct interfaces" if group.size < 2
+
+    group.permutation(2).to_a
+  else
+    unless rule.key?(:in_interface) && rule.key?(:out_interface)
+      raise "#{label} requires both in_interface and out_interface"
+    end
+
+    ingress = interface_list.call(rule[:in_interface], "#{label} in_interface")
+    egress = interface_list.call(rule[:out_interface], "#{label} out_interface")
+    raise "#{label} requires disjoint in_interface and out_interface sets" if ingress.intersect?(egress)
+
+    ingress.product(egress)
+  end
+end.uniq.sort
+
 nat_network = lambda do |value, label|
   next if value.nil?
 
   network = address.call(value, label, ipv4: true, cidr: true)
   network unless network.prefix.zero?
 end
-source_nat = entries.call(:source_nat).map do |label, raw|
+source_nat = entries.call(:source_nat).flat_map do |label, raw|
   rule = validate.mapping(raw, [:in_interface, :out_interface, :source, :destination, :snat_to], label,
     required: [:in_interface, :out_interface])
-  ingress = interface.call(rule[:in_interface], "#{label} in_interface")
-  egress = interface.call(rule[:out_interface], "#{label} out_interface")
-  raise "#{label} requires different in_interface and out_interface values" if ingress == egress
+  ingress = interface_list.call(rule[:in_interface], "#{label} in_interface")
+  egress = interface_list.call(rule[:out_interface], "#{label} out_interface")
+  if ingress.intersect?(egress)
+    raise "#{label} requires different in_interface and out_interface values"
+  end
 
   source = nat_network.call(rule[:source], "#{label} source")
   destination = nat_network.call(rule[:destination], "#{label} destination")
   target = address.call(rule[:snat_to], "#{label} snat_to", ipv4: true) unless rule[:snat_to].nil?
-  { label: label, ingress: ingress, egress: egress, source: source, destination: destination, target: target }
+  ingress.product(egress).map do |in_iface, out_iface|
+    { label: label, ingress: in_iface, egress: out_iface, source: source, destination: destination, target: target }
+  end
 end
 overlap = lambda do |left, right|
   left.nil? || right.nil? || left.include?(right) || right.include?(left)
@@ -166,42 +208,42 @@ redirects.each do |rule|
   raise "#{rule[:label]} and #{conflict[:label]} have overlapping DNAT matches" if conflict
 end
 
-mss_clamp = if params[:mss_clamp].nil?
-  []
-else
-  validate.list(params[:mss_clamp], "mss_clamp", allow_single: true) do |value, label|
-    interface.call(value, label)
-  end.sort
-end
+mss_clamp = params[:mss_clamp].nil? ? [] : interface_list.call(params[:mss_clamp], "mss_clamp")
 
 include_file "local_redirect.rb" unless redirects.empty?
 
 postrouting = []
 prerouting = []
-forward = []
+forward = forward_pairs.map do |ingress, egress|
+  "meta nfproto ipv4 #{interface_match.call(ingress, egress)} ct state new accept"
+end
 source_nat.each do |rule|
-  interfaces = "iifname \"#{rule[:ingress]}\" oifname \"#{rule[:egress]}\""
+  interfaces = interface_match.call(rule[:ingress], rule[:egress])
   source, destination = rule.values_at(:source, :destination)
   addresses = []
   addresses << address_match.call("saddr", source, source.prefix < 32) if source
   addresses << address_match.call("daddr", destination, destination.prefix < 32) if destination
   match = [interfaces, *addresses].join(" ")
-  forward_match = addresses.empty? ? "meta nfproto ipv4 #{match}" : match
   translation = rule[:target] ? "snat to #{rule[:target]}" : "masquerade"
   postrouting << "#{match} #{translation}"
-  forward << "#{forward_match} ct state new accept"
+  if restrict_forward
+    forward_match = addresses.empty? ? "meta nfproto ipv4 #{match}" : match
+    forward << "#{forward_match} ct state new accept"
+  end
 end
 # Conntrack's DNAT status also covers translations performed by other tables.
 dnat_label = 127
-label_dnat = " ct label set #{dnat_label}" if filter_forward
+label_dnat = " ct label set #{dnat_label}" if restrict_forward
 port_forward.each do |rule|
   ingress = "iifname \"#{rule[:ingress]}\""
   destination = rule[:destination]
   local_ip_match = " ip daddr #{destination}" if destination
-  original_ip_match = " ct original ip daddr #{destination}" if destination
   protocol, port, target, target_port = rule.values_at(:protocol, :port, :target, :target_port)
   prerouting << "#{ingress} fib daddr type local#{local_ip_match} #{protocol} dport #{port}#{label_dnat} dnat to #{target}:#{target_port}"
-  forward << "#{ingress} ip daddr #{target} #{protocol} dport #{target_port} ct state new ct status dnat ct label #{dnat_label}#{original_ip_match} ct original proto-dst #{port} accept"
+  if restrict_forward
+    original_ip_match = " ct original ip daddr #{destination}" if destination
+    forward << "#{ingress} ip daddr #{target} #{protocol} dport #{target_port} ct state new ct status dnat ct label #{dnat_label}#{original_ip_match} ct original proto-dst #{port} accept"
+  end
 end
 
 extra = validate.extra_lines(params[:extra_config])
@@ -255,13 +297,14 @@ if filter_input || filter_forward || !mss_clamp.empty?
     ])
   end
   if filter_forward
-    chain.call("forward", "type filter hook forward priority filter; policy accept;", "forward_extra", [
+    rules = [
       "meta nfproto ipv4 ct state invalid drop",
       "meta nfproto ipv4 ct state { established, related } accept",
-      *forward,
-      "meta nfproto ipv4 jump forward_extra",
-      "meta nfproto ipv4 drop"
-    ])
+      *forward.uniq,
+      "meta nfproto ipv4 jump forward_extra"
+    ]
+    rules << "meta nfproto ipv4 drop" if restrict_forward
+    chain.call("forward", "type filter hook forward priority filter; policy accept;", "forward_extra", rules)
   end
   lines << "}"
 end

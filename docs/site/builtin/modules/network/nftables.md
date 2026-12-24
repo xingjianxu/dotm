@@ -1,6 +1,6 @@
 # `network/nftables` {#builtin-network-nftables}
 
-管理 Arch 主机的入站端口白名单，或为网关配置 IPv4 接口间转发和源地址转换、入站端口转发、本地端口重定向及转发 TCP MSS 钳制。
+管理 Arch 主机的入站端口白名单，或为网关独立配置 IPv4 转发策略和 NAT。网关也可配置本地端口重定向及 TCP MSS 钳制。
 
 <BuiltinMeta
   kind="Module"
@@ -26,12 +26,23 @@ use_module "network/nftables", role: :host,
   }
 ~~~
 
-~~~ruby [IPv4 网关]
+~~~ruby [IPv4 网关与出网 NAT]
 use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
 use_module "network/nftables", role: :gateway,
   source_nat: {
-    lan_to_wan: { in_interface: "lan0", out_interface: "wan0" }
+    internet: { in_interface: ["lan0", "lan1", "wg0"], out_interface: "ppp0" }
   },
+  mss_clamp: "ppp0"
+~~~
+
+~~~ruby [纯 IPv4 路由]
+use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
+use_module "network/nftables", role: :gateway
+~~~
+
+~~~ruby [入站端口转发]
+use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
+use_module "network/nftables", role: :gateway,
   port_forward: {
     web: { in_interface: "wan0", protocol: :tcp, port: 8443,
            to_address: "10.10.0.20", to_port: 443 }
@@ -40,7 +51,7 @@ use_module "network/nftables", role: :gateway,
 
 :::
 
-把接口、地址和 SSH 端口换成实机值。网关示例放行从 `lan0` 经路由转发到 `wan0` 的 IPv4 连接，使用 `wan0` 的地址做源地址转换。它还将 WAN 上发往本机 TCP 8443 的新连接转发到 `10.10.0.20:443`。
+把接口、地址和 SSH 端口换成实机值。网关默认放行接口间 IPv4 转发，实际可达性还取决于路由和外部防火墙。出网示例只转换从 `lan0`、`lan1` 或 `wg0` 经 `ppp0` 发出的 IPv4 流量。入站示例将来自 `wan0`、发往本机 TCP 8443 的新连接转给 `10.10.0.20:443`。
 
 普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
 
@@ -64,9 +75,22 @@ use_module "network/nftables", role: :gateway,
 
 ## 常见场景与协作
 
-### 动态或固定地址出网
+### 用转发白名单隔离 IoT
 
-WAN 地址由 DHCP 等机制分配时，省略 `snat_to:`。出口有固定转换地址时，为对应网段填入 `snat_to: "198.51.100.10"`。应用后，从 LAN 发起连接，在外侧服务核对其所见源地址。[内核设置](../system/base.md)
+~~~ruby
+use_module "system/base", sysctl: { "net.ipv4.ip_forward" => true }
+use_module "network/nftables", role: :gateway,
+  forward_policy: :drop,
+  forward: {
+    internal: { interfaces: ["lan0", "lan1", "wg0"] },
+    management: { in_interface: "lan0", out_interface: "iot0" }
+  },
+  source_nat: {
+    internet: { in_interface: ["lan0", "lan1", "wg0", "iot0"], out_interface: "ppp0" }
+  }
+~~~
+
+`lan0`、`lan1`、`wg0` 之间可双向发起连接。`lan0` 可主动访问 `iot0` 并接收回包，`iot0` 主动访问 `lan0` 会被丢弃。四个接口均可经 `ppp0` 出网并转换源地址，`ppp0` 主动访问这些接口会被丢弃。若有固定转换地址，可在对应 NAT 条目中填写 `snat_to: "198.51.100.10"`。
 
 ### 让既有防火墙管理转发
 
@@ -114,7 +138,7 @@ use_module "network/nftables", role: :gateway,
 
 #### 在主机层撤回继承规则
 
-主机可以用 `source_nat: { lan_to_management: nil }` 撤回继承的管理访问规则，或用 `port_forward: { web: nil }` 撤回继承的端口转发规则。应用后，从对应的入接口一侧用新连接验证。
+主机可以用 `forward: { management: nil }` 撤回继承的单向白名单，用 `source_nat: { lan_to_management: nil }` 撤回继承的管理访问规则，或用 `port_forward: { web: nil }` 撤回继承的端口转发规则。应用后，从对应的入接口一侧用新连接验证。
 
 ## 相关页面
 
