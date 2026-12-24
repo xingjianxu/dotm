@@ -113,7 +113,7 @@ end
 
 <!-- #region withdrawal -->
 
-首次接管且需覆盖原文件时，dotm 在原目录保存 `.bak`，同名已占用时顺延至 `.bak.1` 等。API key 和 seed 的备份用相应条目的授权公钥加密。主配置、profile、全局指令和角色文件的普通备份保留原始字节，接管前请先移走内嵌的凭据。原生登录缓存在初始化后由 Codex 管理。
+首次接管已有文件时，dotm 保存原件。API key 和 seed 的备份用相应条目的授权公钥加密。主配置、profile、全局指令和角色文件的普通备份保留原始字节，接管前请先移走内嵌的凭据。原生登录缓存在初始化后由 Codex 管理。
 
 部署前核对目标用户的 `CODEX_HOME`、`~/.codex/AGENTS.override.md` 和现有角色。非空的全局 override 优先于 dotm 部署的 `AGENTS.md`。检查全局及项目角色文件里的 `name` 是否与 `worker`、`tester`、`explorer` 或 `reviewer` 冲突，迁出需要保留的指令和配置，再用 `dotm plan` 核对同路径文件的接管范围。
 

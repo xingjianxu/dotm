@@ -1441,6 +1441,7 @@ mod tests {
                 before: Value::Null,
                 after: Value::String("managed".to_owned()),
             }],
+            preserve_original: false,
             backup_path: None,
             backup_recipient: None,
             overwrites_local_changes: false,

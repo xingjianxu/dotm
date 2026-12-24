@@ -285,7 +285,8 @@ confirm = false
 | --- | --- |
 | 顶层 | `schema_version`、`command`、`exit_code` 和按请求顺序排列的 `hosts` 数组 |
 | 主机 | `host`、`status`、`exit_code`、`bundle_sha256`、`workspace_fingerprint`、`changes`、`delete_candidates`、`actions`、`incomplete_reasons`、`errors` |
-| 删除候选 | 最终路径、对象类型、预检指纹、本地修改提示和待决定记录 |
+| 撤回候选 | `delete_candidates` 保留既有字段。存在原件记录时增加 `original`，含原件标识、类型、存储位置及是否受阻。 `withdrawal_results` 增加 `restored`。 |
+| 首次接管 | 资源可报告 `save_original`。`backup_path` 表示预览的存储目录，`actual_backup_path` 表示实际保存的文件。 |
 | 撤回结果 | `apply` 有处置结果时输出 `withdrawal_results` |
 
 `actions` 列出本轮预计执行、待重试或已经执行的动作。每项给出名称、账号（系统动作为 `null`）、状态、路径、超时秒数和声明来源。预览中的路径来自内容差异或已登记触发，应用结果中的路径来自实际变化及待重试记录。之前执行中断且未记录结果时显示 `unknown`，明确失败显示 `failed`。

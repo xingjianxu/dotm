@@ -25,7 +25,7 @@ use crate::target::{
     backup_candidates,
 };
 
-use super::actions;
+use super::{actions, originals};
 
 const DIRECTORY_FLAGS: OFlag = OFlag::O_PATH
     .union(OFlag::O_DIRECTORY)
@@ -134,6 +134,7 @@ fn check_resource(
             check_entry_write(&directory, planned, current.as_ref())?;
             check_ownership(replacement_attributes(resource, current.as_ref()), None)?;
             if let Some(stat) = &current
+                && !resource.preserve_original
                 && needs_backup(resource, stat)
             {
                 check_ownership(backup_attributes(stat), None)?;
@@ -157,7 +158,7 @@ pub(super) fn execute(
     report_backup: impl FnOnce(PathBuf),
     (validate_staged, record_write): (
         impl FnOnce(&File) -> io::Result<()>,
-        impl FnOnce(Option<&File>) -> io::Result<()>,
+        impl FnOnce(Option<&File>, Option<(originals::Source, &File, Option<&OsStr>)>) -> io::Result<()>,
     ),
 ) -> io::Result<()> {
     let desired = &resource.desired;
@@ -230,7 +231,11 @@ pub(super) fn execute(
             let file = open_child(&directory, name, OBJECT_FLAGS)?;
             ensure_current(&file, stat)?;
             check_attribute_target(desired, &directory, &file, attrs, stat)?;
-            record_write(None)?;
+            record_write(
+                None,
+                original_source(resource, &directory, name, current.as_ref())?
+                    .map(|source| (source, &file, None)),
+            )?;
             ensure_current(&file, stat)?;
             if !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, stat)) {
                 return Err(conflict(
@@ -239,7 +244,19 @@ pub(super) fn execute(
             }
             set_attributes(&file, attrs)?;
         } else {
-            record_write(None)?;
+            let file = open_child(&directory, name, OBJECT_FLAGS)?;
+            ensure_current(&file, stat)?;
+            record_write(
+                None,
+                original_source(resource, &directory, name, current.as_ref())?
+                    .map(|source| (source, &file, None)),
+            )?;
+            ensure_current(&file, stat)?;
+            if !stat_at(&directory, name)?.is_some_and(|actual| same_state(&actual, stat)) {
+                return Err(conflict(
+                    "file changed before it could be recorded as managed",
+                ));
+            }
         }
         return Ok(());
     }
@@ -254,11 +271,11 @@ pub(super) fn execute(
         &desired.kind,
         replacement_attributes(resource, current.as_ref()),
         current.as_ref(),
-        |synced_directory, staged| {
+        |synced_directory, staged, stage_name| {
             validate_staged(staged)?;
             let backup = current
                 .as_ref()
-                .filter(|stat| needs_backup(resource, stat))
+                .filter(|stat| !resource.preserve_original && needs_backup(resource, stat))
                 .map(|stat| {
                     let backup_key = resource
                         .backup_recipient
@@ -283,12 +300,206 @@ pub(super) fn execute(
                     )
                 })
             {
-                record_write(Some(staged))?;
+                record_write(
+                    Some(staged),
+                    original_source(resource, &directory, name, current.as_ref())?
+                        .map(|source| (source, staged, Some(stage_name))),
+                )?;
             }
             Ok(backup)
         },
         report_backup,
     )
+}
+
+fn original_source(
+    resource: &ResourcePlan,
+    directory: &File,
+    name: &OsStr,
+    stat: Option<&FileStat>,
+) -> io::Result<Option<originals::Source>> {
+    if !resource.preserve_original {
+        return Ok(None);
+    }
+    let mut source = originals::Source {
+        entry: None,
+        contents: None,
+        link: None,
+    };
+    if let Some(stat) = stat {
+        match current_kind(stat) {
+            ResourceKind::File => source.contents = Some(open_regular(directory, name, stat)?),
+            ResourceKind::Symlink => {
+                source.link = Some(originals::link_bytes(&readlinkat(directory, name)?));
+            }
+            _ => return Err(conflict("cannot capture the original object type")),
+        }
+        let handle = open_child(directory, name, OBJECT_FLAGS)?;
+        ensure_current(&handle, stat)?;
+        source.entry = Some(handle);
+    }
+    Ok(Some(source))
+}
+
+pub(super) fn restore_original(
+    store: &mut ApplyStore<'_>,
+    run: i64,
+    path: &Path,
+    current: &Observed,
+    original: &crate::state::originals::Original,
+    key: &crate::target::sensitive::TargetKey,
+) -> io::Result<()> {
+    let (directory, manifest) = original.read(path)?;
+    let kind = match original.kind {
+        Some(ResourceKind::File) => DesiredKind::File { content: None },
+        Some(ResourceKind::Symlink) => DesiredKind::Symlink {
+            to: manifest
+                .link()
+                .ok_or_else(|| conflict("missing original link target"))?,
+        },
+        _ => return Err(conflict("no original object to restore")),
+    };
+    let parent = &current.parent;
+    let name = path.file_name().expect("withdrawal path has a file name");
+    let old = stat_at(parent, name)?.ok_or_else(|| conflict("withdrawal target disappeared"))?;
+    let entry = open_child(parent, name, OBJECT_FLAGS)?;
+    ensure_current(&entry, &old)?;
+    if withdrawal::metadata_fingerprint(&entry.metadata()?) != current.metadata_fingerprint() {
+        return Err(conflict("withdrawal target changed before restore"));
+    }
+    check_entry_write(parent, None, Some(&old))?;
+    let attributes = Attributes {
+        mode: (kind.kind() == ResourceKind::File).then_some(manifest.mode),
+        uid: Some(manifest.uid),
+        gid: Some(manifest.gid),
+    };
+    check_ownership(attributes, None)?;
+    let synced_parent = readable_parent(parent)?;
+    let mut staged = Staged::prepare(parent, &kind)?;
+    manifest.restore(&directory, key, &mut staged.file)?;
+    let unchanged = current_kind(&old) == kind.kind()
+        && old.st_uid == manifest.uid
+        && old.st_gid == manifest.gid
+        && match &kind {
+            DesiredKind::File { .. } => {
+                old.st_mode & 0o7777 == manifest.mode
+                    && same_contents(open_regular(parent, name, &old)?, &mut staged.file)?
+            }
+            DesiredKind::Symlink { to } => readlinkat(parent, name)? == to.as_os_str(),
+            _ => false,
+        };
+    if unchanged {
+        ensure_current(&entry, &old)?;
+        if !stat_at(parent, name)?.is_some_and(|actual| same_state(&actual, &old)) {
+            return Err(conflict("withdrawal target changed before completion"));
+        }
+    } else {
+        set_attributes(&staged.file, attributes)?;
+        if kind.kind() == ResourceKind::File {
+            staged.file.sync_all()?;
+        }
+        synced_parent.sync_all()?;
+        let intent = crate::state::originals::Intent {
+            run,
+            kind: current.kind(),
+            before: Some(current.metadata_fingerprint()),
+            displaced: Some(renamed_identity(&old)),
+            after: originals::encode_identity(&staged.file)?,
+            stage: Some(staged.name.to_str().expect("ASCII stage name").into()),
+        };
+        store
+            .stage_restore(path, &original.id, &intent)
+            .map_err(io::Error::other)?;
+        staged.publish(name, Some(&old), None)?;
+        synced_parent.sync_all()?;
+    }
+    store
+        .finish_file_withdrawal(run, path, current.kind(), false, true, Some(!unchanged))
+        .map_err(io::Error::other)?;
+    originals::cleanup(store, original)
+}
+
+pub(super) fn verify_restored_original(
+    path: &Path,
+    original: &crate::state::originals::Original,
+    directory: &File,
+    manifest: &originals::Manifest,
+    key: &crate::target::sensitive::TargetKey,
+) -> io::Result<()> {
+    let current =
+        withdrawal::observe(path)?.ok_or_else(|| conflict("restored file disappeared"))?;
+    let name = path.file_name().expect("withdrawal path has a file name");
+    let stat =
+        stat_at(&current.parent, name)?.ok_or_else(|| conflict("restored file disappeared"))?;
+    let entry = open_child(&current.parent, name, OBJECT_FLAGS)?;
+    ensure_current(&entry, &stat)?;
+    let unchanged = Some(current_kind(&stat)) == original.kind
+        && stat.st_uid == manifest.uid
+        && stat.st_gid == manifest.gid
+        && match original.kind {
+            Some(ResourceKind::File) => {
+                let mut expected = Sha256::new();
+                let mut actual = Sha256::new();
+                manifest.restore(directory, key, &mut expected)?;
+                io::copy(
+                    &mut open_regular(&current.parent, name, &stat)?,
+                    &mut actual,
+                )?;
+                stat.st_mode & 0o7777 == manifest.mode && actual.finalize() == expected.finalize()
+            }
+            Some(ResourceKind::Symlink) => manifest.link().is_some_and(|to| {
+                readlinkat(&current.parent, name).is_ok_and(|actual| actual == to.as_os_str())
+            }),
+            _ => false,
+        };
+    ensure_current(&entry, &stat)?;
+    if unchanged && stat_at(&current.parent, name)?.is_some_and(|actual| same_state(&actual, &stat))
+    {
+        Ok(())
+    } else {
+        Err(conflict(
+            "restored object changed before interrupted restoration could be finalized",
+        ))
+    }
+}
+
+fn same_contents(mut original: File, staged: &mut File) -> io::Result<bool> {
+    use std::io::Seek;
+    let mut left = Sha256::new();
+    let mut right = Sha256::new();
+    staged.rewind()?;
+    io::copy(&mut original, &mut left)?;
+    io::copy(staged, &mut right)?;
+    Ok(left.finalize() == right.finalize())
+}
+
+pub(super) fn recover_original_stage(
+    path: &Path,
+    intent: &crate::state::originals::Intent,
+    published: bool,
+) -> io::Result<()> {
+    let Some(stage) = &intent.stage else {
+        return Ok(());
+    };
+    if !stage.starts_with(".dotm-") || stage.contains('/') {
+        return Err(conflict("invalid original operation staging name"));
+    }
+    let parent = crate::target::open_parent(path)?
+        .ok_or_else(|| conflict("original operation parent disappeared"))?;
+    let name = OsStr::new(stage);
+    let Some(stat) = stat_at(&parent, name)? else {
+        return Ok(());
+    };
+    let matches = if published {
+        intent.displaced.as_deref() == Some(renamed_identity(&stat).as_str())
+    } else {
+        crate::target::actions::identity::published(&path.with_file_name(stage), &intent.after)?
+    };
+    if !matches {
+        return Err(conflict("original operation staging entry changed"));
+    }
+    unlinkat(&parent, name, UnlinkatFlags::NoRemoveDir)?;
+    readable_parent(&parent)?.sync_all()
 }
 
 pub(super) fn check_withdrawal_access(candidate: &Candidate) -> io::Result<()> {
@@ -398,7 +609,7 @@ fn directory_identity(stat: &FileStat) -> String {
     format!("{}:{}:{}", stat.st_dev, stat.st_ino, stat.st_uid)
 }
 
-fn renamed_identity(stat: &FileStat) -> String {
+pub(super) fn renamed_identity(stat: &FileStat) -> String {
     // Linux changes ctime when renaming. The preceding check includes ctime.
     let mut hash = Sha256::new();
     hash.update(stat.st_dev.to_le_bytes());
@@ -686,7 +897,7 @@ fn open_parent(parent: &Path, desired: &DesiredResource) -> io::Result<File> {
                     &DesiredKind::Directory,
                     implicit_directory(desired, &path)?,
                     None,
-                    |_, _| Ok(None),
+                    |_, _, _| Ok(None),
                     |_| {},
                 )?;
                 open_directory(&directory, name, &path)?
@@ -1019,15 +1230,7 @@ fn needs_replacement(
 }
 
 fn needs_backup(resource: &ResourcePlan, stat: &FileStat) -> bool {
-    current_kind(stat) == ResourceKind::File
-        && (resource.managed != Some(ResourceKind::File)
-            || matches!(
-                resource.preflight_object,
-                Some(PreflightObject::PackageFile {
-                    force_backup: true,
-                    ..
-                })
-            ))
+    current_kind(stat) == ResourceKind::File && resource.managed.is_none()
 }
 
 fn backup_attributes(original: &FileStat) -> Attributes {
@@ -1330,7 +1533,7 @@ fn replace<'a>(
     kind: &DesiredKind,
     attrs: Attributes,
     current: Option<&FileStat>,
-    prepare_publish: impl FnOnce(&File, &File) -> io::Result<Option<SavedBackup<'a>>>,
+    prepare_publish: impl FnOnce(&File, &File, &OsStr) -> io::Result<Option<SavedBackup<'a>>>,
     report_backup: impl FnOnce(PathBuf),
 ) -> io::Result<()> {
     let name = target_path
@@ -1368,7 +1571,8 @@ fn replace<'a>(
             return Err(conflict("temporary object changed during validation"));
         }
     }
-    let backup = prepare_publish(&synced_directory, &staged.file)?;
+    synced_directory.sync_all()?;
+    let backup = prepare_publish(&synced_directory, &staged.file, &staged.name)?;
     let result = staged.publish(name, current, backup.as_ref());
     if let Some(backup) = backup
         && (result.is_ok() || backup.verify().is_ok())
@@ -1496,7 +1700,7 @@ impl<'a> Staged<'a> {
                 temporary
             )));
         }
-        if let Some(backup) = backup {
+        {
             // The exchange updates ctime. Check the fields it leaves intact before
             // removing the original entry, and keep the recovery copy in place.
             let original = previous.expect("the exchange preserved the original inode");
@@ -1509,7 +1713,7 @@ impl<'a> Staged<'a> {
             {
                 Err(conflict("original changed during replacement"))
             } else {
-                backup.verify()
+                backup.map_or(Ok(()), SavedBackup::verify)
             };
             if let Err(error) = result {
                 if stat_at(self.directory, target)?.is_some_and(|stat| same_inode(&stat, staged))
@@ -1568,7 +1772,7 @@ fn create_exclusive_file(directory: &File, name: &OsStr, mode: Mode) -> nix::Res
     Ok(openat(
         directory,
         name,
-        OFlag::O_NOFOLLOW | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_WRONLY,
+        OFlag::O_NOFOLLOW | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC | OFlag::O_RDWR,
         mode,
     )?
     .into())
@@ -1589,7 +1793,7 @@ mod tests {
             None,
             false,
             |_| {},
-            (|_| Ok(()), |_| Ok(())),
+            (|_| Ok(()), |_, _| Ok(())),
         )
     }
 
@@ -1612,6 +1816,7 @@ mod tests {
             managed: None,
             change: Change::Add,
             diff: Vec::new(),
+            preserve_original: false,
             backup_path: None,
             backup_recipient: None,
             overwrites_local_changes: false,
@@ -1636,7 +1841,7 @@ mod tests {
             |_| panic!("rejected staging must not report a backup"),
             (
                 |_| Err(conflict("staged validator rejected the file")),
-                |_| panic!("rejected staging must not journal a publication"),
+                |_, _| panic!("rejected staging must not journal a publication"),
             ),
         );
         let error = result.unwrap_err();
@@ -1759,7 +1964,7 @@ mod tests {
             &plan.desired.kind,
             replacement_attributes(&plan, Some(&original)),
             Some(&original),
-            |synced_directory, _| {
+            |synced_directory, _, _| {
                 let backup = save_backup(
                     &directory,
                     synced_directory,

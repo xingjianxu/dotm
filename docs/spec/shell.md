@@ -63,12 +63,12 @@ use_feature "builtin/shell"
 
 `bind`、`btop`、`inetutils`、`iperf3`、`nmap`、`usbutils` 和 `wget` 已迁入 `system/base` 的默认清单。升级时把旧 `shell` 的 `package:` 中这些包移到 `system/base` 的 `package:`，也可用 `packages` 另外声明。若移出后没有要选用的 Shell 附加工具，传 `package: nil`。已安装的包会保留。
 
-Fish 文件首次覆盖时由模块保留同目录 `.bak` 备份。调整登录 shell 前，确认账户的 Bash 登录脚本及 SSH 命令依赖，保留一条可用的管理员会话。
+Fish 文件首次接管时保存原件。调整登录 shell 前，确认账户的 Bash 登录脚本及 SSH 命令依赖，保留一条可用的管理员会话。
 
 1. 用 `fish: { path_prepend: nil }` 关闭路径前置。若这是最后一项启动配置，应用时需确认删除 `conf.d/50-dotm.fish`，保留旧文件会让前置继续生效。其他来源提供的路径会保留。
 2. 撤回单项集成时用 `fish: { integrations: { fzf: nil } }` 或相应的工具键。要保留当前登录 shell 并解除自动切回登记，先应用 `login_shell: nil`。
 3. 直接撤回 feature 时，预览可撤回的 Fish 文件与登录 shell。若账户仍使用 dotm 实际设置的 `/usr/bin/fish` 且身份匹配，应用会切回 `/usr/bin/bash`。原本已使用该路径，或手动换过 shell 的账户保留现状。已安装的软件包和 zoxide 的目录历史保留。
-4. 恢复接管前的配置文件时，先结束该路径的管理，再从原目录实际生成的 `.bak` 或编号备份恢复，并核对属主与权限。
+4. 恢复接管前的配置文件时，在交互式应用中选择恢复原件，并核对属主与权限。
 5. 从新终端或 SSH 会话确认登录和快捷键。必要时可从已有会话运行 `fish --no-config` 诊断启动代码。
 
 <!-- #endregion withdrawal -->

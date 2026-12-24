@@ -539,7 +539,7 @@ printf checked > "$2/validated"
     let applied = prepared.execute();
     assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
     assert_eq!(fs::read(&path).unwrap(), b"replacement\n");
-    assert_eq!(fs::read(&backup).unwrap(), b"original\n");
+    assert_eq!(fs::read(&applied.backups[&path]).unwrap(), b"original\n");
     assert_eq!(fs::read(&marker).unwrap(), b"checked");
     let published = fs::metadata(&path).unwrap();
     assert_ne!(published.ino(), original.ino());

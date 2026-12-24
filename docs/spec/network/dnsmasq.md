@@ -112,7 +112,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 
 <!-- #region withdrawal -->
 
-首次覆盖已有文件前，dotm 按预览提示原位备份，如 `/etc/dnsmasq.conf.bak`。接管前核对旧配置的 `conf-file`、`conf-dir`、现有地址池和静态租约，并分别用 `systemctl is-active dnsmasq.service` 和 `systemctl is-enabled dnsmasq.service` 记录原运行状态及开机启用状态。模块接管整份配置，旧配置包含的文件须先评估并迁移其必要设置。DHCP 租约数据库由 dnsmasq 管理，例如 `/var/lib/misc/dnsmasq.leases`。
+首次接管已有配置时，dotm 保存原件。接管前核对旧配置的 `conf-file`、`conf-dir`、现有地址池和静态租约，并分别用 `systemctl is-active dnsmasq.service` 和 `systemctl is-enabled dnsmasq.service` 记录原运行状态及开机启用状态。模块接管整份配置，旧配置包含的文件须先评估并迁移其必要设置。DHCP 租约数据库由 dnsmasq 管理，例如 `/var/lib/misc/dnsmasq.leases`。
 
 1. 撤回单项时，移除对应声明，或在主机用同键 `nil` 撤回继承的记录、分域或整池。撤回 `resolv_file:` 前，确认恢复的上游适用当前系统解析配置。预览并应用后，用新查询或新租约核验。已发出的租约可能继续有效至释放或到期。
 2. 撤回整模块时，移除最后一次引用，预览并应用，在文件撤回提示中选择保留主配置。软件包仍保留。按接管前记录安排服务的启停。

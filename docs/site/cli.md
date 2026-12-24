@@ -329,7 +329,7 @@ dotm secret edit <密文路径> [-i <私钥路径>]
 
 `secret encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`secret edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令接受仓库内外的 `.age` 路径。相对路径以当前目录为基准，也可以传绝对路径。`-C` 和 `DOTM_WORKSPACE` 选择公钥所属的工作区。
 
-`secret decrypt` 可在工作区外解密 `.age` 文件和加密的 `.bak` 备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`secret decrypt` 和 `secret edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
+`secret decrypt` 可在工作区外解密 `.age` 文件、加密的原件及旧备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`secret decrypt` 和 `secret edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
 
 详细用法见 [敏感配置与密钥管理](./secrets.md)。
 

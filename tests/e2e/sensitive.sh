@@ -93,7 +93,7 @@ for path in sys.argv[2:]:
     assert changes[path]['encrypted_backup'] is True, changes[path]
     change = next(d for d in changes[path]['diff'] if d['attribute'] == 'content')
     assert change == {'attribute': 'content', 'before': 'redacted', 'after': 'redacted'}, change
-assert changes[sys.argv[2]]['backup_path'] == sys.argv[2] + '.bak.1', changes[sys.argv[2]]
+assert all(changes[path]['backup_path'].startswith('/var/lib/dotm/originals/') for path in sys.argv[2:])
 PY
 state_hash() { on_b 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 key=/etc/dotm/.current/age.txt
@@ -107,24 +107,37 @@ record 0 linked-key on_b "sudo -n ln -s '$key.away' '$key'"
 record 3 plan-linked-key on_a 'dotm plan --host lab --json'
 record 0 restore-key on_b "sudo -n rm '$key' && sudo -n mv '$key.away' '$key'"
 record 0 apply on_a 'dotm apply --host lab --json'
-record 0 bytes-and-backup on_b "sudo -n bash -s -- '$base' '$user_path'" <<'BASH'
+payload_for() {
+    python3 - "$1" "$2" <<'PY_PAYLOAD'
+import json, sys
+host, = json.load(open(sys.argv[1]))["hosts"]
+print(next(item["actual_backup_path"] for item in host["changes"] if item["path"] == sys.argv[2]))
+PY_PAYLOAD
+}
+whole_backup=$(payload_for "$out/apply.stdout" "$base/whole")
+rendered_backup=$(payload_for "$out/apply.stdout" "$user_path/rendered")
+record 0 bytes-and-backup on_b "sudo -n bash -s -- '$base' '$user_path' '$whole_backup' '$rendered_backup'" <<'BASH'
 set -euo pipefail
-base=$1 user_path=$2
+base=$1 user_path=$2 whole_backup=$3 rendered_backup=$4
 cmp "$base/whole" <(printf 'private-whole-20\0\377\n')
 runner_home=$(getent passwd runner | cut -d: -f6)
 cmp "$runner_home/${base##*/}-fallback" <(printf 'private-fallback-20')
 cmp "$user_path/rendered" <(printf 'user=private-user-20\nhost=private-host-20\n')
 cmp "$base/whole.bak" <(printf 'already-present-backup\n')
-cmp <(dotm secret decrypt "$base/whole.bak.1") <(printf 'private-retired-whole-20\0\376\n')
-cmp <(dotm secret decrypt "$user_path/rendered.bak") <(printf 'private-retired-rendered-20\n')
-[[ $(stat -c '%a' "$base/whole.bak.1") == 600 ]]
+cmp <(dotm secret decrypt "$whole_backup") <(printf 'private-retired-whole-20\0\376\n')
+cmp <(dotm secret decrypt "$rendered_backup") <(printf 'private-retired-rendered-20\n')
+[[ $(stat -c '%a' "$whole_backup") == 600 ]]
 [[ $(stat -c '%U:%a' "$user_path/rendered") == alice:600 ]]
 sqlite3 /var/lib/dotm/state/state.db \
   "SELECT count(*) FROM managed_resource_declarations WHERE json_extract(attributes,'$.sensitive')=1 AND json_extract(attributes,'$.content_sha256') IS NULL AND path IN ('$base/whole','$user_path/rendered');" | grep -qx 2
 if grep -qaF 'private-' /var/lib/dotm/state/state.db; then exit 1; fi
 BASH
 record 0 replay on_a 'dotm apply --host lab --json'
-record 0 no-duplicate on_b "sudo -n test ! -e '$base/whole.bak.2' && sudo -n test ! -e '$user_path/rendered.bak.1'"
+python3 - "$out/replay.stdout" <<'PY_REPLAY'
+import json, sys
+host, = json.load(open(sys.argv[1]))["hosts"]
+assert all("actual_backup_path" not in item for item in host["changes"])
+PY_REPLAY
 
 # Next, prove that clearing a sensitive declaration does not disclose its old bytes.
 record 0 plain-successor on_a "cp hosts/lab.rb private/host-original; sed -i '/content: template/c\  file \"~/$tag/rendered\", content: \"ordinary\"' hosts/lab.rb"
@@ -205,8 +218,21 @@ stat -c '%n %U:%G:%a' "$1/import"
 cmp "$1/import" <(printf 'private-origin-refresh-20\0\374\n')
 BASH
 
-# Run a real ENOSPC during encryption, expand the same filesystem, and retry.
-record 0 failure-fixture on_b "sudo -n mkdir -p '$base/limited' && sudo -n mount -t tmpfs -o size=1M tmpfs '$base/limited' && sudo -n dd if=/dev/zero of='$base/limited/blocked' bs=1024 count=960 status=none && sudo -n chmod 600 '$base/limited/blocked'"
+# Restrict the private originals store so the encryption fails before publication.
+record 0 failure-fixture on_b "sudo -n bash -s -- '$base'" <<'BASH'
+set -euo pipefail
+base=$1
+store=/var/lib/dotm/originals
+mkdir "$base/limited"
+dd if=/dev/zero of="$base/limited/blocked" bs=1024 count=960 status=none
+chmod 600 "$base/limited/blocked"
+group=$(getent group dotm | cut -d: -f3)
+mkdir "$base/originals-before"
+mount --bind "$store" "$base/originals-before"
+mount -t tmpfs -o "size=512k,mode=1770,gid=$group" tmpfs "$store"
+cp -a "$base/originals-before/." "$store/"
+umount "$base/originals-before"
+BASH
 on_a 'cat >> hosts/lab.rb' <<RUBY
 file '$base/limited/blocked', content: secret('@/secrets/whole.age'), mode: 0o600
 RUBY
@@ -215,12 +241,16 @@ record 0 before-failure last_success
 record 1 backup-failure on_a 'dotm apply --host lab --json'
 record 0 after-failure last_success
 cmp "$out/before-failure.stdout" "$out/after-failure.stdout"
-record 0 incomplete-backup on_b "sudo -n bash -c 'test \"\$(stat -c %s \"$base/limited/blocked\")\" = 983040 && test \"\$(stat -c %a \"$base/limited/blocked.bak\")\" = 0'"
-record 0 increase-space on_b "sudo -n mount -o remount,size=4M '$base/limited'"
+record 0 incomplete-backup on_b "sudo -n test \"\$(sudo -n stat -c %s '$base/limited/blocked')\" = 983040"
+record 0 increase-space on_b 'sudo -n mount -o remount,size=4M /var/lib/dotm/originals'
 record 0 retry on_a 'dotm apply --host lab --json'
-record 0 recovered-backup on_b "sudo -n bash -c 'dotm secret decrypt \"$base/limited/blocked.bak.1\" | cmp - <(head -c 983040 /dev/zero)'"
+recovered=$(payload_for "$out/retry.stdout" "$base/limited/blocked")
+record 0 recovered-backup on_b "sudo -n bash -s -- '$recovered'" <<'BASH'
+set -o pipefail
+dotm secret decrypt "$1" | cmp - <(head -c 983040 /dev/zero)
+BASH
 # The file can be published before its completion transaction reports a failure.
-# A later ordinary declaration must still protect the old bytes and their backup.
+# A later ordinary declaration must keep its preview redacted and preserve the first original state.
 record 0 checkpoint-fixture on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"CREATE TRIGGER i20_failure BEFORE INSERT ON apply_run_resources WHEN NEW.path='$base/unrecorded' BEGIN SELECT RAISE(ABORT,'sensitive completion checkpoint'); END;\""
 on_a "cp hosts/lab.rb private/before-checkpoint && cat >> hosts/lab.rb" <<RUBY
 file '$base/unrecorded', content: secret('@/secrets/whole.age'), mode: 0o600
@@ -238,14 +268,12 @@ python3 - "$out/pending-redact.stdout" "$base/unrecorded" <<'PY_CHECKPOINT'
 import json, sys
 result = json.load(open(sys.argv[1]))['hosts'][0]
 change = next(item for item in result['changes'] if item['path'] == sys.argv[2])
-assert change['encrypted_backup'] is True, change
+assert change['backup_path'] is None, change
 assert next(diff for diff in change['diff'] if diff['attribute'] == 'content')['before'] == 'redacted', change
 PY_CHECKPOINT
 record 0 pending-redact-apply on_a 'dotm apply --host lab --json'
-record 0 pending-encrypted-backup on_b "sudo -n bash -s -- '$base'" <<'BASH'
-set -o pipefail
-dotm secret decrypt "$1/unrecorded.bak" | cmp - <(printf 'private-whole-20\0\377\n')
-BASH
+record 0 pending-original-state on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"SELECT kind FROM file_originals WHERE path='$base/unrecorded' AND status='active'\""
+grep -Fxq missing "$out/pending-original-state.stdout"
 record 0 target-after on_b "$role && sha256sum /usr/bin/dotm"
 if grep -qaE 'private-(whole|user|host|retired|origin|disjoint|fallback)-' "$out"/*.stdout "$out"/*.stderr; then
     echo 'Sensitive content appeared in the command output' >&2

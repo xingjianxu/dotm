@@ -13,6 +13,10 @@ use dotm::state::StatePaths;
 use dotm::target::{Plan, plan};
 use tempfile::TempDir;
 
+fn originals_directory() -> std::path::PathBuf {
+    std::path::Path::new("/var/lib/dotm/originals").join(nix::unistd::geteuid().to_string())
+}
+
 struct Fixture {
     root: TempDir,
     state: StatePaths,
@@ -49,21 +53,20 @@ impl Fixture {
 }
 
 #[test]
-fn hidden_backup_plan_and_apply_share_the_numbered_same_directory_policy() {
+fn hidden_backup_uses_private_storage_and_preserves_legacy_backups() {
     let fixture = Fixture::new();
     let target = fixture.path("wired.nmconnection");
     let old = b"pre-existing profile";
     fs::write(&target, old).unwrap();
     fs::write(fixture.path(".wired.nmconnection.bak"), b"keep").unwrap();
-    let preview_path = fixture.path(".wired.nmconnection.bak.1");
-    let actual_path = fixture.path(".wired.nmconnection.bak.2");
+    let preview_path = originals_directory();
 
     let legacy = fixture.bundle(&format!("file {target:?}, content: 'legacy'"));
     assert_eq!(legacy.manifest.format_version, 1);
     assert!(legacy.manifest.required_capabilities.is_empty());
     assert_eq!(
         fixture.prepare(&legacy).plan().resources[0].backup_path,
-        Some(fixture.path("wired.nmconnection.bak"))
+        Some(preview_path.clone())
     );
 
     let bundle = fixture.bundle(&format!(
@@ -80,16 +83,12 @@ fn hidden_backup_plan_and_apply_share_the_numbered_same_directory_policy() {
         prepared.plan().resources[0].backup_path.as_ref(),
         Some(&preview_path)
     );
-    assert!(!preview_path.exists());
-
-    // The observed backup slot becomes occupied after planning.
-    fs::write(&preview_path, b"keep after plan").unwrap();
+    assert!(!fixture.path(".wired.nmconnection.bak.1").exists());
     let outcome = prepared.execute();
     assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan);
-    assert_eq!(outcome.backups.get(&target), Some(&actual_path));
-    assert_eq!(fs::read(&actual_path).unwrap(), old);
+    let actual_path = &outcome.backups[&target];
+    assert_eq!(fs::read(actual_path).unwrap(), old);
     assert_eq!(fs::read(&target).unwrap(), b"managed profile");
-    assert_eq!(fs::read(preview_path).unwrap(), b"keep after plan");
     assert_eq!(
         fs::read(fixture.path(".wired.nmconnection.bak")).unwrap(),
         b"keep"
@@ -105,7 +104,7 @@ fn hidden_backup_plan_and_apply_share_the_numbered_same_directory_policy() {
 fn hidden_backup_redacts_previous_profile_in_plan_and_apply() {
     let fixture = Fixture::new();
     let target = fixture.path("wifi.nmconnection");
-    let backup = fixture.path(".wifi.nmconnection.bak");
+    let mut backup = None;
     let content_diff = |plan: &Plan, before: &str, after: &str, stage: &str| {
         let [resource] = plan.resources.as_slice() else {
             panic!("expected one planned profile during {stage}");
@@ -143,7 +142,7 @@ fn hidden_backup_redacts_previous_profile_in_plan_and_apply() {
         assert!(!format!("{preview:?}").contains("fixture-password"));
         assert_eq!(
             preview.resources[0].backup_path.as_ref(),
-            (index == 0).then_some(&backup)
+            (index == 0).then_some(&originals_directory())
         );
         assert!(!preview.resources[0].encrypted_backup());
 
@@ -151,14 +150,16 @@ fn hidden_backup_redacts_previous_profile_in_plan_and_apply() {
         assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
         content_diff(&applied.plan, "redacted", new, "hidden apply");
         assert!(!format!("{applied:?}").contains("fixture-password"));
-        assert_eq!(
-            applied.backups.get(&target),
-            (index == 0).then_some(&backup)
-        );
+        if index == 0 {
+            backup = applied.backups.get(&target).cloned();
+        } else {
+            assert!(applied.backups.is_empty());
+        }
+        let backup = backup.as_ref().unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), new);
-        assert!(fs::read(&backup).unwrap() == first_profile.as_bytes());
+        assert!(fs::read(backup).unwrap() == first_profile.as_bytes());
         assert_eq!(
-            fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
+            fs::metadata(backup).unwrap().permissions().mode() & 0o777,
             0o600
         );
     }
@@ -185,22 +186,23 @@ fn hidden_backup_supports_attribute_priority_and_rejects_unknown_styles() {
     );
     let prepared = fixture.prepare(&bundle);
     assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
-    for (target, expected) in [
-        (&ordinary, fixture.path("ordinary.bak")),
-        (&hidden, fixture.path(".hidden.bak")),
-    ] {
+    for target in [&ordinary, &hidden] {
         let plan = prepared
             .plan()
             .resources
             .iter()
             .find(|item| &item.desired.path == target)
             .unwrap();
-        assert_eq!(plan.backup_path.as_ref(), Some(&expected));
+        assert_eq!(plan.backup_path.as_ref(), Some(&originals_directory()));
     }
     let result = prepared.execute();
     assert_eq!(result.exit_code, 0, "{:?}", result.plan);
-    assert_eq!(result.backups[&ordinary], fixture.path("ordinary.bak"));
-    assert_eq!(result.backups[&hidden], fixture.path(".hidden.bak"));
+    assert_ne!(result.backups[&ordinary], result.backups[&hidden]);
+    for path in result.backups.values() {
+        assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+    assert!(!fixture.path("ordinary.bak").exists());
+    assert!(!fixture.path(".hidden.bak").exists());
 
     for bad in ["'hidden'", ":plain", "true"] {
         fs::write(

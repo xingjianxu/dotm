@@ -548,12 +548,16 @@ fn resources(changes: &[Value], planning: bool, verbose: bool, disks_managed: bo
                     (true, false) if change["conditional_backup"] == true => {
                         "若软件包创建默认配置则备份至"
                     }
+                    (true, true) if change["save_original"] == true => "接管时加密保存原件至",
+                    (true, false) if change["save_original"] == true => "接管时保存原件至",
                     (true, true) => "替换前加密备份至",
                     (true, false) => "替换前备份至",
                     (false, true) => "已加密备份至",
                     (false, false) => "已备份至",
                 };
                 row.details.push(format!("{label} {}", clean(path)));
+            } else if planning && change["save_original"] == true {
+                row.details.push("将记录接管前不存在".into());
             }
             if planning {
                 for diff in items(&change["diff"]) {
@@ -1029,6 +1033,16 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
             if candidate["pending"] == true {
                 row.details.push("待决定".into());
             }
+            let original = &candidate["original"];
+            if let Some(reason) = original["unavailable"].as_str() {
+                row.details.push(format!("无法恢复原件：{}", clean(reason)));
+            } else if original["kind"].is_string() {
+                row.details.push("可恢复接管前的原件".into());
+            } else if original.is_object() {
+                row.details.push("接管前不存在".into());
+            } else {
+                row.details.push("没有可恢复的原件记录".into());
+            }
             rows.push(row);
         }
         for path in items(&report["automatic_withdrawals"])
@@ -1059,12 +1073,25 @@ fn attention(report: &Value, planning: bool, verbose: bool) -> Vec<Row> {
                 if let Ok(result) = Resolution::deserialize(value) {
                     let (mark, status) = match result {
                         Resolution::Deleted => (Mark::Delete, "已删除"),
+                        Resolution::Restored => (Mark::Success, "已恢复原件，请核验配置和服务"),
                         Resolution::Kept => (Mark::Success, "已保留"),
                         Resolution::Deferred => (Mark::Warning, "已延后"),
                         Resolution::SkippedChanged => (Mark::Warning, "已跳过（本地已修改）"),
-                        Resolution::Failed => (Mark::Failure, "删除失败"),
+                        Resolution::Failed => (Mark::Failure, "撤回失败"),
                     };
-                    rows.push(Row::new(mark, clean(path)).status(status));
+                    let mut row = Row::new(mark, clean(path)).status(status);
+                    if matches!(result, Resolution::Kept | Resolution::Deleted)
+                        && let Some(location) = items(&report["delete_candidates"])
+                            .iter()
+                            .find(|candidate| {
+                                candidate["path"].as_str() == Some(path)
+                                    && candidate["original"]["kind"].is_string()
+                            })
+                            .and_then(|candidate| candidate["original"]["location"].as_str())
+                    {
+                        row.details.push(format!("原件归档于 {}", clean(location)));
+                    }
+                    rows.push(row);
                 }
             }
         }

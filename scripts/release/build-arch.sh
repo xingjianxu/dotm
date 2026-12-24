@@ -182,6 +182,7 @@ smoke() {
     [[ $(stat -c '%U:%G %a' /usr/bin/dotm) == 'root:root 755' &&
         $(stat -c '%U:%G %a' /var/lib/dotm) == 'root:root 755' &&
         $(stat -c '%U:%G %a' /var/lib/dotm/state) == 'root:dotm 2775' &&
+        $(stat -c '%U:%G %a' /var/lib/dotm/originals) == 'root:dotm 1770' &&
         $(stat -c '%U:%G %a' /run/dotm) == 'root:dotm 2775' &&
         $(stat -c '%U:%G %a' /run/dotm/apply.lock) == 'root:dotm 660' &&
         $(stat -c '%U:%G %a' "$state") == 'root:dotm 664' ]] || die 'sysusers, tmpfiles or state hook did not initialize expected paths'

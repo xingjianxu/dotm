@@ -24,6 +24,7 @@
 | --- | --- |
 | [#10 首次覆盖未受管普通文件时保存原位备份](https://github.com/xingjianxu/dotm/issues/10) | [#6](https://github.com/xingjianxu/dotm/issues/6) |
 | [#11 撤回最后一条文件声明后处理保留、删除或延期](https://github.com/xingjianxu/dotm/issues/11) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
+| [#506 撤回文件声明时恢复接管前的原件](https://github.com/xingjianxu/dotm/issues/506) | [#10](https://github.com/xingjianxu/dotm/issues/10)、[#11](https://github.com/xingjianxu/dotm/issues/11)、[#20](https://github.com/xingjianxu/dotm/issues/20) |
 | [#12 按 jobs 并行应用多台主机并汇总各自结果](https://github.com/xingjianxu/dotm/issues/12) | [#11](https://github.com/xingjianxu/dotm/issues/11) |
 | [#13 从本机或 SSH 导入文件、目录和链接并维护 imports.rb](https://github.com/xingjianxu/dotm/issues/13) | [#8](https://github.com/xingjianxu/dotm/issues/8) |
 | [#57 导入配置直接写入用户指定的 Ruby 文件](https://github.com/xingjianxu/dotm/issues/57) | [#13](https://github.com/xingjianxu/dotm/issues/13)、[#20](https://github.com/xingjianxu/dotm/issues/20) |

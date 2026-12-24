@@ -72,7 +72,7 @@ impl ResourceKind {
         }
     }
 
-    fn from_metadata(metadata: &Metadata) -> Self {
+    pub(crate) fn from_metadata(metadata: &Metadata) -> Self {
         if metadata.is_file() {
             Self::File
         } else if metadata.is_dir() {
@@ -239,6 +239,7 @@ pub struct ResourcePlan {
     pub(crate) preflight_object: Option<PreflightObject>,
     pub(crate) boot_mount: Option<u64>,
     pub backup_path: Option<PathBuf>,
+    pub(crate) preserve_original: bool,
     pub(crate) backup_recipient: Option<String>,
 }
 
@@ -285,6 +286,10 @@ impl PreflightObject {
 }
 
 impl ResourcePlan {
+    pub fn saves_original(&self) -> bool {
+        self.preserve_original
+    }
+
     pub fn encrypted_backup(&self) -> bool {
         self.backup_recipient.is_some()
     }
@@ -591,6 +596,14 @@ fn plan_resources(
         .collect();
     let mut parents = BTreeMap::new();
     for (path, resource) in desired {
+        if path.starts_with("/var/lib/dotm/originals") {
+            report.errors.push(Issue::at(
+                &path,
+                "type",
+                "path is reserved for dotm originals",
+            ));
+            continue;
+        }
         let Some(resource) = resource else {
             parents.insert(
                 path,
@@ -654,7 +667,18 @@ fn plan_resources(
                 managed
             },
             beneath_new_directory,
-            &backup,
+            (
+                &backup,
+                !neutral
+                    && path != account_sudo_path
+                    && !(path == fstab && report.disks.is_some())
+                    && !report.pam_edits.contains_key(&path)
+                    && !report.environment_files.contains_key(&path)
+                    && !report
+                        .boot
+                        .as_ref()
+                        .is_some_and(|boot| boot.contains(&path)),
+            ),
             report.package_configs.get_mut(&path).map(|plan| {
                 let previous =
                     snapshot.and_then(|snapshot| snapshot.package_config_baselines.get(&path));
@@ -793,6 +817,7 @@ fn plan_resources(
             managed,
             withdrawals,
             bundle.sha256(),
+            key,
         );
     }
     if !report.pam_edits.is_empty() {
@@ -997,7 +1022,7 @@ fn compare_resource(
     declared: &BTreeSet<PathBuf>,
     managed: Option<&ManagedResources>,
     beneath_new_directory: bool,
-    backup: &SensitiveBackup<'_>,
+    (backup, ordinary): (&SensitiveBackup<'_>, bool),
     config: Option<(
         &mut package_config::Plan,
         Option<&crate::state::package_config::Baseline>,
@@ -1057,6 +1082,7 @@ fn compare_resource(
                 observed,
                 backup,
                 prospective_package,
+                ordinary,
             )? {
                 Ok(resource) => Some(resource),
                 Err(issue) => return Ok(Err(issue)),
@@ -1100,6 +1126,7 @@ fn compare(
     observed: ObservedPath,
     backup: &SensitiveBackup<'_>,
     prospective_package: bool,
+    ordinary: bool,
 ) -> io::Result<Result<ResourcePlan, Issue>> {
     let path = &resource.path;
     let existing = observed.kind();
@@ -1122,6 +1149,11 @@ fn compare(
     }
     let known_management = managed.is_some();
     let managed = managed.and_then(|resources| resources.get(path)).copied();
+    let preserve_original = ordinary
+        && known_management
+        && managed.is_none()
+        && wanted != ResourceKind::Directory
+        && existing != Some(ResourceKind::Directory);
     let guard_file =
         managed.is_some() && [managed, existing, Some(wanted)].contains(&Some(ResourceKind::File));
     let guard_contents =
@@ -1266,6 +1298,15 @@ fn compare(
     };
     backup_required |=
         prospective_package && existing.is_none() && resource.kind.file_contents().is_some();
+    if preserve_original {
+        backup_required = matches!(existing, Some(ResourceKind::File | ResourceKind::Symlink))
+            || prospective_package;
+        if existing == Some(ResourceKind::File) {
+            open_regular(current_path())?;
+        }
+    } else if ordinary && managed.is_some() {
+        backup_required = false;
+    }
     let mut backup_recipient = None;
     if backup_required {
         let recipient = match &resource.kind {
@@ -1293,7 +1334,9 @@ fn compare(
     }
     let backup_path = backup_required
         .then(|| {
-            if let Some(parent) = &observed.parent {
+            if preserve_original {
+                Ok(crate::apply::originals::preview_directory())
+            } else if let Some(parent) = &observed.parent {
                 first_backup_path(
                     path,
                     &descriptor_path(parent),
@@ -1340,6 +1383,14 @@ fn compare(
             (Some(kind), Some(fingerprint)) => PreflightObject::Other { kind, fingerprint },
             _ => PreflightObject::Missing,
         })
+    } else if preserve_original {
+        Some(match &observed.metadata {
+            Some(metadata) => PreflightObject::Other {
+                kind: existing.expect("known original type"),
+                fingerprint: withdrawal::metadata_fingerprint(metadata),
+            },
+            None => PreflightObject::Missing,
+        })
     } else {
         guard_file.then(|| match (existing, live_digest) {
             (Some(ResourceKind::File), Some(digest)) => {
@@ -1361,6 +1412,7 @@ fn compare(
         overwrites_local_changes,
         preflight_object,
         boot_mount: None,
+        preserve_original,
         backup_path,
         backup_recipient,
     }))
@@ -1455,6 +1507,10 @@ fn plan_paru_backup(report: &mut Plan) -> io::Result<()> {
     if resource.existing.is_none() {
         resource.preflight_object = Some(PreflightObject::Missing);
         if resource.backup_path.is_none() && resource.managed != Some(ResourceKind::File) {
+            if resource.preserve_original {
+                resource.backup_path = Some(crate::apply::originals::preview_directory());
+                return Ok(());
+            }
             let path = &resource.desired.path;
             let parent = open_parent(path)?
                 .ok_or_else(|| io::Error::other("paru configuration parent disappeared"))?;

@@ -489,6 +489,7 @@ impl<'a> ApplyStore<'a> {
                 tx.execute("DELETE FROM managed_resource_fingerprints WHERE path = ?1", [path])?;
             }
             tx.execute("DELETE FROM pending_withdrawals WHERE path = ?1", [path])?;
+            tx.execute("UPDATE file_originals SET status = 'active', intent = NULL WHERE path = ?1 AND status = 'capturing'", [path])?;
             if !resource.desired.sources.contains_key("package_config") {
                 tx.execute("DELETE FROM package_config_baselines WHERE path = ?1", [path])?;
             }
@@ -578,6 +579,18 @@ impl<'a> ApplyStore<'a> {
         kind: ResourceKind,
         deleted: bool,
     ) -> Result<(), ReadBindingError> {
+        self.finish_file_withdrawal(run, path, kind, deleted, false, None)
+    }
+
+    pub(crate) fn finish_file_withdrawal(
+        &mut self,
+        run: i64,
+        path: &Path,
+        kind: ResourceKind,
+        deleted: bool,
+        restored: bool,
+        changed: Option<bool>,
+    ) -> Result<(), ReadBindingError> {
         let path = path.to_str().expect("managed UTF-8 path");
         self.transaction(|tx| {
             tx.execute("DELETE FROM environment_files WHERE path = ?1", [path])?;
@@ -585,6 +598,9 @@ impl<'a> ApplyStore<'a> {
             if path == account_sudoers::DROPIN {
                 tx.execute("DELETE FROM account_sudoers_files WHERE path = ?1", [path])?;
             }
+            let disposition = if restored { "cleanup" } else { "archived" };
+            tx.execute("UPDATE file_originals SET status = ?2, intent = NULL
+                WHERE path = ?1 AND status IN ('active', 'restoring')", params![path, disposition])?;
             tx.execute("DELETE FROM managed_resources WHERE path = ?1", [path])?;
             tx.execute(
                 "INSERT INTO apply_run_resources (run_id, path, kind, status) VALUES (?1, ?2, ?3, 'completed') ON CONFLICT DO NOTHING",
@@ -592,6 +608,8 @@ impl<'a> ApplyStore<'a> {
             )?;
             if deleted {
                 tx.execute("INSERT INTO deletion_events (run_id, path) VALUES (?1, ?2)", params![run, path])?;
+            }
+            if changed.unwrap_or(deleted) {
                 super::actions::trigger(tx, run, path)?;
             }
             Ok(())
@@ -711,6 +729,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(APPLY_SCHEMA)?;
     migrate_account_events(&schema)?;
     schema.execute_batch(super::withdrawal::SCHEMA)?;
+    schema.execute_batch(super::originals::SCHEMA)?;
     schema.execute_batch(super::disks::SCHEMA)?;
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.execute_batch(super::installation::SCHEMA)?;

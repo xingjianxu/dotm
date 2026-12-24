@@ -554,6 +554,12 @@ fn check_state_permissions(paths: &StatePaths, group: Option<&Group>) -> Check {
         (Path::new("/var/lib/dotm"), true, Some(0), 0o755),
         (state, true, group.map(|group| group.gid.as_raw()), 0o2775),
         (
+            Path::new("/var/lib/dotm/originals"),
+            true,
+            group.map(|group| group.gid.as_raw()),
+            0o1770,
+        ),
+        (
             &paths.database,
             false,
             group.map(|group| group.gid.as_raw()),

@@ -97,7 +97,7 @@ jq -e --argjson aur "$aur" '.hosts | length == 1 and .[0].host == "lab" and
     .[0].packages.official == [] and .[0].packages.aur == $aur and
     ($aur == [] or .[0].packages.aur_user == "runner") and
     any(.[0].changes[]; .path == "/etc/paru.conf" and .change == "add" and
-        .conditional_backup == true and .backup_path == "/etc/paru.conf.bak")' \
+        .conditional_backup == true and (.backup_path | startswith("/var/lib/dotm/originals/")))' \
     "$out/b-first-plan.stdout" >/dev/null
 record 0 b-paru-absent-after-plan without_paru
 record 0 b-pacman-state-after-plan pacman_state
@@ -125,7 +125,7 @@ record 0 b-retry-apply on_a 'dotm apply --host lab --json'
 jq -e '.hosts[0] |
     any(.changes[]; .path == "/etc/pacman.conf" and .result == "completed") and
     any(.changes[]; .path == "/etc/paru.conf" and .result == "completed" and
-        .actual_backup_path == "/etc/paru.conf.bak")' \
+        (.actual_backup_path | endswith("/payload")))' \
     "$out/b-retry-apply.stdout" >/dev/null
 record 0 b-official-databases-after-install official_databases
 cmp "$out/b-official-databases-before.stdout" "$out/b-official-databases-after-install.stdout"
@@ -141,13 +141,14 @@ awk '
 ' /var/log/pacman.log
 GUEST
 
-record 0 b-package-default-backup remote admin-b 'sudo -n bash -s' <<'GUEST'
+paru_original=$(jq -er '.hosts[0].changes[] | select(.path == "/etc/paru.conf") | .actual_backup_path' "$out/b-retry-apply.stdout")
+record 0 b-package-default-backup remote admin-b "sudo -n bash -s -- '$paru_original'" <<'GUEST'
 set -euo pipefail
 file_list="/var/lib/pacman/local/paru-$(pacman -Q paru | cut -d' ' -f2)/files"
 expected=$(awk -F '\t' 'NF == 2 && $1 == "etc/paru.conf" {print $2}' "$file_list")
-actual=$(md5sum /etc/paru.conf.bak | cut -d' ' -f1)
+actual=$(md5sum "$1" | cut -d' ' -f1)
 [[ "$expected" =~ ^[a-f0-9]{32}$ && "$expected" == "$actual" ]]
-[[ $(stat -c '%a:%U' /etc/paru.conf.bak) == 600:root ]]
+[[ $(stat -c '%a:%U' "$1") == 600:root ]]
 GUEST
 
 record 0 b-effective remote b 'bash -s' <<'GUEST'

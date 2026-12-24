@@ -83,11 +83,11 @@ use_module "dev/git", name: "Alice", email: "alice@example.org"
 
 <!-- #region withdrawal -->
 
-dotm 首次替换已有文件时在原目录保留 `~/.gitconfig.bak` 或 `~/.git-credentials.bak`，同名已占用时增加数字后缀。凭据文件的备份用工作区 age 公钥加密。仓库和配置包中的 token 使用 age 密文，实际凭据文件按 Git 原生格式以明文保存，权限为 `0600`。Git 认证时可能更新或擦除条目，下次 `dotm apply` 会按声明恢复内容。
+dotm 首次接管已有配置或凭据文件时，将原件保存至目标端私有目录。凭据文件的备份用工作区 age 公钥加密。仓库和配置包中的 token 使用 age 密文，实际凭据文件按 Git 原生格式以明文保存，权限为 `0600`。Git 认证时可能更新或擦除条目，下次 `dotm apply` 会按声明恢复内容。
 
 1. 删除对应参数或用 `nil` 撤回继承的映射项。轮换凭据时先更新 age 条目，再预览和应用。
 2. 移除最后一条配置、凭据或整个模块后，按 dotm 的撤回提示处理相应文件。已安装的 Git 包保留。
-3. 恢复接管前配置时，确认相应文件已撤回管理。还原 `~/.gitconfig.bak`，或用 `dotm secret decrypt` 将加密的 `~/.git-credentials.bak` 恢复到新的受限权限文件，确认属主和 `0600` 后再放回目标路径。
+3. 恢复接管前配置时，撤回相应声明后，在交互式应用中选择恢复原件。核对恢复的凭据文件归属和访问权限。
 4. 接管前在常用仓库检查全局配置的来源和各助手的使用范围，把仍需保留的设置和凭据迁入声明。应用后用 `git config --show-scope --show-origin --get-all credential.helper` 核对全局助手，再从常用仓库验证实际登录。
 
 <!-- #endregion withdrawal -->

@@ -118,11 +118,11 @@ use_module "network/xray",
 
 <!-- #region withdrawal -->
 
-- **首次覆盖与敏感备份**：首次替换未受管文件时，dotm 在原目录留存 `.bak`（或顺延编号）备份。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 备份使用工作区 age 公钥加密。新建文件、内容未变、仅改属性或更新已受管文件均不产生首次覆盖备份。
+- **首次覆盖与敏感备份**：首次接管已有文件时，dotm 保存原件。当生成的 `/etc/xray/config.json` 引用敏感项时，原 JSON 使用工作区 age 公钥加密。
 - **撤回与恢复步骤**：
   1. **单项调整与取消**：修改节点或入站参数、或通过 `extra_config: { <key>: nil }` 取消继承的扩展段后重新 `apply`，将经落盘前校验后原子更新并重启服务。
   2. **撤回整个模块**：移除最后一条 `xray` 声明后，`/etc/xray/config.json` 进入受管文件删除候选（可保留、确认删除或延期），同时移除 `restart_on:` 变更触发；已有软件包与 `xray.service` 启用/运行状态需按需处理。
-  3. **恢复接管前配置**：保留原目录 `.bak` 或编号备份。若备份已加密，用对应私钥通过 `dotm secret decrypt` 解密到受限的临时文件。用目标机现有的 Xray 运行 `/usr/bin/xray run -test -format json -c stdin:`，通过标准输入校验待恢复的 JSON。结束对应文件管理并校验通过后，再恢复配置及接管前的属主、属组与权限。
+  3. **恢复接管前配置**：按首次应用报告的位置取得原件。原件已加密时，用对应私钥通过 `dotm secret decrypt` 解密到受限的临时文件。用目标机现有的 Xray 运行 `/usr/bin/xray run -test -format json -c stdin:`，通过标准输入校验待恢复的 JSON。校验通过后撤回对应声明，在交互式应用中恢复原件。
   4. **校验并重启服务**：使用 `/usr/bin/xray run -test -config /etc/xray/config.json` 校验无误后，执行 `systemctl restart xray.service` 验证运行状态。
 
 <!-- #endregion withdrawal -->

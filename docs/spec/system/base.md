@@ -86,11 +86,11 @@ UTF-8 locale 可带 glibc 修饰符，如 `ca_ES.UTF-8@valencia`。`.utf8` 统�
 ## 安全边界、备份与撤回
 
 <!-- #region withdrawal -->
-首次替换未受管的普通文件时，dotm 按需要保存同目录的 `.bak` 备份，必要时追加编号。接管前用 `readlink /etc/localtime` 记录已有链接的目标，并用 `sysctl` 记录计划调整的内核值。
+首次接管时，dotm 保存普通配置和时区链接的原件。接管前用 `sysctl` 记录计划调整的内核值。
 
 1. 撤回一项时，省略该设置；对于默认的 `net.ipv4.ip_forward` 和 `net.ipv4.conf.all.send_redirects` 或从 feature 继承的单键，须显式传入 `nil` 撤回（或传 `false`/`true` 显式覆盖）。删除项后，如需同步运行时，显式加载其他配置来源的值或恢复之前记录的值。
 2. 撤回工具包声明时，调整 `package:` 清单或传入 `nil`，已安装的包会保留。撤回整个模块时，移除调用并预览。最后一条声明消失时，按 dotm 的删除候选流程决定保留或删除对应路径。
-3. 确认解绑路径后可从实际报告的 `.bak` 恢复普通文件，用接管前记录的链接目标恢复时区。重新加载主机名和所需的内核参数。
+3. 撤回时可在交互式应用中恢复普通文件和时区链接。重新加载主机名和所需的内核参数。
 4. 用 `hostnamectl status`、`sysctl` 和 `readlink /etc/localtime` 核对结果。远程调整影响网络的内核参数时，保留一条可用的控制台连接。
 5. 按接管前的属主、属组与权限恢复 locale 生成清单后执行 `locale-gen`，用 `locale -a` 和新登录会话核对。恢复虚拟控制台文件后重启 `systemd-vconsole-setup.service`，在 TTY 核对。恢复 hosts 文件及原属主、属组与权限后用 `getent` 核对。撤回模块清单后，在下次启动核对加载结果，运行中的模块继续由内核管理。
 <!-- #endregion withdrawal -->

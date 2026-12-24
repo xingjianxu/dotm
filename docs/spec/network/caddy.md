@@ -71,11 +71,11 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 <!-- #region withdrawal -->
 
-首次覆盖时保留原件，如 `/etc/caddy/Caddyfile.bak`。接管前核对端口、管理端点、导入目录、证书和正在服务的域名。
+首次接管 `/etc/caddy/Caddyfile` 时保存已有原件。接管前核对端口、管理端点、导入目录、证书和正在服务的域名。
 
 1. 移除快捷声明，或在主机上用同键 `nil` 撤回继承的单站点，再应用。
 2. 移除整模块时，在撤回提示中保留 Caddyfile。软件包和服务的启用状态继续由目标机管理。
-3. 从原位备份恢复 `/etc/caddy/Caddyfile`，检查配置后重载。若恢复涉及管理端点切换则重启。
+3. 从原件恢复 `/etc/caddy/Caddyfile`，检查配置后重载。若恢复涉及管理端点切换则重启。
 4. 实机检查 HTTP、HTTPS、服务状态和证书数据目录。变更承担管理访问的站点时保留独立 SSH 或控制台入口。
 
 <!-- #endregion withdrawal -->

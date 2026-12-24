@@ -160,13 +160,11 @@ fn symlink_validation_checks_the_staged_relative_link_before_backup_or_publish()
     }));
 
     fs::write(&referent, "timezone").unwrap();
-    assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
+    let applied = fixture.prepare(&bundle).execute();
+    assert_eq!(applied.exit_code, 0);
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("zone"));
     assert_eq!(fs::read(&link).unwrap(), b"timezone");
-    assert_eq!(
-        fs::read(fixture.path("localtime.bak")).unwrap(),
-        b"original"
-    );
+    assert_eq!(fs::read(&applied.backups[&link]).unwrap(), b"original");
     let inode = fs::symlink_metadata(&link).unwrap().ino();
     fs::remove_file(&referent).unwrap();
     assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
@@ -250,75 +248,177 @@ fn applies_and_adopts_without_replacing_existing_content() {
 }
 
 #[test]
-fn first_overwrite_backs_up_binary_bytes_and_skips_names_that_become_occupied() {
+fn restores_the_first_binary_original_after_unchanged_takeover_and_updates() {
+    use dotm::target::withdrawal::{Decision, Resolution};
+
     let fixture = Fixture::new();
     let original = fixture.path("app.conf");
     let previous_backup = fixture.path("app.conf.bak");
-    let declared_child = fixture.path("app.conf.bak.1/child");
-    let dangling = fixture.path("app.conf.bak.2");
-    let predicted = fixture.path("app.conf.bak.3");
-    let actual = fixture.path("app.conf.bak.4");
     let original_bytes = b"original\0\xff\n";
     fs::write(&original, original_bytes).unwrap();
     fs::set_permissions(&original, fs::Permissions::from_mode(0o440)).unwrap();
     fs::write(&previous_backup, b"previous").unwrap();
-    symlink("absent", &dangling).unwrap();
-    let bundle = fixture.package(format!(
-        "file {:?}, content: 'replacement'\nfile {:?}, content: 'declared'\n",
-        original, declared_child,
-    ));
-
-    let prepared = fixture.prepare(&bundle);
-    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
-    assert_eq!(
-        prepared.plan().resources[0].backup_path,
-        Some(predicted.clone())
-    );
-    assert!(!predicted.exists());
-    assert_eq!(fixture.state.read_binding().unwrap(), None);
-    fs::create_dir(&predicted).unwrap();
-    let outcome = prepared.execute();
+    let bundle = fixture.package(format!("file {original:?}, mode: 0o440"));
+    let outcome = fixture.prepare(&bundle).execute();
     assert_eq!(outcome.exit_code, 0, "{:?}", outcome.plan);
-    assert_eq!(outcome.backups.get(&original), Some(&actual));
-    assert_eq!(fs::read(&original).unwrap(), b"replacement");
-    assert_eq!(fs::read(&actual).unwrap(), original_bytes);
-    let mode = fs::metadata(&actual).unwrap().mode() & 0o7777;
-    assert_eq!(mode & !0o440, 0);
-    assert_ne!(mode & 0o400, 0);
+    let backup = &outcome.backups[&original];
+    assert_eq!(fs::read(backup).unwrap(), original_bytes);
+    assert_eq!(fs::metadata(backup).unwrap().mode() & 0o7777, 0o600);
     assert_eq!(fs::read(&previous_backup).unwrap(), b"previous");
-    assert_eq!(fs::read_link(&dangling).unwrap(), Path::new("absent"));
-    assert!(predicted.is_dir());
-    let managed = fixture.state.read_managed_resources().unwrap();
-    assert!(managed.contains_key(&original));
-    assert!(!managed.contains_key(&actual));
 
-    let update = fixture.package(format!("file {:?}, content: 'updated'\n", original));
-    assert_eq!(fixture.prepare(&update).execute().exit_code, 0);
+    let update = fixture.package(format!(
+        "file {original:?}, content: 'updated', mode: 0o644"
+    ));
+    assert!(fixture.prepare(&update).execute().backups.is_empty());
     assert_eq!(fs::read(&original).unwrap(), b"updated");
-    assert_eq!(fs::read(&actual).unwrap(), original_bytes);
-    assert!(!fixture.path("app.conf.bak.5").exists());
+    let empty = fixture.package("# withdraw".into());
+    let deferred = fixture.prepare(&empty).execute();
+    assert!(matches!(
+        deferred.withdrawals[&original],
+        Resolution::Deferred
+    ));
+    let restored = withdraw(&fixture, &empty, Decision::Restore);
+    assert_eq!(restored.exit_code, 0, "{:?}", restored.plan);
+    assert!(matches!(
+        restored.withdrawals[&original],
+        Resolution::Restored
+    ));
+    assert_eq!(fs::read(&original).unwrap(), original_bytes);
+    assert_eq!(fs::metadata(&original).unwrap().mode() & 0o7777, 0o440);
+    assert!(!backup.exists());
+    assert_eq!(fs::read(&previous_backup).unwrap(), b"previous");
+}
+
+fn withdraw(
+    fixture: &Fixture,
+    bundle: &VerifiedBundle,
+    decision: dotm::target::withdrawal::Decision,
+) -> apply::ApplyOutcome {
+    use dotm::target::withdrawal::Decisions;
+    let prepared = fixture.prepare(bundle);
+    let candidate = &prepared.plan().delete_candidates[0];
+    let decisions =
+        Decisions::for_bundle(bundle.sha256(), vec![candidate.confirm(decision)]).unwrap();
+    drop(prepared);
+    apply::prepare_with_decisions(
+        bundle,
+        &fixture.state,
+        Path::new("/nonexistent/dotm/config.toml"),
+        Some(&decisions),
+    )
+    .unwrap()
+    .execute_with_decisions(&decisions)
 }
 
 #[test]
-fn exclusive_creation_failure_leaves_original_inode_and_registration_untouched() {
+fn original_store_failure_leaves_original_inode_and_registration_untouched() {
     let fixture = Fixture::new();
-    let name = "x".repeat(251);
-    let original = fixture.path(&name);
-    let candidate = fixture.path(&format!("{name}.bak"));
+    let original = fixture.path("config");
     fs::write(&original, b"original").unwrap();
+    fs::write(
+        fixture.state.database.with_file_name("originals"),
+        b"occupied",
+    )
+    .unwrap();
     let before = fs::metadata(&original).unwrap();
-    let bundle = fixture.package(format!("file {:?}, content: 'replacement'\n", original));
-    let prepared = fixture.prepare(&bundle);
-    assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
-    // The initial suffix fits NAME_MAX, while a numbered suffix cannot fit.
-    fs::write(&candidate, b"intervening entry").unwrap();
-    let outcome = prepared.execute();
+    let bundle = fixture.package(format!("file {original:?}, content: 'replacement'"));
+    let outcome = fixture.prepare(&bundle).execute();
     assert_eq!((outcome.exit_code, outcome.completed), (1, 0));
     assert!(outcome.backups.is_empty());
     assert_eq!(fs::read(&original).unwrap(), b"original");
     assert_eq!(fs::metadata(&original).unwrap().ino(), before.ino());
-    assert_eq!(fs::read(&candidate).unwrap(), b"intervening entry");
     assert!(fixture.state.read_managed_resources().unwrap().is_empty());
+}
+
+#[test]
+fn restores_a_dangling_symlink_and_rejects_changed_confirmation() {
+    use dotm::target::withdrawal::{Decision, Decisions, Resolution};
+    let fixture = Fixture::new();
+    let path = fixture.path("config");
+    symlink("original-missing", &path).unwrap();
+    let bundle = fixture.package(format!("file {path:?}, content: 'managed'"));
+    let applied = fixture.prepare(&bundle).execute();
+    assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
+    let empty = fixture.package("# withdraw".into());
+    let prepared = fixture.prepare(&empty);
+    let decisions = Decisions::for_bundle(
+        empty.sha256(),
+        vec![prepared.plan().delete_candidates[0].confirm(Decision::Restore)],
+    )
+    .unwrap();
+    drop(prepared);
+    fs::write(&path, b"edited after confirmation").unwrap();
+    let skipped = fixture.prepare(&empty).execute_with_decisions(&decisions);
+    assert!(matches!(
+        skipped.withdrawals[&path],
+        Resolution::SkippedChanged
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"edited after confirmation");
+    let restored = withdraw(&fixture, &empty, Decision::Restore);
+    assert_eq!(restored.exit_code, 0, "{:?}", restored.plan);
+    assert_eq!(fs::read_link(path).unwrap(), Path::new("original-missing"));
+}
+
+#[test]
+fn corrupt_original_cannot_replace_the_live_file_and_keep_archives_it() {
+    use dotm::target::withdrawal::{Decision, Resolution};
+    let fixture = Fixture::new();
+    let path = fixture.path("config");
+    fs::write(&path, b"previous").unwrap();
+    let bundle = fixture.package(format!("file {path:?}, content: 'managed'"));
+    let first = fixture.prepare(&bundle).execute();
+    assert_eq!(first.exit_code, 0, "{:?}", first.plan);
+    let backup = &first.backups[&path];
+    fs::write(backup, b"damaged").unwrap();
+    let empty = fixture.package("# withdraw".into());
+    assert!(
+        fixture.prepare(&empty).plan().delete_candidates[0]
+            .original
+            .as_ref()
+            .unwrap()
+            .unavailable
+            .is_some()
+    );
+    let failed = withdraw(&fixture, &empty, Decision::Restore);
+    assert!(matches!(failed.withdrawals[&path], Resolution::Failed));
+    assert_eq!(fs::read(&path).unwrap(), b"managed");
+    assert_eq!(withdraw(&fixture, &empty, Decision::Keep).exit_code, 0);
+    assert!(backup.exists());
+    let db = Connection::open(&fixture.state.database).unwrap();
+    let status: String = db
+        .query_row("SELECT status FROM file_originals", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(status, "archived");
+}
+
+#[test]
+fn a_restoration_interrupted_before_recording_is_completed_on_retry() {
+    use dotm::target::withdrawal::Decision;
+    let fixture = Fixture::new();
+    let path = fixture.path("config");
+    fs::write(&path, b"previous").unwrap();
+    let bundle = fixture.package(format!("file {path:?}, content: 'managed'"));
+    let first = fixture.prepare(&bundle).execute();
+    let backup = &first.backups[&path];
+    let db = Connection::open(&fixture.state.database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_finish BEFORE DELETE ON managed_resources
+        BEGIN SELECT RAISE(ABORT, 'injected restore finishing failure'); END;",
+    )
+    .unwrap();
+    let empty = fixture.package("# withdraw".into());
+    assert_eq!(withdraw(&fixture, &empty, Decision::Restore).exit_code, 1);
+    assert_eq!(fs::read(&path).unwrap(), b"previous");
+    assert!(backup.exists());
+    db.execute_batch("DROP TRIGGER fail_finish").unwrap();
+    let prepared = fixture.prepare(&empty);
+    assert!(
+        prepared.plan().delete_candidates.is_empty(),
+        "{:?}",
+        prepared.plan()
+    );
+    assert_eq!(prepared.execute().exit_code, 0);
+    assert!(!backup.exists());
 }
 
 #[test]
@@ -345,7 +445,6 @@ fn preflight_does_not_preview_bytes_through_symlink_ancestors() {
 fn retries_first_takeover_without_another_backup_after_sqlite_failure() {
     let fixture = Fixture::new();
     let original = fixture.path("app.conf");
-    let backup = fixture.path("app.conf.bak");
     fs::write(&original, b"original").unwrap();
     let old = fixture.package(format!(
         "file {:?}, content: 'old'\n",
@@ -368,8 +467,8 @@ fn retries_first_takeover_without_another_backup_after_sqlite_failure() {
     let bundle = fixture.package(format!("file {:?}, content: 'replacement'\n", original));
     let failed = fixture.prepare(&bundle).execute();
     assert_eq!((failed.exit_code, failed.completed), (1, 0));
-    assert_eq!(failed.backups.get(&original), Some(&backup));
-    assert_eq!(fs::read(&backup).unwrap(), b"original");
+    let backup = &failed.backups[&original];
+    assert_eq!(fs::read(backup).unwrap(), b"original");
     assert_eq!(fs::read(&original).unwrap(), b"replacement");
     assert!(
         !fixture
@@ -386,7 +485,7 @@ fn retries_first_takeover_without_another_backup_after_sqlite_failure() {
     assert_eq!((retried.exit_code, retried.completed), (0, 1));
     assert!(retried.backups.is_empty());
     assert_eq!(fs::metadata(&original).unwrap().ino(), before.ino());
-    assert_eq!(fs::read(&backup).unwrap(), b"original");
+    assert_eq!(fs::read(backup).unwrap(), b"original");
     assert!(!fixture.path("app.conf.bak.1").exists());
     assert!(
         fixture
@@ -1035,7 +1134,6 @@ fn ordinary_apply_initializes_disk_ownership_tables_in_an_existing_database() {
 fn package_config_keeps_original_attributes_across_overrides_drift_and_deletion() {
     let fixture = Fixture::new();
     let path = fixture.path("native.conf");
-    let backup = fixture.path("native.conf.bak");
     fs::write(&path, "vendor").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o641)).unwrap();
     let original = fs::metadata(&path).unwrap();
@@ -1049,8 +1147,10 @@ fn package_config_keeps_original_attributes_across_overrides_drift_and_deletion(
     assert_eq!(prepared.exit_code(), 0, "{:?}", prepared.plan());
     assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
     assert_eq!(fs::read(&path).unwrap(), b"vendor");
-    assert_eq!(prepared.execute().exit_code, 0);
-    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    let outcome = prepared.execute();
+    assert_eq!(outcome.exit_code, 0);
+    let backup = &outcome.backups[&path];
+    assert_eq!(fs::read(backup).unwrap(), b"vendor");
     assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
 
     let inode = fs::metadata(&path).unwrap().ino();
@@ -1099,7 +1199,7 @@ fn package_config_keeps_original_attributes_across_overrides_drift_and_deletion(
     assert_eq!(fixture.prepare(&bundle).execute().exit_code, 0);
     assert_eq!(attrs(), (original.uid(), original.gid(), 0o641));
     assert_eq!(fs::read(&path).unwrap(), b"managed");
-    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    assert_eq!(fs::read(backup).unwrap(), b"vendor");
     assert!(!fixture.path("native.conf.bak.1").exists());
     assert!(fixture.prepare(&bundle).plan().resources[0].diff.is_empty());
 }
@@ -1146,7 +1246,6 @@ fn package_config_adopts_old_state_and_rejects_invalid_inputs_before_writing() {
 fn package_config_retry_restores_baseline_after_recording_failure_with_an_override() {
     let fixture = Fixture::new();
     let path = fixture.path("native.conf");
-    let backup = fixture.path("native.conf.bak");
     fs::write(&path, b"vendor").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o641)).unwrap();
     let init = fixture.package("# initialize state".to_owned());
@@ -1163,7 +1262,8 @@ fn package_config_retry_restores_baseline_after_recording_failure_with_an_overri
     let overridden = fixture.package_config(format!("{declaration}file {path:?}, mode: 0o600\n"));
     let failed = fixture.prepare(&overridden).execute();
     assert_eq!(failed.exit_code, 1, "{failed:?}");
-    assert_eq!(fs::read(&backup).unwrap(), b"vendor");
+    let backup = &failed.backups[&path];
+    assert_eq!(fs::read(backup).unwrap(), b"vendor");
     assert_eq!(fs::read(&path).unwrap(), b"changed");
     let replaced = fs::metadata(&path).unwrap();
     assert_eq!(replaced.mode() & 0o7777, 0o600);

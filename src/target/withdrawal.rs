@@ -17,6 +17,7 @@ use crate::state::WithdrawalRecords;
 pub enum Decision {
     Keep,
     Delete,
+    Restore,
     Defer,
 }
 
@@ -80,6 +81,39 @@ pub struct Candidate {
     pub fingerprint: String,
     pub locally_modified: Option<bool>,
     pub pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalCandidate>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OriginalCandidate {
+    pub id: String,
+    pub owner: u32,
+    pub manifest_digest: String,
+    pub kind: Option<ResourceKind>,
+    pub location: PathBuf,
+    pub unavailable: Option<String>,
+}
+
+pub(crate) fn restore_fingerprint(fingerprint: &str, original: &OriginalCandidate) -> String {
+    crate::bundle::sha256(
+        format!(
+            "dotm-restore-v1\0{fingerprint}\0{}\0{}\0{}",
+            original.owner, original.id, original.manifest_digest
+        )
+        .as_bytes(),
+    )
+}
+
+impl Candidate {
+    pub(crate) fn fingerprint_for(&self, action: Decision) -> String {
+        if matches!(action, Decision::Restore)
+            && let Some(original) = &self.original
+        {
+            return restore_fingerprint(&self.fingerprint, original);
+        }
+        self.fingerprint.clone()
+    }
 }
 
 impl Candidate {
@@ -87,7 +121,7 @@ impl Candidate {
         Confirmation {
             path: self.path.clone(),
             action,
-            fingerprint: self.fingerprint.clone(),
+            fingerprint: self.fingerprint_for(action),
         }
     }
 }
@@ -97,6 +131,7 @@ impl Candidate {
 pub enum Resolution {
     Kept,
     Deleted,
+    Restored,
     Deferred,
     SkippedChanged,
     Failed,
@@ -107,6 +142,7 @@ impl Resolution {
         match self {
             Self::Kept => "kept and no longer managed",
             Self::Deleted => "deleted",
+            Self::Restored => "original restored",
             Self::Deferred => "deletion deferred",
             Self::SkippedChanged => "deletion skipped because the path changed after preflight",
             Self::Failed => "deletion failed",
@@ -203,6 +239,7 @@ pub(crate) fn collect(
     managed: &crate::state::ManagedResources,
     records: Option<&WithdrawalRecords>,
     bundle_sha256: &str,
+    key: &super::sensitive::TargetKey,
 ) {
     for (path, &managed_kind) in managed {
         if declared.contains(path) {
@@ -238,6 +275,26 @@ pub(crate) fn collect(
                     fingerprint: observed.confirmation_fingerprint(path, bundle_sha256),
                     locally_modified,
                     pending,
+                    original: records.and_then(|records| records.originals.get(path)).map(
+                        |original| {
+                            let unavailable = if original.kind.is_none() {
+                                None
+                            } else {
+                                original
+                                    .availability(path, key)
+                                    .err()
+                                    .map(|error| error.to_string())
+                            };
+                            OriginalCandidate {
+                                id: original.id.clone(),
+                                owner: original.owner,
+                                manifest_digest: original.manifest_digest.clone(),
+                                kind: original.kind,
+                                location: original.location(),
+                                unavailable,
+                            }
+                        },
+                    ),
                 });
             }
             Ok(None) => {

@@ -30,8 +30,8 @@ pub(super) fn preflight(plan: &mut Plan, decisions: Option<&Decisions>) {
             plan.delete_candidates.iter().any(|candidate| {
                 action.watch.contains(&candidate.path)
                     && decisions.get(&candidate.path).is_some_and(|entry| {
-                        matches!(entry.action, Decision::Delete)
-                            && candidate.fingerprint == entry.fingerprint
+                        matches!(entry.action, Decision::Delete | Decision::Restore)
+                            && candidate.fingerprint_for(entry.action) == entry.fingerprint
                     })
             })
         });
