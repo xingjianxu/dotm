@@ -26,6 +26,35 @@
 - `groups_mode: :exact` 把每条 `groups:` 清单作为整体按优先级择一，显式 `groups: []` 清空附加组，省略 `groups:` 则保留。存在 `remove_groups:` 声明时拒绝该模式。两种模式均排除主组，`remove_groups:` 不接受空清单。
 - 构建和目标预检均拒绝为 `root` 设置 `system:`、`uid:`、`primary_group:`、`home:`、`create_home:`、`move_home:` 及 `groups_mode: :exact`。
 
+<a id="account-ssh"></a>
+
+### 用户 SSH 密钥
+
+`default_user`、`account` 和 `system/users` 的用户条目接受同一组参数。私钥只需声明密文路径。
+
+```ruby
+default_user "alice", identity_secret: "@/secrets/alice.age",
+  authorized_keys_files: "keys/ssh/alice.pub"
+
+account "bob", identity_secret: "@/secrets/bob.age",
+  identity_file: "~/.ssh/id_ed25519"
+```
+
+| 参数 | 行为 |
+| --- | --- |
+| `identity_secret:` | 工作区中的 age 密文路径。支持相对于声明文件的 `.age` 路径和工作区根路径 `@/`。应用时还原私钥的原始字节。 |
+| `identity_file:` | 默认为 `~/.ssh/id_rsa`。随 `identity_secret:` 提供时可指定 `~/.ssh/` 下的直接子文件。文件名须匹配 `[A-Za-z0-9_][A-Za-z0-9_.-]*`，并避开 `authorized_keys`、`authorized_keys2`、`config`、`environment`、`known_hosts`、`known_hosts.old`、`rc`。单独传入该路径时构建报错。 |
+| `authorized_keys:` | 单条入站授权公钥、非空数组，或用于接管并清空文件的 `[]`。 |
+| `authorized_keys_files:` | 工作区根目录下的相对路径或非空路径数组。每个 UTF-8 文件提供一条 OpenSSH 公钥。 |
+
+两个入站公钥来源在同一调用中互斥。读取文件后去除首尾空白，拒绝超出工作区的文件、证书、授权选项和多行公钥。结果按首次出现去重。公钥文件参与构建指纹。缺少发起端 `ssh-keygen` 时采用 Ruby 校验，并停用本次构建缓存。
+
+同一账号分别裁决私钥路径与密文组合、入站公钥内容。`nil` 等同于省略。`identity_secret:`、`authorized_keys:` 和 `authorized_keys_files:` 支持 `default(...)` 与 `force(...)`。在普通或默认优先级内，主机直接声明优先于 feature 直接声明，后者优先于模块声明，最终同级值须一致。各来源的强制值须一致。`default_user` 的密钥随最终默认账号声明生效。
+
+按目标机账号的实际家目录展开，`~/.ssh` 权限为 `0700`，私钥和授权公钥归目标账号，权限为 `0600`。`~/.ssh/id_rsa` 是 OpenSSH 默认查找路径之一，其他路径可在 [SSH 客户端配置](network/ssh.md) 中引用。额外私钥可用用户作用域的 `file` 与 `secret(...)` 声明。
+
+配置包携带密文，预览隐藏私钥明文。首次覆盖私钥时用工作区公钥加密备份。撤回声明后用 `plan` 核对删除候选，账号与 `~/.ssh` 目录保留。[age 备份与恢复](secrets.md#decrypt)
+
 ### 账号免密 sudo
 
 `default_user "alice"` 为最终默认账号声明存在并默认授予免密 sudo。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。`default_user` 也直接支持 `password_hash:`，原样转发给底层 `account` 原语校验并按内容优先级合并。

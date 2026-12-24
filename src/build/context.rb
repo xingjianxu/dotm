@@ -55,7 +55,12 @@ module Dotm
           unknown = call.arguments.keys - params.keys
           next if unknown.empty?
 
-          raise EvaluationError, "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
+          message = "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
+          if @module_origin[:name] == "builtin/network/ssh" &&
+              unknown.intersect?([:identity_file, :identity_secret, :authorized_keys, :authorized_keys_files])
+            message += ". Move user SSH keys to default_user, account or system/users"
+          end
+          raise EvaluationError, message
         end
         if @entry.builtin && @module_origin[:name] == "builtin/network/networkmanager"
           site = secret_source(path: @entry.path, line: 1, builtin: true)
@@ -66,7 +71,11 @@ module Dotm
       else
         unknown = @arguments.keys - params.keys
         unless unknown.empty?
-          raise EvaluationError, "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
+          message = "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
+          if @entry.name == "builtin/base" && unknown.intersect?([:authorized_keys, :authorized_keys_files])
+            message += ". Move authorized keys to default_user, account or system/users"
+          end
+          raise EvaluationError, message
         end
       end
     end
@@ -185,7 +194,8 @@ module Dotm
       nil
     end
 
-    def default_user(user, nopasswd: UNSET, password_hash: UNSET)
+    def default_user(user, nopasswd: UNSET, password_hash: UNSET,
+                     identity_secret: nil, identity_file: nil, authorized_keys: nil, authorized_keys_files: nil)
       unless @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override
         raise EvaluationError, "default_user is only available at the top level of host declarations"
       end
@@ -195,6 +205,8 @@ module Dotm
       @default_user_site = source_location
       @default_user_nopasswd = nopasswd
       @default_user_password_hash = password_hash
+      @default_user_ssh = account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files,
+        @default_user_site)
       @evaluation.default_user = @default_user = validate_user(user)
     end
 
@@ -479,7 +491,8 @@ module Dotm
     def account(user, linger: UNSET, system: UNSET, uid: UNSET, primary_group: UNSET,
                 home: UNSET, create_home: UNSET, move_home: UNSET, comment: UNSET,
                 groups: UNSET, groups_mode: UNSET, remove_groups: UNSET,
-                nologin: UNSET, password_hash: UNSET, locked: UNSET, nopasswd: UNSET)
+                nologin: UNSET, password_hash: UNSET, locked: UNSET, nopasswd: UNSET,
+                identity_secret: nil, identity_file: nil, authorized_keys: nil, authorized_keys_files: nil)
       user = validate_user(user)
       attributes = {}
       {
@@ -558,6 +571,12 @@ module Dotm
         @evaluation.record_account_sudo(user, value, priority, site, @feature_calls, @module_origin)
       end
 
+      ssh = if @declaring_default_account
+        @default_user_ssh
+      else
+        account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files, site)
+      end
+      @evaluation.record_account_ssh(user, ssh, site, @feature_calls, @module_origin) unless ssh.empty?
       declare("ensure_user", [user], attributes, body, target_user, site)
     end
 
@@ -583,10 +602,7 @@ module Dotm
       unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk, :ppp_word].include?(format)
         raise EvaluationError, "secret #{path.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
       end
-      relative, origin = SecretPath.resolve_at(path, secret_source(source_location), references: @secret_references)
-      part = {kind: "secret", item: {name: relative.freeze}, source: origin.slice(:path, :line, :builtin)}
-      part[:format] = format.to_s unless format == :raw
-      Secret.new([part])
+      secret_at(path, format, source_location)
     end
 
     def concat(*values)
@@ -728,6 +744,64 @@ module Dotm
 
     private
 
+    def secret_at(path, format, site)
+      relative, origin = SecretPath.resolve_at(path, secret_source(site), references: @secret_references)
+      part = {kind: "secret", item: {name: relative.freeze}, source: origin.slice(:path, :line, :builtin)}
+      part[:format] = format.to_s unless format == :raw
+      Secret.new([part])
+    end
+
+    def account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files, site)
+      options = {}
+      if identity_secret.nil?
+        raise EvaluationError, "account identity_file requires identity_secret" unless identity_file.nil?
+      else
+        path = identity_file.nil? ? "~/.ssh/id_rsa" : identity_file
+        reserved = %w[authorized_keys authorized_keys2 config environment known_hosts known_hosts.old rc]
+        unless String === path && path.ascii_only? && path.match?(%r{\A~/\.ssh/[A-Za-z0-9_][A-Za-z0-9_.-]*\z}) &&
+            !reserved.include?(path.delete_prefix("~/.ssh/"))
+          raise EvaluationError, "account identity_file must name a private-key file directly under ~/.ssh"
+        end
+
+        value, priority = priority_value(identity_secret)
+        secret = secret_at(value, :raw, site)
+        options[:identity] = {path: path.dup, priority: priority, content: render_file_content(secret, priority)}
+      end
+
+      if !authorized_keys.nil? && !authorized_keys_files.nil?
+        raise EvaluationError, "authorized_keys and authorized_keys_files are mutually exclusive"
+      end
+
+      unless authorized_keys_files.nil?
+        paths, priority = priority_value(authorized_keys_files)
+        keys = validate.list(paths, "authorized_keys_files", allow_single: true) do |path, label|
+          key = workspace_resource_text(path).gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
+          validate.openssh_public_key(key, "#{label} (#{path.inspect})")
+        end
+      end
+      unless authorized_keys.nil?
+        values, priority = priority_value(authorized_keys)
+        keys = validate.list(values, "authorized_keys", allow_single: true, allow_empty: true) do |key, label|
+          validate.openssh_public_key(key, label)
+        end
+      end
+      if keys
+        options[:authorization] = {
+          path: "~/.ssh/authorized_keys", priority: priority,
+          content: file_content(keys.map { |key| key + "\n" }.join, {kind: "literal"}, priority)
+        }
+      end
+      options
+    end
+
+    def require_account_authorized_keys
+      unless @entry.builtin && @entry.name == "builtin/base" && target_user
+        raise EvaluationError, "require_account_authorized_keys is reserved for the built-in base feature"
+      end
+
+      @evaluation.require_account_authorized_keys(target_user, source_location, @feature_calls)
+    end
+
     def declare_file(path, source:, content:, validate:, backup:, mode: UNSET, owner: UNSET, group: UNSET, attributes: {})
       if !source.equal?(UNSET) && !content.equal?(UNSET)
         raise EvaluationError, "file accepts only one of source and content"
@@ -754,23 +828,27 @@ module Dotm
         if nil.equal?(value)
           raise EvaluationError, 'file content cannot be nil. Omit content to inherit it or pass "" to write an empty file'
         end
-        if OpaqueContent === value
-          origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
-          fragments = value.dotm_parts.map do |part|
-            if String === part
-              {kind: "literal", bytes: [part].pack("m0")}
-            else
-              part
-            end
-          end
-          {fragments: fragments, origin: origin, priority: priority}
-        elsif value.is_a?(Template)
-          file_content(value, {kind: "template", path: value.path}, priority)
-        else
-          file_content(value.to_s, {kind: "literal"}, priority)
-        end
+        render_file_content(value, priority)
       end
       declare("file", [path], attributes, body)
+    end
+
+    def render_file_content(value, priority)
+      if OpaqueContent === value
+        origin = SensitiveTemplate === value ? {kind: "template", path: value.dotm_path} : {kind: "literal"}
+        fragments = value.dotm_parts.map do |part|
+          if String === part
+            {kind: "literal", bytes: [part].pack("m0")}
+          else
+            part
+          end
+        end
+        {fragments: fragments, origin: origin, priority: priority}
+      elsif value.is_a?(Template)
+        file_content(value, {kind: "template", path: value.path}, priority)
+      else
+        file_content(value.to_s, {kind: "literal"}, priority)
+      end
     end
 
     def decode_resource_text(bytes, path, operation)

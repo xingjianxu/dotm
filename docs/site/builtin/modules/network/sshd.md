@@ -46,7 +46,7 @@ ClientAliveInterval 60
 :::
 
 > [!TIP]
-> 如需同时管理账号的 `~/.ssh/authorized_keys` 或出站 `~/.ssh/config`，请配合使用 [`ssh`](./ssh.md)。
+> 用 [账号 DSL](../../../ruby-api.md#account) 管理账号授权公钥。整机出站配置可用 [`network/ssh`](./ssh.md)。
 
 ## 参数参考
 
@@ -113,10 +113,7 @@ TrustedUserCAKeys /etc/ssh/dotm-user-ca-keys.pub
 
 ```ruby
 # hosts/build.rb
-default_user "alice"
-
-use_module "network/ssh",
-           authorized_keys_files: "keys/ssh/alice.pub"
+default_user "alice", authorized_keys_files: "keys/ssh/alice.pub"
 use_module "network/sshd", ports: [22, 2222]
 ```
 

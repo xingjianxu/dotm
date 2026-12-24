@@ -39,6 +39,8 @@ module Dotm
       @workspace = Dir.pwd
       @declarations = []
       @account_sudo = Hash.new { |hash, user| hash[user] = [] }
+      @account_ssh = Hash.new { |hash, user| hash[user] = {identity: [], authorization: []} }
+      @required_account_authorized_keys = {}
       @file_bytes = {}
       @read_files = {}
       @ruby_files = {}
@@ -69,6 +71,7 @@ module Dotm
         end
         modules.evaluate
         declare_account_sudo
+        declare_account_ssh
         declare(disks) if disks
         port_entries = ports.finalize!(check_conflicts: !@inspect_imports)
       end
@@ -353,6 +356,16 @@ module Dotm
         feature_calls: feature_calls, module_origin: module_origin}
     end
 
+    def record_account_ssh(user, options, site, feature_calls, module_origin)
+      options.each do |kind, option|
+        @account_ssh[user][kind] << option.merge(source: site, feature_calls: feature_calls, module_origin: module_origin)
+      end
+    end
+
+    def require_account_authorized_keys(user, site, feature_calls)
+      @required_account_authorized_keys[user] = [site, feature_calls]
+    end
+
     def format_location(site)
       "#{site[:path]}:#{site[:line]}"
     end
@@ -397,6 +410,57 @@ module Dotm
     end
 
     private
+
+    def declare_account_ssh
+      (@account_ssh.keys | @required_account_authorized_keys.keys).sort.each do |user|
+        ssh = @account_ssh[user]
+        identity = select_account_ssh(user, "identity_secret", ssh.fetch(:identity))
+        authorization = select_account_ssh(user, "authorized_keys", ssh.fetch(:authorization))
+        if (requirement = @required_account_authorized_keys[user]) && (!authorization || authorization[:content][:bytes].empty?)
+          site, calls = requirement
+          trace = calls.map { |call| "  called at #{format_location(call[:site])}" }
+          raise EvaluationError, (["#{format_location(site)}: base feature requires nonempty authorized_keys or authorized_keys_files for #{user.inspect}"] + trace).join("\n")
+        end
+
+        files = [identity, authorization].compact
+        next if files.empty?
+
+        origin = files.first.slice(:source, :feature_calls, :module_origin)
+        declare(origin.merge(kind: "directory", arguments: ["~/.ssh"], target_user: user, attributes: {mode: 0o700}))
+        files.each do |entry|
+          origin = entry.slice(:source, :feature_calls, :module_origin)
+          declare(origin.merge(kind: "file", arguments: [entry[:path]], target_user: user, attributes: {mode: 0o600},
+            content: entry[:content]))
+        end
+      end
+    end
+
+    def select_account_ssh(user, label, entries)
+      return if entries.empty?
+
+      ranked = entries.group_by do |entry|
+        priority = %w[default normal force].index(entry[:priority])
+        # Forced settings must agree even when declared at different levels.
+        level = if entry[:priority] == "force" || entry[:module_origin]
+          0
+        elsif entry[:feature_calls].empty?
+          2
+        else
+          1
+        end
+        [priority, level]
+      end
+      candidates = ranked.fetch(ranked.keys.max)
+      signatures = candidates.map do |entry|
+        content = entry[:content]
+        [entry[:path], content[:bytes], content[:fragments]&.map { |part| part.except(:source) }]
+      end
+      if signatures.uniq.length > 1
+        sites = candidates.map { |entry| format_location(entry[:source]) }.uniq.sort
+        raise EvaluationError, "account #{user.inspect} #{label}: conflicting values at #{sites.join(', ')}"
+      end
+      candidates.first
+    end
 
     def declare_account_sudo
       enabled = @account_sudo.sort.filter_map do |user, entries|

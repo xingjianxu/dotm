@@ -159,7 +159,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 ## OpenSSH 内置模块
 
-从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用 `network/ssh` 用户配置，用工作区 age 项部署测试私钥；B 从同版本的 A 接收 `network/ssh` 入站公钥与 `network/sshd` 服务配置，验收前后核对纯目标角色。
+从双机本地模板的新覆盖盘启动，按 [KVM 环境规程](kvm.md#local-vm-templates)在 Arch A 构建原生包并安装到 A、B。从宿主机运行 `tests/e2e/openssh-modules.sh /data/dotm/runs/<run-id>`。脚本在 A 构建和应用系统级 `network/ssh` 配置，通过 `default_user` 和工作区 age 项部署私钥。B 从同版本的 A 接收账号授权公钥与 `network/sshd` 服务配置，验收前后核对纯目标角色。
 
 核对用户真实家目录、权限、敏感项清单和预览、首次备份及再次预览。测试公钥在初始端口登录，切换模式和端口后验证可信证书、非受信证书、裸公钥以及旧端口的实际连接结果。将错误配置写到测试机上，验证 `sshd -t` 阻止重载，修正后验证重试。脚本使用新生成的测试密钥和独立的管理连接。归档命令结果、客体日志与包摘要，再清理本轮覆盖盘。
 

@@ -7,7 +7,7 @@ const builtinFeatures = [
     pkg: 'fish、openssh',
     pkgSource: 'official',
     summary: '设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。',
-    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config',
+    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · /etc/ssh/sshd_config',
   },
   {
     name: 'dev',
@@ -204,11 +204,11 @@ const builtinModules = [
   {
     name: 'network/ssh',
     link: '/builtin/modules/network/ssh.html',
-    scope: 'user',
+    scope: 'system',
     pkg: 'openssh',
     pkgSource: 'official',
-    summary: '管理目标用户的 ~/.ssh/config、通过 age 加密分发的默认私钥，以及 ~/.ssh/authorized_keys 入站授权公钥。',
-    targets: '~/.ssh/config · <identity_file> · ~/.ssh/authorized_keys',
+    summary: '安装 OpenSSH，生成整机客户端别名与配置片段。',
+    targets: '/etc/ssh/ssh_config.d/50-dotm.conf',
   },
   {
     name: 'network/sshd',
@@ -270,8 +270,8 @@ const builtinModules = [
     scope: 'system',
     pkg: '无',
     pkgSource: 'none',
-    summary: '创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与密码哈希。',
-    targets: '无',
+    summary: '创建和管理本地账号、密码哈希、SSH 密钥、附加组、登录 shell、linger 与免密 sudo。',
+    targets: '~/.ssh/id_rsa · ~/.ssh/authorized_keys',
   },
   {
     name: 'systemd/journald',
@@ -316,11 +316,11 @@ dotm 的 Arch 包把常用配置单元安装到 `/usr/share/dotm/builtin/`。你
 
 ```ruby [hosts/index.rb]
 default_user "alice"
-use_module "network/ssh", identity_file: "~/.ssh/id_ed25519"
+use_module "network/ssh", hosts: { build: { hostname: "build.example.org" } }
 use_module "network/sshd", ports: [22, 2222]
 ```
 
-客户端配置写给 `alice`，服务端模块在系统作用域生效。请将 `alice` 替换为目标账号。
+客户端和服务端模块都在系统作用域生效。用户密钥可随 `default_user` 或其他账号声明部署。
 
 - 裸名引用内置模块，例如 `use_module "network/ssh"`。
 - `@/` 引用工作区模块。例如 `use_module "@/network/ssh"` 检查 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两个入口都存在时报错。
@@ -330,7 +330,7 @@ use_module "network/sshd", ports: [22, 2222]
 ## 作用域与参数合并
 
 - **固有作用域（`scope`）**：
-  - 声明了 `scope :user` 的内置单元（如 [`network/ssh`](./modules/network/ssh.md)）必须在存在目标用户的上下文中调用（例如已设置 `default_user` 或位于 `for_user` 块内）；在系统上下文调用会在构建阶段报错。
+  - 声明了 `scope :user` 的内置单元（如 [`shell/fish`](./modules/shell/fish.md)）必须在存在目标用户的上下文中调用（例如已设置 `default_user` 或位于 `for_user` 块内）；在系统上下文调用会在构建阶段报错。
   - 声明了 `scope :system` 的内置单元（如 [`network/smbd`](./modules/network/smbd.md)、[`network/sshd`](./modules/network/sshd.md)、[`system/sudo`](./modules/system/sudo.md)、[`system/base`](./modules/system/base.md)、[`systemd/timesyncd`](./modules/systemd/timesyncd.md)、[`network/xray`](./modules/network/xray.md)）会自动在系统作用域求值并合并到该主机的唯一系统实例，在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域生效并输出 `warning:`）。
 - **参数合并与主机裁决**：多个 `feature` 可以同时调用同一个内置 Module，互补参数会自动合并，支持 `merge: :by_key` 的映射参数会按第一层键合并；存在分歧时可在主机入口 `hosts/<host>.rb` 中再次调用该内置 Module 裁决，或用同键 `nil` 取消继承项。
 
