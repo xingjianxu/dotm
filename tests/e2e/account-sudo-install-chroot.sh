@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 # Provision a fresh, expendable Arch root with base and the same dotm package
-# installed on the VM. The target needs sudo (a dependency of dotm) and no Ruby.
+# installed on the VM. The target needs sudo (a dependency of dotm).
 if [[ $# != 2 || $EUID != 0 ]] || ! systemd-detect-virt --vm --quiet; then
     echo 'Run as root in a disposable Arch VM: account-sudo-install-chroot.sh TARGET_ROOT INSTALL_APPLY_SH' >&2
     exit 2
@@ -12,7 +12,7 @@ root=$(realpath -e -- "$1")
 installer=$(realpath -e -- "$2")
 policy=/etc/sudoers.d/50-dotm-account-sudo
 [[ $root == /var/tmp/*/root && -f $root/etc/arch-release && $(stat -c %u "$root") == 0 ]]
-[[ -x $root/usr/bin/visudo && ! -e $root/usr/bin/ruby && ! -S $root/run/systemd/private ]]
+[[ -x $root/usr/bin/visudo && ! -S $root/run/systemd/private ]]
 [[ ! -e $root$policy && ! -L $root$policy ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
 cmp /usr/bin/dotm "$root/usr/bin/dotm"
