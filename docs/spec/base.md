@@ -2,19 +2,17 @@
 
 ## 定位与作用域
 
-内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 与 SSH 用户配置按主机和目标用户合并。
+内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 按主机和目标用户合并。主账号的 SSH 授权由用户 DSL 提供。
 
 在 `hosts/wks-lab.rb` 中调用。示例公钥放在工作区根目录下的 `keys/ssh/xingjian.pub`。
 
 ```ruby
-default_user "xingjian"
+default_user "xingjian", authorized_keys_files: "keys/ssh/xingjian.pub"
 
-use_feature "builtin/base",
-            hostname: "wks-lab",
-            authorized_keys_files: "keys/ssh/xingjian.pub"
+use_feature "builtin/base", hostname: "wks-lab"
 ```
 
-[主机设置](system/base.md) · [账号配置](system/users.md) · [Fish](shell/fish.md) · [SSH 用户配置](network/ssh.md) · [SSH 服务端](network/sshd.md) · [Feature 如何公开模块参数](declarations.md#feature-module-options)
+[主机设置](system/base.md) · [账号配置](system/users.md) · [Fish](shell/fish.md) · [用户 SSH 密钥](system-resources.md#account-ssh) · [SSH 服务端](network/sshd.md) · [Feature 如何公开模块参数](declarations.md#feature-module-options)
 
 ## 参数与逃生舱
 
@@ -30,18 +28,16 @@ use_feature "builtin/base",
 | `home:` | `String` | `"/home/#{target_user}"` | 主账号家目录。接受规范绝对路径。 |
 | `groups:` | `String \| Array<String> \| nil` | `%w[wheel dotm]` | 追加一个或多个本地附加组，保留其他组。传 `nil` 省略附加组声明。 |
 | `as_login_shell:` | `Boolean` | `true` | 将主账号的登录 shell 设为 Fish。传 `false` 保留现值并清除已有的撤回登记。 |
-| `authorized_keys:` | `String \| Array<String> \| nil` | `nil` | 单个 OpenSSH 公钥字符串或非空数组。 |
-| `authorized_keys_files:` | `String \| Array<String> \| nil` | `nil` | 单个公钥路径或非空路径数组，相对于工作区根目录。每个 UTF-8 文件存放一条 OpenSSH 公钥。 |
 | `ssh_ports:` | `Integer \| Array<Integer>` | 端口表 `:sshd`，默认 `22` | 单个监听端口或非空数组，每个端口为 `1..65535`，最多八个不同端口。 |
 | `ssh_extra_users:` | `String \| Array<String>` | `%w[dotm-deploy]` | 在主账号之后追加允许登录的本地账号名。按首次出现顺序去重，传空数组仅放行主账号。 |
 
-禁止将 `root` 用作主账号。SSH 仅使用公钥认证，生成 `PermitRootLogin no`，主账号和额外放行账号共同形成 `AllowUsers`。额外放行只修改登录名单。额外账号及其公钥由调用方配置。主账号必须提供 `authorized_keys:` 或 `authorized_keys_files:`，两者都有非 `nil` 值时构建报错。
+禁止将 `root` 用作主账号。SSH 仅使用公钥认证，生成 `PermitRootLogin no`，主账号和额外放行账号共同形成 `AllowUsers`。额外放行只修改登录名单。额外账号及其公钥由调用方配置。构建结束前检查主账号通过用户 DSL 提供的生效授权公钥非空。
 
 需要用同一个模块配置更多选项时，在主机入口直接调用该模块。多个 feature 为同一个模块给出不同值时，也可在主机入口裁决。用 `system/users` 裁决主账号时，使用相同用户名的 String 键并提供完整账号条目。在主机入口可用 `system/base` 的 `locale:` 设置 `LC_TIME` 或 `LC_MESSAGES`。如果这些设置引用了其他生成型 locale，也要在 feature 的 `locales:` 或主机模块声明的 `locale_gen:` 中列出。
 
-主机改用另一种公钥来源时，可在同一条 `network/ssh` 调用中把继承的参数设为 `nil`，并给另一参数传值。
+升级时将原 feature 的授权公钥参数移到目标账号声明。用主机的账号声明可以在公钥字符串与文件之间切换。
 
-`package:` 和 `extra_config:` 由相应模块提供。已另行提供 Fish 或 OpenSSH 时，可在主机入口对相应模块传 `package: nil`。OpenSSH 的两个模块各有包声明，跳过该包时两处均须指定。若以主机的 `network/sshd` 裁决 `extra_config:`，该参数会整体替换安全规则，须把仍需保留的 `PermitRootLogin` 和 `AllowUsers` 一同声明。
+`package:` 和 `extra_config:` 由相应模块提供。已另行提供 Fish 或 OpenSSH 时，可在主机入口对相应模块传 `package: nil`。本 feature 通过 `network/sshd` 声明 OpenSSH 软件包。若以主机的 `network/sshd` 裁决 `extra_config:`，该参数会整体替换安全规则，须把仍需保留的 `PermitRootLogin` 和 `AllowUsers` 一同声明。
 
 `locales:` 的显式清单必须包含仍需生成的 `LANG`。使用内建的 `C`、`POSIX` 或 `C.UTF-8` 时，显式列出需要生成的其他 locale，或传 `locales: nil`。已有的 `locale: "de_DE.UTF-8"` 调用改用 `lang: "de_DE.UTF-8"`。
 
@@ -60,7 +56,6 @@ use_feature "builtin/base",
 | 主账号与附加组 | 由系统账号工具维护 | 启用 feature | 创建缺少的账号，更新显式声明的属性和组成员关系。 |
 | 主账号登录 shell | 由管理员变更 | `as_login_shell: true` 或撤回已登记的切换 | 设为 `/usr/bin/fish`，下次登录时生效。 |
 | Fish 的 `conf.d/50-dotm.fish`、`functions/take.fish` | 主账号，`0600` | Fish 模块默认启用快捷项 | 默认写入 `~/.config/fish`。可在主机入口对 `shell/fish` 传 `shortcuts: false` 关闭默认快捷项。 |
-| `~/.ssh`、`~/.ssh/authorized_keys` | 主账号，目录 `0700`、文件 `0600` | 启用 feature | 以账号的实际家目录为基准，接管整份公钥文件。 |
 | `/etc/ssh/sshd_config`、`sshd.service` | 配置文件 `root:root`，`0644` | 启用 feature | 接管服务端主配置、启用并启动服务。主配置变化时触发校验和重载。 |
 | 官方包 `fish`、`openssh` | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。 |
 
@@ -85,7 +80,7 @@ use_feature "builtin/base",
 首次替换未受管的普通文件时，dotm 保留实际报告的同目录 `.bak` 或编号备份。接管前记录原有时区链接、账号属性和组，核对 sshd 原配置中的 `Include`、`Match` 和 drop-in。账号修改通过系统工具执行，dotm 不生成账号数据库文件的备份。
 
 1. 移除单个公钥或额外放行账号时更新其列表。主账号须保留至少一个有效公钥。要保留当前登录 shell 并解除回退登记，先应用 `as_login_shell: false`。
-2. 撤回整个 feature 时移除调用，预览文件删除候选并核对其他模块调用仍需管理的资源。已有账号、附加组、软件包、服务启用状态及生成的 locale archive 需按需另行处理。若 dotm 实际把主账号切换为 Fish，且账户身份和当前路径均未改变，撤回最后一条 shell 声明时会切回 `/usr/bin/bash`。
+2. 撤回整个 feature 时移除调用，预览文件删除候选。账号的授权文件随用户 DSL 管理，需要撤回时调整账号声明。已有账号、附加组、软件包、服务启用状态及生成的 locale archive 需按需另行处理。若 dotm 实际把主账号切换为 Fish，且账户身份和当前路径均未改变，撤回最后一条 shell 声明时会切回 `/usr/bin/bash`。
 3. 结束路径管理后，从实际生成的备份恢复原配置，核对属主与权限。用先前记录恢复时区链接及账号属性。恢复 locale 清单后运行 `locale-gen`，恢复 SSH 服务端配置后运行 `sshd -t` 并重载 `sshd.service`。
 4. 保留现有管理员会话或控制台连接。用 `hostnamectl status`、`readlink /etc/localtime`、`locale -a`、`getent passwd` 和 `id` 核对变更。开新 SSH 会话确认主账号与所需部署账号仍可登录后，再关闭原会话。
 

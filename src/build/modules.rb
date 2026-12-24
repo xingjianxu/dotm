@@ -23,7 +23,7 @@ module Dotm
       "builtin/network/imnulogin" => {credentials_secret: :path, site_secret: :path},
       "builtin/network/networkmanager" => {connections: "psk_secret"},
       "builtin/network/pppoe" => {username_secret: :path, password_secret: :path},
-      "builtin/network/ssh" => {identity_secret: :path},
+      "builtin/system/users" => {users: "identity_secret"},
       "builtin/network/xray" => {private_key_secret: :path, public_key_secret: :path,
         uuid_secret: :path_list, short_id_secret: :path_list}
     }.freeze

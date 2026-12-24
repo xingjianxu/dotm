@@ -10,7 +10,7 @@
   pkg="无"
   pkg-source="none"
   validate="本地账号库、组存在性、UID 冲突与 crypt 哈希"
-  targets="无"
+  targets="~/.ssh/id_rsa · ~/.ssh/authorized_keys"
 />
 
 
@@ -61,6 +61,16 @@ use_module "system/users", users: {
 先用 `dotm plan --host lab` 核对待创建的账号和属性差异，再用 `dotm apply --host lab` 部署。[预览与应用](../../../usage.md)
 
 ## 常见场景与协作
+
+### 部署账号 SSH 密钥
+
+```ruby
+use_module "system/users", users: {
+  "alice" => { identity_secret: "@/secrets/alice.age", authorized_keys_files: "keys/ssh/alice.pub" }
+}
+```
+
+私钥默认部署到 `~/.ssh/id_rsa`。声明前用 `dotm secret encrypt` 录入密文。[敏感配置](../../../secrets.md) · [账号 DSL](../../../ruby-api.md#account)
 
 ### 生成并填写密码哈希
 

@@ -208,16 +208,11 @@
         "/etc/locale.gen",
         "~/.config/fish/conf.d/50-dotm.fish",
         "~/.config/fish/functions/take.fish",
-        "~/.ssh/authorized_keys",
         "/etc/ssh/sshd_config"
       ],
       "ports": [],
       "outputs": [],
       "dependencies": [
-        {
-          "kind": "module",
-          "name": "network/ssh"
-        },
         {
           "kind": "module",
           "name": "network/sshd"
@@ -315,24 +310,6 @@
           "merge": null
         },
         {
-          "name": "authorized_keys",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
-        },
-        {
-          "name": "authorized_keys_files",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
-        },
-        {
           "name": "ssh_ports",
           "required": false,
           "default": null,
@@ -353,7 +330,7 @@
           "merge": null
         }
       ],
-      "example": "for_user \"alice\" do\n  use_feature \"builtin/base\",\n              hostname: \"wks-lab\",\n              authorized_keys_files: \"keys/ssh/xingjian.pub\"\nend",
+      "example": "for_user \"alice\" do\n  use_feature \"builtin/base\", hostname: \"wks-lab\"\nend",
       "doc_url": "https://xingjianxu.github.io/dotm/builtin/features/base.html"
     },
     {
@@ -2161,14 +2138,12 @@
     {
       "kind": "module",
       "name": "network/ssh",
-      "scope": "user",
-      "summary": "管理目标用户的 ~/.ssh/config、通过 age 加密分发的默认私钥，以及 ~/.ssh/authorized_keys 入站授权公钥。",
+      "scope": "system",
+      "summary": "安装 OpenSSH，生成整机客户端别名与配置片段。",
       "packages": "openssh",
       "package_source": "official",
       "targets": [
-        "~/.ssh/config",
-        "<identity_file>",
-        "~/.ssh/authorized_keys"
+        "/etc/ssh/ssh_config.d/50-dotm.conf"
       ],
       "ports": [],
       "outputs": [],
@@ -2187,24 +2162,6 @@
           "merge": null
         },
         {
-          "name": "identity_file",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
-        },
-        {
-          "name": "identity_secret",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
-        },
-        {
           "name": "hosts",
           "required": false,
           "default": {},
@@ -2212,24 +2169,6 @@
           "values": null,
           "values_expr": null,
           "merge": "by_key"
-        },
-        {
-          "name": "authorized_keys",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
-        },
-        {
-          "name": "authorized_keys_files",
-          "required": false,
-          "default": null,
-          "default_expr": null,
-          "values": null,
-          "values_expr": null,
-          "merge": null
         },
         {
           "name": "extra_config",
@@ -2241,7 +2180,7 @@
           "merge": null
         }
       ],
-      "example": "for_user \"alice\" do\n  use_module \"network/ssh\",\n    identity_file: \"~/.ssh/id_ed25519\",\n    hosts: {\n      build: { hostname: \"build.example.org\", user: \"ci\", port: 2222 },\n      git: { hostname: \"git.example.org\", user: \"git\", identity_file: \"~/.ssh/id_git\" }\n    },\n    authorized_keys_files: \"keys/ssh/alice.pub\",\n    extra_config: [\"Host *\", \"  ServerAliveInterval 60\"]\nend",
+      "example": "use_module \"network/ssh\",\n  hosts: { build: { hostname: \"build.example.org\", user: \"ci\", port: 2222 } },\n  extra_config: [\"Host *\", \"  ServerAliveInterval 60\"]",
       "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/network/ssh.html"
     },
     {
@@ -3155,10 +3094,13 @@
       "kind": "module",
       "name": "system/users",
       "scope": "system",
-      "summary": "创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与密码哈希。",
+      "summary": "创建和管理本地账号、密码哈希、SSH 密钥、附加组、登录 shell、linger 与免密 sudo。",
       "packages": "无",
       "package_source": "none",
-      "targets": [],
+      "targets": [
+        "~/.ssh/id_rsa",
+        "~/.ssh/authorized_keys"
+      ],
       "ports": [],
       "outputs": [],
       "dependencies": [],

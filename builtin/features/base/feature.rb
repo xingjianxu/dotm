@@ -8,8 +8,6 @@ param :uid, default: 1000
 param :home, default: "/home/#{target_user}"
 param :groups, default: %w[wheel dotm]
 param :as_login_shell, default: true, values: [true, false]
-param :authorized_keys
-param :authorized_keys_files
 param :ssh_ports
 param :ssh_extra_users, default: %w[dotm-deploy]
 
@@ -19,13 +17,7 @@ raise "base feature cannot use root as its target user" if user == "root"
 [:hostname, :timezone, :lang, :home].each do |name|
   raise "#{name} must be a string" unless String === params[name]
 end
-authorization = params.slice(:authorized_keys, :authorized_keys_files).compact
-raise "base feature requires either authorized_keys or authorized_keys_files" if authorization.empty?
-raise "authorized_keys and authorized_keys_files are mutually exclusive" if authorization.length > 1
-
-# The SSH module validates each effective key after merging all calls.
-source, value = authorization.first
-validate.list(value, source.to_s, allow_single: true)
+require_account_authorized_keys
 
 extra_users = validate.list(params[:ssh_extra_users], "ssh_extra_users", allow_single: true, allow_empty: true) do |name, label|
   validate.unix_name(name, label)
@@ -41,7 +33,6 @@ use_module "system/base",
            locale_gen: locale_gen
 use_module "system/users", users: { user => params.slice(:uid, :home, :groups) }
 use_module "shell/fish", as_login_shell: params[:as_login_shell]
-use_module "network/ssh", **authorization
 
 sshd_options = {
   authentication: :public_key,

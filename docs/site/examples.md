@@ -321,28 +321,26 @@ for_host "build" do
 end
 ```
 
-工作站用构建机的逻辑名称查询端口，生成 Alice 的 SSH 别名配置。
+工作站用构建机的逻辑名称查询端口，生成整机 SSH 别名，并为 Alice 部署客户端私钥。
 
 ```ruby
 # hosts/workstation.rb
-default_user "alice"
+default_user "alice", identity_secret: "@/secrets/alice.age"
 use_module "network/ssh",
-  identity_file: "~/.ssh/id_ed25519",
   hosts: {build: {hostname: "build.example.org", user: "alice", port: port(:sshd, host: "build")}},
   extra_config: ["Host *", "  ServerAliveInterval 60"]
 ```
 
-应用后用 `ssh build` 连接。若主机要使用单独的私钥，可在对应主机的配置中加 `identity_file:`。需要随包部署默认私钥时，先为目标用户设置 [age 敏感项](./secrets.md)，再把相对声明文件的路径或 `@/` 工作区路径传给 `identity_secret:`。
+应用后用 `ssh build` 连接。私钥默认写入 `~/.ssh/id_rsa`。部署前用 `dotm secret encrypt` 创建 [age 敏感项](./secrets.md)。可在账号声明指定自定义部署路径，并通过别名下的 `identity_file:` 引用该路径。
 
 迁移期间，构建机仍需接受旧端口 `22` 上的连接。在主机入口覆写本机监听集合，让防火墙和 sshd 同时启用新旧端口。把 Alice 的公钥放在工作区根目录下的 `keys/ssh/alice.pub`。
 
 ```ruby
 # hosts/build.rb
-default_user "alice"
+default_user "alice", authorized_keys_files: "keys/ssh/alice.pub"
 ports sshd: [22, 2222]
 use_module "network/nftables", role: :host,
   allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
-use_module "network/ssh", authorized_keys_files: "keys/ssh/alice.pub"
 use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 ```
 

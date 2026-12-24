@@ -5,13 +5,13 @@
 <BuiltinMeta
   kind="Feature"
   scope="user"
-  call='use_feature "builtin/base", hostname: ..., authorized_keys_files: ...'
+  call='use_feature "builtin/base", hostname: ...'
   path="builtin/features/base/feature.rb"
   pkg="fish、openssh"
   pkg-source="official"
-  :modules="['network/ssh', 'network/sshd', 'shell/fish', 'system/base', 'system/users']"
+  :modules="['network/sshd', 'shell/fish', 'system/base', 'system/users']"
   validate="sshd -t · zoneinfo 与 glibc locale 校验"
-  targets="/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config"
+  targets="/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · /etc/ssh/sshd_config"
 />
 
 ## 快速示例
@@ -21,11 +21,9 @@
 ::: code-group
 
 ```ruby [hosts/wks-lab.rb]
-default_user "xingjian"
+default_user "xingjian", authorized_keys_files: "keys/ssh/xingjian.pub"
 
-use_feature "builtin/base",
-            hostname: "wks-lab",
-            authorized_keys_files: "keys/ssh/xingjian.pub"
+use_feature "builtin/base", hostname: "wks-lab"
 ```
 
 ```text [生成的 SSH 服务端配置节选]
@@ -62,7 +60,7 @@ AllowUsers xingjian dotm-deploy
 为 `alice` 使用不同的家目录和端口，只允许该账号通过 SSH 登录。默认语言设为德语，同时生成美式英语 locale。目录 `/srv/home` 由目标机事先提供。
 
 ```ruby
-default_user "alice"
+default_user "alice", authorized_keys_files: ["keys/ssh/alice-laptop.pub", "keys/ssh/alice-backup.pub"]
 
 use_feature "builtin/base",
             hostname: "wks-dev",
@@ -72,10 +70,6 @@ use_feature "builtin/base",
             uid: 1001,
             home: "/srv/home/alice",
             groups: "wheel",
-            authorized_keys_files: [
-              "keys/ssh/alice-laptop.pub",
-              "keys/ssh/alice-backup.pub"
-            ],
             ssh_ports: 2222,
             ssh_extra_users: []
 ```
@@ -85,11 +79,9 @@ use_feature "builtin/base",
 `builtin/base` 可以和 `builtin/shell` 一起启用。它们为同一个用户汇总 Fish 配置。可在主机入口为该用户裁决登录 shell 选项、关闭默认 Fish 快捷项或补充启动设置。
 
 ```ruby
-default_user "alice"
+default_user "alice", authorized_keys_files: "keys/ssh/alice.pub"
 
-use_feature "builtin/base",
-            hostname: "wks-dev",
-            authorized_keys_files: "keys/ssh/alice.pub"
+use_feature "builtin/base", hostname: "wks-dev"
 use_feature "builtin/shell"
 use_module "shell/fish", as_login_shell: false, shortcuts: false, env: { EDITOR: "nvim" }
 ```
@@ -110,6 +102,6 @@ use_module "shell/fish", as_login_shell: false, shortcuts: false, env: { EDITOR:
 ## 相关页面
 
 - [内置配置单元总览](../index.md)
-- [系统设置](../modules/system/base.md)、[账号](../modules/system/users.md)、[Fish](../modules/shell/fish.md)、[SSH 用户配置](../modules/network/ssh.md)与 [SSH 服务端](../modules/network/sshd.md)
+- [系统设置](../modules/system/base.md)、[账号](../modules/system/users.md)、[Fish](../modules/shell/fish.md)、[系统 SSH 客户端](../modules/network/ssh.md)与 [SSH 服务端](../modules/network/sshd.md)
 - [配置组合示例](../../examples.md)
 - [Base feature 权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/base.md)

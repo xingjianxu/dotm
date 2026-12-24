@@ -12,7 +12,8 @@ use dotm::bundle::{
 use serde_json::json;
 use tempfile::TempDir;
 
-const BASE: &str = r#"use_feature "builtin/base", hostname: "wks-lab", authorized_keys: File.read("keys/ssh/xingjian.pub").strip"#;
+const BASE: &str = r#"use_feature "builtin/base", hostname: "wks-lab""#;
+const AUTH: &str = r#"authorized_keys_files: "keys/ssh/xingjian.pub""#;
 
 fn put(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
@@ -122,18 +123,17 @@ fn file_text<'a>(bundle: &'a VerifiedBundle, path: &str) -> &'a str {
 }
 
 #[test]
-fn default_feature_matches_the_five_explicit_module_calls() {
+fn default_feature_matches_explicit_module_calls() {
     let (root, _) = workspace();
     let root = root.path();
-    let from_feature = bundle(root, &format!("default_user 'xingjian'\n{BASE}"));
+    let from_feature = bundle(root, &format!("default_user 'xingjian', {AUTH}\n{BASE}"));
     let standalone = bundle(
         root,
-        r#"default_user "xingjian"
+        r#"default_user "xingjian", authorized_keys_files: "keys/ssh/xingjian.pub"
 use_module "system/base", hostname: "wks-lab", timezone: "Asia/Shanghai",
   locale: { lang: "en_US.UTF-8" }, locale_gen: "en_US.UTF-8"
 use_module "system/users", users: { xingjian: { uid: 1000, home: "/home/xingjian", groups: %w[wheel dotm] } }
 use_module "shell/fish", as_login_shell: true
-use_module "network/ssh", authorized_keys: File.read("keys/ssh/xingjian.pub").strip
 use_module "network/sshd", ports: 22, authentication: :public_key,
   extra_config: ["PermitRootLogin no", "AllowUsers xingjian dotm-deploy"]
 "#,
@@ -175,11 +175,12 @@ fn customizes_base_resources_and_deduplicates_keys_ports_and_users() {
         root,
         &format!(
             r#"default_user "someone"
+account "alice", authorized_keys: ["{key}", "{second_key}", "{key}"]
 for_user "alice" do
   use_feature "builtin/base", hostname: "wks-dev", timezone: "Europe/Berlin", lang: "de_DE.UTF-8",
     locales: %w[en_US.UTF-8 de_DE.utf8 en_US.UTF-8],
     uid: 1001, home: "/srv/home/alice", groups: "wheel", as_login_shell: false,
-    authorized_keys: ["{key}", "{second_key}", "{key}"], ssh_ports: [2223, 2222, 2222],
+    ssh_ports: [2223, 2222, 2222],
     ssh_extra_users: %w[operator alice operator]
 end"#
         ),
@@ -203,7 +204,16 @@ end"#
         file_text(&built, "/etc/locale.gen").ends_with("\nde_DE.UTF-8 UTF-8\nen_US.UTF-8 UTF-8\n")
     );
 
-    let account = declaration(&built, "ensure_user", "alice");
+    let account = built
+        .manifest
+        .declarations
+        .iter()
+        .find(|decl| {
+            decl.kind == "ensure_user"
+                && decl.arguments == [json!("alice")]
+                && !decl.attributes.is_empty()
+        })
+        .unwrap();
     assert_eq!(
         json!(account.attributes),
         json!({"groups": ["wheel"], "home": "/srv/home/alice", "uid": 1001})
@@ -239,13 +249,13 @@ fn locales_default_to_lang_and_can_be_withdrawn() {
     let root = root.path();
     let built = bundle(
         root,
-        &format!("default_user 'alice'\n{BASE}, lang: 'de_DE.UTF-8'"),
+        &format!("default_user 'alice', {AUTH}\n{BASE}, lang: 'de_DE.UTF-8'"),
     );
     assert!(file_text(&built, "/etc/locale.gen").ends_with("\nde_DE.UTF-8 UTF-8\n"));
 
     let built = bundle(
         root,
-        &format!("default_user 'alice'\n{BASE}, lang: 'C.UTF-8', locales: nil"),
+        &format!("default_user 'alice', {AUTH}\n{BASE}, lang: 'C.UTF-8', locales: nil"),
     );
     assert!(file_text(&built, "/etc/locale.conf").ends_with("\nLANG=C.UTF-8\n"));
     assert!(!built.manifest.declarations.iter().any(|item| {
@@ -258,8 +268,8 @@ fn authorized_keys_files_from_base_are_tracked_in_the_build_cache() {
     let (root, key) = workspace();
     let root = root.path();
     let key_path = "keys/ssh/xingjian.pub";
-    let code = r#"default_user "alice"
-use_feature "builtin/base", hostname: "wks-lab", authorized_keys: nil, authorized_keys_files: "keys/ssh/xingjian.pub""#;
+    let code = r#"default_user "alice", authorized_keys_files: "keys/ssh/xingjian.pub"
+use_feature "builtin/base", hostname: "wks-lab""#;
     put(root, key_path, &format!(" \t{key}  \r\n"));
 
     let first = bundle_info(root, code);
@@ -304,7 +314,7 @@ fn authorized_keys_file_list_from_a_feature_preserves_order_and_deduplicates() {
     put(
         root,
         "features/access/feature.rb",
-        r#"use_module "network/ssh", authorized_keys_files: %w[
+        r#"account target_user, authorized_keys_files: %w[
   keys/ssh/other.pub keys/ssh/xingjian.pub keys/ssh/other.pub keys/ssh/duplicate.pub
 ]"#,
     );
@@ -320,37 +330,47 @@ use_feature "access""#,
 }
 
 #[test]
-fn rejects_inline_keys_with_key_files_in_one_call_or_across_features() {
+fn rejects_conflicting_authorization_and_allows_host_to_resolve_it() {
     let (root, key) = workspace();
     let root = root.path();
     let expected = "authorized_keys and authorized_keys_files are mutually exclusive";
-    for use_unit in [
-        r#"use_feature "builtin/base", hostname: "wks-lab""#,
-        r#"use_module "network/ssh""#,
-    ] {
-        reject(
-            root,
-            &format!(
-                "default_user 'alice'\n{use_unit}, authorized_keys: {key:?}, authorized_keys_files: 'keys/ssh/xingjian.pub'"
-            ),
-            expected,
-        );
-    }
+    reject(
+        root,
+        &format!("default_user 'alice', authorized_keys: {key:?}, {AUTH}"),
+        expected,
+    );
 
+    let other = public_key(&root.join("keys/ssh/other.pub"));
     put(
         root,
         "features/inline.rb",
-        &format!("use_module 'network/ssh', authorized_keys: {key:?}"),
+        &format!("account target_user, authorized_keys: {key:?}"),
     );
     put(
         root,
         "features/files.rb",
-        "use_module 'network/ssh', authorized_keys_files: 'keys/ssh/xingjian.pub'",
+        "account target_user, authorized_keys_files: 'keys/ssh/other.pub'",
     );
-    reject(
+    let code = "default_user 'alice'\nuse_feature 'inline'\nuse_feature 'files'\n";
+    reject(root, code, "authorized_keys: conflicting values");
+    let resolved = bundle(root, &format!("{code}\naccount 'alice', {AUTH}\n{BASE}"));
+    assert_eq!(
+        file_text(&resolved, "~/.ssh/authorized_keys"),
+        format!("{key}\n")
+    );
+
+    let from_users = bundle(
         root,
-        "default_user 'alice'\nuse_feature 'inline'\nuse_feature 'files'",
-        expected,
+        &format!(
+            r#"default_user "alice"
+use_module "system/users", users: {{ "alice" => {{uid: 1100, authorized_keys_files: "keys/ssh/other.pub"}}}}
+{BASE}
+"#
+        ),
+    );
+    assert_eq!(
+        file_text(&from_users, "~/.ssh/authorized_keys"),
+        format!("{other}\n")
     );
 }
 
@@ -375,9 +395,7 @@ fn rejects_invalid_authorized_keys_files_during_build() {
     ] {
         reject(
             root,
-            &format!(
-                "default_user 'alice'\nuse_module 'network/ssh', authorized_keys_files: {value}"
-            ),
+            &format!("default_user 'alice', authorized_keys_files: {value}"),
             diagnostic,
         );
     }
@@ -389,7 +407,7 @@ fn can_use_the_host_port_table_without_extra_accounts_or_account_defaults() {
     let built = bundle(
         root.path(),
         &format!(
-            "default_user 'xingjian'\nport :sshd, 2201\n{BASE}, uid: nil, groups: nil, ssh_extra_users: []"
+            "default_user 'xingjian', {AUTH}\nport :sshd, 2201\n{BASE}, uid: nil, groups: nil, ssh_extra_users: []"
         ),
     );
     let accounts: Vec<_> = built
@@ -420,7 +438,7 @@ fn host_resolves_conflicts_with_other_features_sharing_the_modules() {
         "features/shared.rb",
         r#"use_module "shell/fish", as_login_shell: false, env: {EDITOR: "hx"}"#,
     );
-    let host = format!("default_user 'xingjian'\n{BASE}\nuse_feature 'shared'");
+    let host = format!("default_user 'xingjian', {AUTH}\n{BASE}\nuse_feature 'shared'");
     reject(root, &host, "conflicting parameter :as_login_shell");
     let built = bundle(
         root,
@@ -471,7 +489,7 @@ fn rejects_missing_required_parameters_and_invalid_access_policy_inputs() {
     ] {
         reject(
             root,
-            &format!("default_user 'alice'\n{BASE}, {options}"),
+            &format!("default_user 'alice', {AUTH}\n{BASE}, {options}"),
             diagnostic,
         );
     }
@@ -491,26 +509,26 @@ use_feature "builtin/base", authorized_keys: []"#
             r#"default_user "alice"
 use_feature "builtin/base", hostname: "wks-lab""#
                 .to_owned(),
-            "base feature requires either authorized_keys or authorized_keys_files",
+            "base feature requires nonempty authorized_keys or authorized_keys_files",
         ),
         (
-            r#"default_user "alice"
-use_feature "builtin/base", hostname: "wks-lab", authorized_keys: []"#
+            r#"default_user "alice", authorized_keys: []
+use_feature "builtin/base", hostname: "wks-lab""#
                 .to_owned(),
-            "authorized_keys must not be empty",
+            "base feature requires nonempty authorized_keys",
         ),
         (
-            r#"default_user "alice"
-use_feature "builtin/base", hostname: "wks-lab", authorized_keys: "ssh-ed25519 AAAA""#
+            r#"default_user "alice", authorized_keys: "ssh-ed25519 AAAA"
+use_feature "builtin/base", hostname: "wks-lab""#
                 .to_owned(),
             "valid OpenSSH public-key line",
         ),
         (
-            format!("default_user 'alice'\n{BASE}, ssh_extra_users: ['alice@*']"),
+            format!("default_user 'alice', {AUTH}\n{BASE}, ssh_extra_users: ['alice@*']"),
             "ssh_extra_users entry 1 must be a Unix account name",
         ),
         (
-            format!("default_user 'alice'\n{BASE}, ssh_ports: 0"),
+            format!("default_user 'alice', {AUTH}\n{BASE}, ssh_ports: 0"),
             "1..65535",
         ),
     ] {

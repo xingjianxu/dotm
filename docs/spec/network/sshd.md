@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-`network/sshd` 声明 `scope :system`，每台主机合并为一个系统级实例，负责安装 `openssh` 软件包、管理完整独立的 `/etc/ssh/sshd_config`、可选部署 CA 受信公钥文件、启用并启动 `sshd.service`，并在配置变更后自动校验与重载服务。在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时会输出构建告警并仍按系统作用域求值。用户级 SSH 配置由 [`ssh`](ssh.md) 管理。[内置模块解析与合并](../declarations.md#builtin)
+`network/sshd` 声明 `scope :system`，每台主机合并为一个系统级实例，负责安装 `openssh` 软件包、管理完整独立的 `/etc/ssh/sshd_config`、可选部署 CA 受信公钥文件、启用并启动 `sshd.service`，并在配置变更后自动校验与重载服务。在已设置 `default_user` 的主机中可直接调用而无需包裹 `for_system`；显式置于 `for_user` 块内时会输出构建告警并仍按系统作用域求值。整机客户端配置由 [`ssh`](ssh.md) 管理，用户密钥由 [账号 DSL](../system-resources.md#account-ssh) 管理。[内置模块解析与合并](../declarations.md#builtin)
 
 ```ruby
 default_user "alice"

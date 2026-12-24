@@ -7,7 +7,7 @@ const builtinFeatures = [
     pkg: 'fish、openssh',
     pkgSource: 'official',
     summary: '设置主机名、时区和语言，为主账号配置 Fish 与 SSH 公钥登录。',
-    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · ~/.ssh/authorized_keys · /etc/ssh/sshd_config',
+    targets: '/etc/hostname · /etc/localtime · /etc/locale.conf · /etc/locale.gen · ~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/take.fish · /etc/ssh/sshd_config',
   },
   {
     name: 'dev',
@@ -204,11 +204,11 @@ const builtinModules = [
   {
     name: 'network/ssh',
     link: '/builtin/modules/network/ssh.html',
-    scope: 'user',
+    scope: 'system',
     pkg: 'openssh',
     pkgSource: 'official',
-    summary: '管理目标用户的 ~/.ssh/config、通过 age 加密分发的默认私钥，以及 ~/.ssh/authorized_keys 入站授权公钥。',
-    targets: '~/.ssh/config · <identity_file> · ~/.ssh/authorized_keys',
+    summary: '安装 OpenSSH，生成整机客户端别名与配置片段。',
+    targets: '/etc/ssh/ssh_config.d/50-dotm.conf',
   },
   {
     name: 'network/sshd',
@@ -270,8 +270,8 @@ const builtinModules = [
     scope: 'system',
     pkg: '无',
     pkgSource: 'none',
-    summary: '创建和管理本地账号，设置附加组、登录 shell、linger、免密 sudo 与密码哈希。',
-    targets: '无',
+    summary: '创建和管理本地账号、密码哈希、SSH 密钥、附加组、登录 shell、linger 与免密 sudo。',
+    targets: '~/.ssh/id_rsa · ~/.ssh/authorized_keys',
   },
   {
     name: 'systemd/journald',
@@ -316,11 +316,11 @@ dotm 的 Arch 包把常用配置单元安装到 `/usr/share/dotm/builtin/`。你
 
 ```ruby [hosts/index.rb]
 default_user "alice"
-use_module "network/ssh", identity_file: "~/.ssh/id_ed25519"
+use_module "network/ssh", hosts: { build: { hostname: "build.example.org" } }
 use_module "network/sshd", ports: [22, 2222]
 ```
 
-客户端配置写给 `alice`，服务端模块在系统作用域生效。请将 `alice` 替换为目标账号。
+客户端和服务端模块都在系统作用域生效。用户密钥可随 `default_user` 或其他账号声明部署。
 
 - 裸名引用内置模块，例如 `use_module "network/ssh"`。
 - `@/` 引用工作区模块。例如 `use_module "@/network/ssh"` 检查 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两个入口都存在时报错。

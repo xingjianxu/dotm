@@ -10,7 +10,7 @@
 1. **优先内置 `module`，慎做内置 `feature`。** 单一软件或清晰的系统能力优先做成 `builtin/modules/<名称>/module.rb`，天然具备按主机和目标用户汇总参数、跨 feature 协作和主机裁决的能力。仅在跨多个软件的端到端组合高度稳定时，才考虑提供 `builtin/features/<名称>/feature.rb`。
 2. **强制显式声明固有作用域。** 每个内置单元**必须**在入口文件顶层静态声明一次 `scope :system` 或 `scope :user`，禁止无 `scope` 的歧义内置单元。
 3. **作用域拆分，同域多角色聚合。**
-   - 同一软件体系中跨作用域的能力（用户态 vs 系统态）拆分为独立模块，例如 `network/ssh`（`scope :user`）与 `network/sshd`（`scope :system`）。
+   - 跨作用域的软件配置按账号与主机职责拆分。OpenSSH 账号密钥由用户 DSL 管理，系统客户端和服务端分别由 `network/ssh` 和 `network/sshd` 管理。
    - 同一软件且同为 `scope :system` 的不同运行形态保留单个模块，通过 `role:` 参数区分（例如 `xray` 的 `role: :server` / `:client`），避免模块名爆炸。
    - 角色专属参数在非所属角色下必须严格拒绝，显式传入 `nil` 也按非法传入处理（利用 `param_provided?` 判定）。
 4. **聚焦 80% 安全默认路径，拒绝全量翻译上游配置。** 内置模块提供有观点、默认安全的受控高层参数，不追求 1:1 映射上游全部配置项；长尾或非常规配置通过统一的受控逃生舱 `extra_config:` 或本地包装模块解决。

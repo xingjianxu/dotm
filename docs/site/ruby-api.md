@@ -80,7 +80,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
 | 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
-| 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，校正组、家目录、密码状态及 linger |
+| 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，管理组、家目录、密码状态、linger 与 SSH 密钥 |
 | 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
 | systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
 | 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
@@ -92,6 +92,8 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
 
 ### `default_user`、`for_user` 与 `for_system`
+
+`default_user`、`account` 和 `system/users` 支持 `identity_secret:`、`identity_file:`、`authorized_keys:`、`authorized_keys_files:`。只提供 `identity_secret:` 时，私钥默认写入该账号的 `~/.ssh/id_rsa`。`for_user` 为块内声明设置目标账号。 [用户 SSH 密钥规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md#account-ssh)
 
 ```ruby
 # hosts/lab.rb
@@ -115,7 +117,7 @@ file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 - `default_user(user, nopasswd: ..., password_hash: ...)`：**只能在主机入口顶层调用**。每次设置影响随后的声明，最终默认用户名用于 `account`。省略 `nopasswd:` 时，最终默认用户默认可免密执行任意 sudo 命令。传入 `nopasswd: false` 可关闭账号声明授予的免密。传入 `password_hash:` 时原样转发给底层 `account` 处理（支持 `default(...)` / `force(...)` 与 Linux `crypt(3)` 哈希校验）。升级后，重新构建并应用已有的默认用户声明时也会采用新行为。
 - `for_user(user) { ... }`：在代码块内临时切换目标用户，退出块后自动恢复。
 - `for_system { ... }`：在代码块内临时切回系统上下文（`target_user == nil`），退出块后自动恢复，支持与 `for_user` 任意嵌套。
-- `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `ssh`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
+- `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `shell/fish`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
 
 ### 内置上下文变量
 
@@ -225,7 +227,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 | 内置 feature | 作用域与参数 |
 | --- | --- |
-| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，公钥须从 `authorized_keys:` 或 `authorized_keys_files:` 之一提供。 |
+| [`base`](./builtin/features/base.md) | `scope :user`。组合主机设置、主账号、Fish 和 SSH 公钥登录。必填 `hostname:`，主账号须通过用户 DSL 声明非空授权。 |
 | [`dev`](./builtin/features/dev.md) | `scope :user`。用 `git:`、`gh:`、`js:`、`rust:` 转发模块选项，`package:` 选择附加工具。 |
 | [`shell`](./builtin/features/shell.md) | `scope :user`。组合 Fish 和命令行工具，默认包含 bind、btop 等系统工具，可自选包或保留当前登录 shell。 |
 
@@ -250,14 +252,14 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/nftables`](./builtin/modules/network/nftables.md) | `scope :system`。支持主机入站白名单与 IPv4 网关，使用专用表并在落盘前校验。 |
 | [`network/pppoe`](./builtin/modules/network/pppoe.md) | `scope :system`。复用 Arch `ppp` 原生拨号配置与模板服务管理单条 PPPoE 线路，可通过 `name:` 定制拨号名（默认 `"pppoe"`），支持 `use_peer_dns:`（`:none` / `:system` / `:file`）、IPv6CP 开关与变更重拨。 |
 | [`network/smbd`](./builtin/modules/network/smbd.md) | `scope :system`。`shares:` 按共享名合并，可启用 `:wsd` 和 `:netbios`。可通过 `listen_addresses:` 只在固定地址提供 SMB，或配合 `network/nftables` 按网卡与网段限制访问。主配置落盘前由 `testparm -s` 校验。 |
-| [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :user`。管理出站配置、私钥和入站公钥。用 `authorized_keys:` 传公钥字符串或用 `authorized_keys_files:` 传路径。文本 `extra_config:` 追加到出站配置。 |
+| [`network/ssh`](./builtin/modules/network/ssh.md) | `scope :system`。管理整机 SSH 客户端配置，按键合并 `hosts:`。文本 `extra_config:` 追加到系统配置片段。 |
 | [`network/sshd`](./builtin/modules/network/sshd.md) | `scope :system`。`ports:` 接受单端口或非空数组。`authentication:` 默认为 `:public_key`，此时须省略 `trusted_user_ca_keys:`。`:certificate` 模式须提供单条 CA 公钥或非空数组。文本 `extra_config:` 追加到主配置，由 `sshd -t -f` 校验。 |
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，可指定官方仓库共用镜像。默认先配置 Arch Linux CN 仓库，再通过 pacman 补装 `paru`。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机名、sysctl、时区、locale、虚拟控制台、静态名称表和开机内核模块。`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
-| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、附加组、登录 shell、密码状态、免密 sudo 与 linger。 |
+| [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、SSH 密钥、附加组、登录 shell、密码状态、免密 sudo 与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
 
