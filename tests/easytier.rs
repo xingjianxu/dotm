@@ -281,6 +281,29 @@ fn renders_proxy_networks_as_a_deterministic_set() {
 }
 
 #[test]
+fn configures_custom_tun_interface_and_rejects_invalid_names() {
+    let root = TempDir::new().unwrap();
+    let options = format!(
+        "{REQUIRED}, interface: 'et0', ipv4: '10.144.144.1/24', peers: 'tcp://peer.test:11010'"
+    );
+    let rendered = config(&module(root.path(), &options));
+    let parsed = rendered.parse::<DocumentMut>().unwrap();
+    assert_eq!(parsed["flags"]["dev_name"].as_str(), Some("et0"));
+
+    for bad in ["'lo'", "'..'", "'too-long-interface-name'", "'a/b'"] {
+        put(
+            root.path(),
+            HOST,
+            format!(
+                "use_module 'network/easytier', {REQUIRED}, interface: {bad}, peers: 'tcp://peer.test:11010'\n"
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains("interface"), "{bad}: {error}");
+    }
+}
+
+#[test]
 fn proxy_network_set_can_be_replaced_or_cleared_by_the_host() {
     let root = TempDir::new().unwrap();
     put(

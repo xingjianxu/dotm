@@ -387,6 +387,39 @@ fn structured_routes_are_normalized_and_ordered_after_native_rules() {
 }
 
 #[test]
+fn structured_cidrs_emit_dip_rules_and_reject_invalid_or_overlapping_values() {
+    let workspace = TempDir::new().unwrap();
+    let eval = module(
+        workspace.path(),
+        &format!(
+            "{NODE}, direct: {{ cidrs: ['10.144.144.0/24', 'fd00::/64', '10.144.144.0/24'] }}, proxy: {{ cidrs: ['198.51.100.0/24'] }}"
+        ),
+    );
+    let (text, _) = config(&eval.declarations);
+    // Default private/SSH preset stays intact.
+    has_line(&text, "l4proto(tcp) && dport(22) -> direct");
+    has_line(&text, "dip(10.144.144.0/24, 'fd00::/64') -> direct");
+    has_line(&text, "dip(198.51.100.0/24) -> proxy");
+
+    for (opts, expected) in [
+        ("direct: { cidrs: ['192.168.1.1/24'] }", "network address"),
+        ("direct: { cidrs: ['not-a-cidr'] }", "CIDR"),
+        (
+            "direct: { cidrs: '10.0.0.0/8' }, proxy: { cidrs: '10.0.0.0/8' }",
+            "overlap",
+        ),
+    ] {
+        put(
+            workspace.path(),
+            HOST,
+            format!("{MODULE}, {NODE}, {opts}\n"),
+        );
+        let error = evaluate(workspace.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{opts}: {error}");
+    }
+}
+
+#[test]
 fn structured_child_keys_merge_as_whole_values_and_can_be_withdrawn_individually() {
     let workspace = TempDir::new().unwrap();
     let root = workspace.path();

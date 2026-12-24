@@ -12,6 +12,8 @@ module Dotm
           validate_network(name, network, interfaces)
         end
         validate_pppoes
+        validate_easytiers
+        validate_proxies
         validate_dns
         validate_dhcp_pool_overlaps
         validate_firewall
@@ -236,6 +238,57 @@ module Dotm
               raise EvaluationError, "#{loc(delegate.site)}: pppoe #{name.inspect} repeats delegate subnet_id #{delegate.subnet_id} (previous at #{loc(prev)})"
             end
             seen_ids[delegate.subnet_id] = delegate.site
+          end
+        end
+      end
+
+      def validate_easytiers
+        if @registry.easytiers.size > 1
+          sites = @registry.easytiers.values.map { |et| "#{et.name} (#{loc(et.site)})" }
+          raise EvaluationError, "only one easytier network is supported per host; found: #{sites.join(', ')}"
+        end
+
+        @registry.easytiers.each do |name, et|
+          if et.network_name.nil?
+            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_name"
+          end
+          if et.network_key_secret.nil?
+            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_key_secret"
+          end
+          if et.peers.empty? && et.listeners.empty?
+            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires at least one peer or listen"
+          end
+          if et.interface && @registry.networks.values.any? { |net| net.interface == et.interface }
+            raise EvaluationError, "#{loc(et.interface_site)}: easytier #{name.inspect} interface #{et.interface.inspect} conflicts with an existing network interface"
+          end
+        end
+      end
+
+      def validate_proxies
+        @registry.proxies.each do |name, proxy|
+          if proxy.module_path.nil? && name != :dae
+            raise EvaluationError, "#{loc(proxy.site)}: unknown built-in proxy #{name.inspect}; use :dae or pass module: \"@/...\""
+          end
+          if proxy.module_path && !proxy.module_path.start_with?("@/")
+            raise EvaluationError, "#{loc(proxy.module_path_site || proxy.site)}: proxy #{name.inspect} module: must start with \"@/\", got #{proxy.module_path.inspect}"
+          end
+
+          proxy.lan.each do |item|
+            require_interface_ref(item, proxy.site, "proxy #{name.inspect} lan", egress: true) if Symbol === item
+          end
+          proxy.wan.each do |item|
+            next if item == :auto
+
+            require_interface_ref(item, proxy.site, "proxy #{name.inspect} wan", egress: true) if Symbol === item
+          end
+          proxy.direct.each do |item|
+            if Symbol === item
+              unless @registry.networks.key?(item) || @registry.easytiers.key?(item)
+                raise EvaluationError, "#{loc(proxy.site)}: proxy #{name.inspect} direct references undeclared network #{item.inspect}"
+              end
+            else
+              Address.parse(item, "#{loc(proxy.site)}: proxy #{name.inspect} direct", route: true)
+            end
           end
         end
       end

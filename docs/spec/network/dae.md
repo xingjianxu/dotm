@@ -47,8 +47,9 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | `domains:` | `String \| Array<String> \| nil` | `nil` | 生成 `domain(suffix: 'example.com')`。同一出口的域名合并为一条规则，匹配域名本身及其子域。 |
 | `geosite:` | `String \| Array<String> \| nil` | `nil` | 每个分类生成一条 `domain(geosite:google)` 规则。 |
 | `geoip:` | `String \| Array<String> \| nil` | `nil` | 每个分类生成一条 `dip(geoip:cn)` 规则。 |
+| `cidrs:` | `String \| Array<String> \| nil` | `nil` | 接受 IPv4/IPv6 CIDR 网络地址（须为零主机位），生成 `dip(...) -> direct\|proxy`（IPv6 加单引号）。保留默认管理与私网直连预设。 |
 
-- 三个子键均接受单个非空字符串或非空字符串数组。先转为小写，再去重和排序。域名接受 ASCII 点分标签，以字母或数字开始和结尾，内部可含连字符。域名最长 253 字节，标签最长 63 字节。Geo 分类允许 ASCII 字母、数字及 `_`、`.`、`!`、`@`、`-`，例如 `geolocation-!cn`。
+- 四个子键均接受单个非空字符串或非空字符串数组。域名和 Geo 分类先转为小写，所有列表去重和排序。域名接受 ASCII 点分标签，以字母或数字开始和结尾，内部可含连字符。域名最长 253 字节，标签最长 63 字节。Geo 分类允许 ASCII 字母、数字及 `_`、`.`、`!`、`@`、`-`，例如 `geolocation-!cn`。
 - 同类同名只能声明给一个出口。相同名称可用于不同类型，例如 GeoSite 的 `cn` 和 GeoIP 的 `cn`。父子域名或 Geo 分类的实际覆盖范围相交时，按下表顺序首次命中。原生规则可与这些规则重叠。
 - 多个 feature 可为同一出口声明不同子键。同键列表作为整体参与比较。多个 feature 的同键取值不同时，由主机显式覆盖。主机可用 `direct: { geoip: nil }` 仅撤回继承的 GeoIP 项。覆盖或撤回须沿用原键的拼写和类型。同一个出口中 String 和 Symbol 的同名键会报错，未知键也会报错。`direct: {}` 保留继承项，`direct: nil` 会报错，`proxy:` 同理。
 
@@ -63,7 +64,9 @@ use_module "network/dae", node_secrets: "@/secrets/dae.office-node.age"
 | 5 | `proxy.geosite` | `proxy` |
 | 6 | `direct.geoip` | `direct` |
 | 7 | `proxy.geoip` | `proxy` |
-| 8 | `fallback:` | `direct` 或 `proxy` |
+| 8 | `direct.cidrs` | `direct` |
+| 9 | `proxy.cidrs` | `proxy` |
+| 10 | `fallback:` | `direct` 或 `proxy` |
 
 - 省略 `routing_rules:` 时，默认预设直连 WAN 侧的本机 NetworkManager 和 OpenSSH 进程、源端口或目的端口为 `22` 的 TCP 流量，以及目的地址为本地、私网、链路本地或多播等的流量。
 - 设置 `routing_rules:` 时，原生规则接管整组默认预设，按声明顺序执行，接受 `direct`、`must_direct`、`proxy` 和 `block`。如需保护管理连接，先声明管理进程及实际 SSH 端口的 TCP 源端口和目的端口规则，再声明所需的本地、私网、代理和丢弃规则。

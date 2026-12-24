@@ -130,13 +130,48 @@ module Dotm
       end
     end
 
+    class EasyTierView
+      def initialize(registry, et, site)
+        @registry = registry
+        @et = et
+        @site = site
+        freeze
+      end
+
+      def name = @et.name
+
+      def interface
+        value = @et.interface
+        unless value
+          raise EvaluationError, "#{@registry.format_location(@site)}: easytier #{@et.name.inspect} does not declare an interface"
+        end
+
+        @registry.record_read([:easytier, @et.name, :interface], value, @site)
+      end
+
+      def ipv4
+        @registry.record_read([:easytier, @et.name, :address], @et.address, @site)
+      end
+
+      def remote_subnets
+        @registry.record_read([:easytier, @et.name, :remote_subnets], @et.remote_subnets.dup.freeze, @site)
+      end
+
+      def subnets
+        @registry.record_read([:easytier, @et.name, :subnets], @et.all_subnets, @site)
+      end
+    end
+
     class Registry
-      attr_reader :networks, :pppoes, :endpoints, :dns, :router_site, :firewall
+      attr_reader :networks, :pppoes, :easytiers, :proxies, :custom_backends, :endpoints, :dns, :router_site, :firewall
 
       def initialize(evaluation)
         @evaluation = evaluation
         @networks = {}
         @pppoes = {}
+        @easytiers = {}
+        @proxies = {}
+        @custom_backends = []
         @endpoints = {}
         @dns = DnsConfig.new
         @firewall = nil
@@ -148,6 +183,40 @@ module Dotm
 
       def declared? = @declared
       def router? = @router
+
+      def ensure_easytier(name, site)
+        Networks.validate_name(name, "#{format_location(site)}: easytier name")
+        if @networks.key?(name) || @pppoes.key?(name) || @endpoints.key?(name)
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as another network or endpoint"
+        end
+        if (existing = @easytiers[name])
+          existing.sites << site
+          existing
+        else
+          @easytiers[name] = EasyTier.new(name, site)
+        end
+      end
+
+      def ensure_proxy(name, site, module_path: nil)
+        Networks.validate_name(name, "#{format_location(site)}: proxy name")
+        if (existing = @proxies[name])
+          if module_path && existing.module_path && existing.module_path != module_path
+            raise EvaluationError, "#{format_location(site)}: proxy #{name.inspect} module #{module_path.inspect} conflicts with #{existing.module_path.inspect}"
+          end
+          existing.module_path = module_path if module_path
+          existing.sites << site
+          existing
+        else
+          @proxies[name] = ProxyConfig.new(name, site, module_path: module_path)
+        end
+      end
+
+      def add_custom_backend(module_path, options, block, site)
+        unless String === module_path && module_path.start_with?("@/")
+          raise EvaluationError, "#{format_location(site)}: backend module must be a workspace module starting with \"@/\", got #{module_path.inspect}"
+        end
+        @custom_backends << CustomBackend.new(module_path, options, block, site)
+      end
 
       def ensure_firewall!(site)
         if @firewall
@@ -167,6 +236,8 @@ module Dotm
           network.interface
         elsif (pppoe = @pppoes[name])
           pppoe.ifname
+        elsif (et = @easytiers[name])
+          et.interface
         elsif (endpoint = @endpoints[name])
           interface_for(endpoint.via)
         end
@@ -177,12 +248,16 @@ module Dotm
           pppoe.ifname
         elsif (network = @networks[name])
           network.interface
+        elsif (et = @easytiers[name])
+          et.interface
         elsif (endpoint = @endpoints[name])
           interface_for(endpoint.via)
         end
       end
 
-      def target_subnets(_name)
+      def target_subnets(name)
+        return @easytiers.fetch(name).all_subnets if @easytiers.key?(name)
+
         nil
       end
 
@@ -302,6 +377,8 @@ module Dotm
           NetView.new(self, network, site)
         elsif (pppoe = @pppoes[name])
           PppoeView.new(self, pppoe, site)
+        elsif (et = @easytiers[name])
+          EasyTierView.new(self, et, site)
         elsif (endpoint = @endpoints[name])
           EndpointView.new(self, endpoint, site)
         else
@@ -344,8 +421,15 @@ module Dotm
           check_frozen!([:network, name, :named_addresses], network.named_addresses.freeze, network.site, "network #{name.inspect} named addresses")
         end
 
+        @easytiers.each do |name, et|
+          check_frozen!([:easytier, name, :interface], et.interface, et.interface_site || et.site, "easytier #{name.inspect} interface")
+          check_frozen!([:easytier, name, :address], et.address, et.address_site || et.site, "easytier #{name.inspect} address")
+          check_frozen!([:easytier, name, :remote_subnets], et.remote_subnets.freeze, et.site, "easytier #{name.inspect} remote_subnets")
+          check_frozen!([:easytier, name, :subnets], et.all_subnets, et.site, "easytier #{name.inspect} subnets")
+        end
+
         @endpoints.each do |name, endpoint|
-          unless @networks.key?(endpoint.via) || @pppoes.key?(endpoint.via)
+          unless @networks.key?(endpoint.via) || @pppoes.key?(endpoint.via) || @easytiers.key?(endpoint.via)
             raise EvaluationError, "#{format_location(endpoint.site)}: endpoint #{name.inspect} references undeclared network via: #{endpoint.via.inspect}"
           end
         end

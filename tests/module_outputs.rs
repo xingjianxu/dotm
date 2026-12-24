@@ -260,6 +260,76 @@ file "/etc/bob.conf", content: "#{params[:bob]}\n", owner: "root", group: "root"
 }
 
 #[test]
+fn exports_builtin_network_module_outputs() {
+    let workspace = fixture(
+        r#"
+use_module "network/networkmanager",
+  connections: {
+    lan: {type: :ethernet, interface: "enp2s0", ipv4: {method: :manual, addresses: ["192.168.10.1/24"]}},
+    wan: {type: :ethernet, interface: "enp1s0", ipv4: {method: :disabled}}
+  }
+use_module "network/pppoe",
+  name: "isp",
+  interface: "enp1s0",
+  ifname: "ppp9",
+  mtu: 1480,
+  username: "alice",
+  password_secret: "@/secrets/pppoe.age"
+use_module "network/dnsmasq",
+  role: :router,
+  domain: "home.arpa",
+  pools: {
+    lan: {
+      interface: "enp2s0",
+      ipv4: {subnet: "192.168.10.0/24", start: "192.168.10.50", end: "192.168.10.100"}
+    }
+  }
+use_module "network/easytier",
+  network_name: "pnet",
+  network_key_secret: "@/secrets/et.age",
+  interface: "et0",
+  ipv4: "10.144.144.1/24",
+  peers: "tcp://peer.test:11010"
+
+use_module "@/sink",
+  nm_ifaces: module_output("network/networkmanager", :interfaces),
+  ppp_iface: module_output("network/pppoe", :interface),
+  ppp_ifname: module_output("network/pppoe", :ifname),
+  ppp_mtu: module_output("network/pppoe", :mtu),
+  dns_ifaces: module_output("network/dnsmasq", :interfaces),
+  dns_domain: module_output("network/dnsmasq", :domain),
+  et_iface: module_output("network/easytier", :interface),
+  et_ipv4: module_output("network/easytier", :ipv4),
+  et_subnet: module_output("network/easytier", :subnet)
+"#,
+        &[(
+            "modules/sink.rb",
+            r##"scope :system
+%i[nm_ifaces ppp_iface ppp_ifname ppp_mtu dns_ifaces dns_domain et_iface et_ipv4 et_subnet].each { |k| param k, required: true }
+file "/etc/outputs.txt",
+  owner: "root", group: "root", mode: 0o644,
+  content: [
+    params[:nm_ifaces].join(","),
+    params[:ppp_iface],
+    params[:ppp_ifname],
+    params[:ppp_mtu],
+    params[:dns_ifaces].join(","),
+    params[:dns_domain],
+    params[:et_iface],
+    params[:et_ipv4],
+    params[:et_subnet]
+  ].join("|") + "\n"
+"##,
+        )],
+    );
+    let value = evaluate(&workspace);
+    assert_eq!(
+        file_content(&value, "/etc/outputs.txt"),
+        "enp1s0,enp2s0|enp1s0|ppp9|1480|enp2s0|home.arpa|et0|10.144.144.1|10.144.144.0/24\n"
+    );
+}
+
+#[test]
 fn rejects_invalid_outputs_and_references() {
     rejects(
         r#"output :foo, "bar""#,
@@ -435,7 +505,7 @@ fn builtin_info_reports_pppoe_module_outputs() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         json["unit"]["outputs"],
-        serde_json::json!(["dns_resolv_file"])
+        serde_json::json!(["dns_resolv_file", "ifname", "interface", "mtu"])
     );
 
     let text = test_workspace::dotm(root.path())

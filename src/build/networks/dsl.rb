@@ -469,6 +469,170 @@ module Dotm
       end
     end
 
+    class EasyTierDSL
+      def initialize(registry, evaluation, et, secret_source, secret_references)
+        @registry = registry
+        @evaluation = evaluation
+        @et = et
+        @secret_source = secret_source
+        @secret_references = secret_references
+      end
+
+      def interface(value)
+        site = @evaluation.source_location
+        validated = Networks.validate_interface(value, "#{loc(site)}: easytier #{@et.name.inspect} interface")
+        @registry.check_frozen!([:easytier, @et.name, :interface], validated, site, "easytier #{@et.name.inspect} interface")
+        set_scalar(:interface, validated, site, "interface")
+      end
+
+      def address(cidr)
+        site = @evaluation.source_location
+        addr = Address.parse(cidr, "#{loc(site)}: easytier #{@et.name.inspect} address", family: :ipv4)
+        @registry.check_frozen!([:easytier, @et.name, :address], addr, site, "easytier #{@et.name.inspect} address")
+        set_scalar(:address, addr, site, "address")
+      end
+
+      def dhcp(value)
+        site = @evaluation.source_location
+        unless value.equal?(true) || value.equal?(false)
+          raise EvaluationError, "#{loc(site)}: easytier #{@et.name.inspect} dhcp must be true or false"
+        end
+        set_scalar(:dhcp, value, site, "dhcp")
+      end
+
+      def network_name(value)
+        set_scalar(:network_name, value, @evaluation.source_location, "network_name")
+      end
+
+      def network_key_secret(value)
+        site = @evaluation.source_location
+        tagged = tag_secret(value, site)
+        set_scalar(:network_key_secret, tagged, site, "network_key_secret")
+      end
+
+      def peer(*values)
+        values.flatten.each { |uri| @et.peers << uri unless @et.peers.include?(uri) }
+      end
+
+      def listen(*values)
+        values.flatten.each { |uri| @et.listeners << uri unless @et.listeners.include?(uri) }
+      end
+
+      def remote_subnet(*values)
+        site = @evaluation.source_location
+        values.flatten.each do |cidr|
+          addr = Address.parse(cidr, "#{loc(site)}: easytier #{@et.name.inspect} remote_subnet", family: :ipv4, route: true)
+          @et.remote_subnets << addr.subnet unless @et.remote_subnets.include?(addr.subnet)
+        end
+      end
+
+      def proxy_network(*values)
+        site = @evaluation.source_location
+        values.flatten.each do |cidr|
+          addr = Address.parse(cidr, "#{loc(site)}: easytier #{@et.name.inspect} proxy_network", family: :ipv4, route: true)
+          @et.proxy_networks << addr.subnet unless @et.proxy_networks.include?(addr.subnet)
+        end
+      end
+
+      def extra_config(value)
+        set_scalar(:extra_config, value, @evaluation.source_location, "extra_config")
+      end
+
+      private
+
+      def loc(site) = @registry.format_location(site)
+
+      def tag_secret(value, site)
+        return value unless String === value
+
+        src = @secret_source[:builtin] ? site.merge(workspace_callers: @secret_source[:workspace_callers]) : site
+        SecretPath.copy(value, src, references: @secret_references)
+      end
+
+      def set_scalar(attr, value, site, field)
+        previous_site = @et.public_send("#{attr}_site")
+        if previous_site
+          previous = @et.public_send(attr)
+          if previous != value
+            raise EvaluationError, "#{loc(site)}: easytier #{@et.name.inspect} #{field} conflicts with #{previous.inspect} at #{loc(previous_site)}"
+          end
+        end
+        @et.public_send("#{attr}=", value)
+        @et.public_send("#{attr}_site=", site)
+      end
+    end
+
+    class ProxyDSL
+      def initialize(registry, evaluation, proxy, secret_source, secret_references)
+        @registry = registry
+        @evaluation = evaluation
+        @proxy = proxy
+        @secret_source = secret_source
+        @secret_references = secret_references
+      end
+
+      def lan(*values)
+        values.flatten.each { |item| @proxy.lan << item unless @proxy.lan.include?(item) }
+      end
+
+      def wan(*values)
+        values.flatten.each { |item| @proxy.wan << item unless @proxy.wan.include?(item) }
+      end
+
+      def direct(*values)
+        values.flatten.each { |item| @proxy.direct << item unless @proxy.direct.include?(item) }
+      end
+
+      def dns(value)
+        site = @evaluation.source_location
+        if @proxy.dns_site && @proxy.dns != value
+          raise EvaluationError, "#{loc(site)}: proxy #{@proxy.name.inspect} dns conflicts with #{@proxy.dns.inspect} at #{loc(@proxy.dns_site)}"
+        end
+        @proxy.dns = value
+        @proxy.dns_site = site
+      end
+
+      def node_secrets(value)
+        site = @evaluation.source_location
+        @proxy.node_secrets = tag_secret_list(value, site)
+        @proxy.node_secrets_site = site
+      end
+
+      def subscription_secrets(value)
+        site = @evaluation.source_location
+        @proxy.subscription_secrets = tag_secret_list(value, site)
+        @proxy.subscription_secrets_site = site
+      end
+
+      def option(key, value)
+        @proxy.options[key] = value
+      end
+
+      def policy(value) = (@proxy.options[:policy] = value)
+      def fallback(value) = (@proxy.options[:fallback] = value)
+      def log_level(value) = (@proxy.options[:log_level] = value)
+      def geo_data(value) = (@proxy.options[:geo_data] = value)
+      def geo_update(value) = (@proxy.options[:geo_update] = value)
+      def routing_rules(value) = (@proxy.options[:routing_rules] = value)
+      def auto_config_kernel_parameter(value) = (@proxy.options[:auto_config_kernel_parameter] = value)
+      def extra_config(value) = (@proxy.options[:extra_config] = value)
+
+      private
+
+      def loc(site) = @registry.format_location(site)
+
+      def tag_secret_list(value, site)
+        src = @secret_source[:builtin] ? site.merge(workspace_callers: @secret_source[:workspace_callers]) : site
+        if Array === value
+          value.map { |item| String === item ? SecretPath.copy(item, src, references: @secret_references) : item }
+        elsif String === value
+          SecretPath.copy(value, src, references: @secret_references)
+        else
+          value
+        end
+      end
+    end
+
     class FirewallDSL
       def initialize(registry, evaluation, firewall)
         @registry = registry
@@ -675,6 +839,27 @@ module Dotm
 
         fw = @registry.ensure_firewall!(site)
         FirewallDSL.new(@registry, @evaluation, fw).instance_eval(&block)
+      end
+
+      def easytier(name, &block)
+        site = @evaluation.source_location
+        entry = @registry.ensure_easytier(name, site)
+        EasyTierDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
+        entry
+      end
+
+      def proxy(name, module: nil, **options, &block)
+        site = @evaluation.source_location
+        mod_path = binding.local_variable_get(:module)
+        entry = @registry.ensure_proxy(name, site, module_path: mod_path)
+        entry.options.merge!(options)
+        ProxyDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
+        entry
+      end
+
+      def backend(module_path, **options, &block)
+        site = @evaluation.source_location
+        @registry.add_custom_backend(module_path, options, block, site)
       end
 
       private

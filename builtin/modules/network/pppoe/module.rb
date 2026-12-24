@@ -172,6 +172,8 @@ peer_name = pppoe_peer_name(params[:name])
 interface = pppoe_interface_name(params[:interface], "interface")
 ifname = pppoe_interface_name(params[:ifname], "ifname")
 raise "interface and ifname must differ" if interface == ifname
+output :interface, interface
+output :ifname, ifname
 
 flags = [:enabled, :restart_on_change, :persist, :lcp_echo_adaptive, :default_route, :ipv6]
   .to_h { |name| [name, validate.bool(params[name], name.to_s)] }
@@ -189,6 +191,7 @@ ranges = {
   route_metric: 0..2_147_483_647
 }
 numbers = ranges.to_h { |name, range| [name, pppoe_integer(params[name], name.to_s, range)] }
+output :mtu, numbers.fetch(:mtu)
 if numbers.fetch(:lcp_echo_interval).zero? && numbers.fetch(:lcp_echo_failure).positive?
   raise "lcp_echo_failure requires a positive lcp_echo_interval"
 end

@@ -26,7 +26,7 @@ use_module "network/dnsmasq", hosts: { "printer.home.arpa" => "192.168.40.10" }
 | `hosts:` | Hash | `{}` | **`by_key`** 按主机名字符串合并。每个名称指向一个 IP 或非空列表，可同时返回 A 和 AAAA 记录。 |
 | `pools:` | Hash | `{}` | **`by_key`** `[:router]` 按逻辑名称合并地址池。路由器最终至少保留一个池。 |
 | `dhcp_authoritative:` | Boolean | `false` | `[:router]` 让 dnsmasq 作为本网段的权威 DHCP 服务器。确认这些网络上的 DHCP 都由此实例提供后再启用。 |
-| `domain:` | String / nil | `nil` | `[:router]` DHCP 使用的 DNS 域，例如 `"lan"`。dnsmasq 将该后缀加到获得租约的非限定主机名。 |
+| `domain:` | String / nil | `nil` | `[:router]` DHCP 使用的 DNS 域，例如 `"lan"`。dnsmasq 将该后缀加到获得租约的非限定主机名。设置后导出模块输出 `:domain`；模块同时导出非敏感监听接口列表 `:interfaces`（仅在无通配池时于 `:router` 导出）。 |
 | `domain_search:` | String / `Array<String>` / nil | `nil` | `[:router]` DHCPv4 option 119 的搜索域，按声明顺序下发。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 在生成配置末尾追加扩展行。允许的指令见下文。 |
 

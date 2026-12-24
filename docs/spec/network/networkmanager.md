@@ -23,7 +23,7 @@ use_module "network/networkmanager", connections: {
 | `static_nameservers:` | String / `Array<String>` / nil | `nil` | 主机解析器使用的 1–3 个不同的 IPv4 或 IPv6 地址。按声明顺序去重并接管 `/etc/resolv.conf`。 |
 | `extra_config:` | String / `Array<String>` / nil | `nil` | 为所有连接提供受控的 `[connection]` 扩展键。 |
 
-连接名决定 NetworkManager 显示的 ID、稳定 UUID 和文件名。名称以 ASCII 字母或数字开头，长度为 1–64，可包含 ASCII 字母、数字、点、下划线和连字符。主机可用同键 `nil` 取消继承的连接。合并按原键的类型和拼写处理，禁止同名的 String/Symbol 或大小写变体共存。
+连接名决定 NetworkManager 显示的 ID、稳定 UUID 和文件名。名称以 ASCII 字母或数字开头，长度为 1–64，可包含 ASCII 字母、数字、点、下划线和连字符。主机可用同键 `nil` 取消继承的连接。合并按原键的类型和拼写处理，禁止同名的 String/Symbol 或大小写变体共存。模块同时导出非敏感的已配置物理/逻辑接口名排序列表 `:interfaces`。
 
 ### 主机解析器
 
