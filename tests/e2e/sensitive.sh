@@ -227,11 +227,9 @@ mkdir "$base/limited"
 dd if=/dev/zero of="$base/limited/blocked" bs=1024 count=960 status=none
 chmod 600 "$base/limited/blocked"
 group=$(getent group dotm | cut -d: -f3)
-mkdir "$base/originals-before"
-mount --bind "$store" "$base/originals-before"
+cp -a "$store" "$base/originals-before"
 mount -t tmpfs -o "size=512k,mode=1770,gid=$group" tmpfs "$store"
 cp -a "$base/originals-before/." "$store/"
-umount "$base/originals-before"
 BASH
 on_a 'cat >> hosts/lab.rb' <<RUBY
 file '$base/limited/blocked', content: secret('@/secrets/whole.age'), mode: 0o600

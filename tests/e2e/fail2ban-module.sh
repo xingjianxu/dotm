@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -107,7 +108,8 @@ write_host 'enabled: true'
 record 0 default-build on_a 'dotm build --host lab'
 record 0 default-plan on_a 'dotm plan --host lab --json'
 record 0 default-apply apply
-record 0 default-state root_b "pacman -Q fail2ban nftables && cmp '$jail.bak' /var/tmp/issue130-original.local && stat -c '%a %U:%G' '$jail' && grep -Fx 'port = 22' '$jail' && fail2ban-client status sshd"
+payload=$(fixture_original_payload "$out/default-apply.stdout" "$jail")
+record 0 default-state root_b "pacman -Q fail2ban nftables && cmp '$payload' /var/tmp/issue130-original.local && stat -c '%a %U:%G' '$jail' && grep -Fx 'port = 22' '$jail' && fail2ban-client status sshd"
 grep -Fx '644 root:root' "$out/default-state.stdout"
 record 0 default-native-unit assert_native_unit
 record 0 default-extra root_b "/usr/bin/fail2ban-client -d | grep -E 'bantime\.increment.*True'"
@@ -231,15 +233,15 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(blob), dele
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + blob)
 PYTHON
 record 0 withdrawal-apply root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 restore-before-management root_b "bash -s -- '$jail'" <<'GUEST'
+record 0 restore-before-management root_b "bash -s -- '$jail' '$payload'" <<'GUEST'
 set -euo pipefail
 [[ ! -e $1 ]]
 [[ ! -e /etc/fail2ban/jail.d/dotm-sshd.sh ]]
 [[ ! -e /etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf ]]
 ! systemctl is-enabled fail2ban.service
 ! systemctl is-active fail2ban.service
-cmp "$1.bak" /var/tmp/issue130-original.local
-install -m 0644 "$1.bak" "$1"
+cmp "$2" /var/tmp/issue130-original.local
+install -m 0644 "$2" "$1"
 fail2ban-client -t
 systemctl start fail2ban.service
 systemctl is-active fail2ban.service

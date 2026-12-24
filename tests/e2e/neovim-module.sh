@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -120,7 +121,8 @@ done
 digest=$(jq -er '.hosts[0].bundle_sha256' "$out/a-first-apply.stdout")
 jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/b-first-apply.stdout" >/dev/null
 
-record 0 b-backup root_guest b 'sha256sum /usr/local/bin/vi.bak'
+payload=$(fixture_original_payload "$out/b-first-apply.stdout" /usr/local/bin/vi)
+record 0 b-backup root_guest b "sha256sum '$payload'"
 cmp <(cut -d' ' -f1 "$out/b-original-entry.stdout") <(cut -d' ' -f1 "$out/b-backup.stdout")
 
 withdraw() {
@@ -158,7 +160,7 @@ for role in a b; do
     withdraw "$role" vi-withdrawal /usr/local/bin/vi
     record 0 "$role-vim-remains" remote "$role" 'test ! -e /usr/local/bin/vi && test ! -L /usr/local/bin/vi && test "$(readlink /usr/local/bin/vim)" = /usr/bin/nvim'
 done
-record 0 b-restore-original root_guest b 'install -o root -g root -m 0755 /usr/local/bin/vi.bak /usr/local/bin/vi'
+record 0 b-restore-original root_guest b "install -o root -g root -m 0755 '$payload' /usr/local/bin/vi"
 record 0 b-restored-hash remote b 'sha256sum /usr/local/bin/vi'
 cmp "$out/b-original-entry.stdout" "$out/b-restored-hash.stdout"
 record 0 b-restored-vi remote b 'test "$(env -i PATH=/usr/local/bin:/usr/bin vi)" = "Previous vi"'

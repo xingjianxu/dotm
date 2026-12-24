@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, openat};
 use nix::sys::stat::{Mode, fchmod, mkdirat};
-use nix::unistd::{Group, fchown, geteuid};
+use nix::unistd::geteuid;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::secrets::workspace::{encrypt_into, encryptor};
 use crate::state::ApplyStore;
-use crate::state::originals::{Intent, Original};
+use crate::state::originals::{Intent, Original, SYSTEM_ORIGINALS, open_system_store};
 use crate::target::actions::identity::{self, Identity};
 use crate::target::sensitive::TargetKey;
 use crate::target::{ResourceKind, descriptor_path, open_parent, withdrawal};
@@ -42,7 +42,7 @@ pub(super) struct Source {
 }
 
 pub(crate) fn preview_directory() -> PathBuf {
-    PathBuf::from("/var/lib/dotm/originals").join(geteuid().to_string())
+    PathBuf::from(SYSTEM_ORIGINALS).join(geteuid().to_string())
 }
 
 impl Original {
@@ -309,49 +309,12 @@ fn valid_id(name: &str) -> bool {
 fn owner_directory(path: &Path, create: bool) -> io::Result<File> {
     let parent = open_parent(path)?.ok_or(io::ErrorKind::NotFound)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let root = if path == Path::new("/var/lib/dotm/originals") {
-        system_store(&parent, name, create)?
+    let root = if path == Path::new(SYSTEM_ORIGINALS) {
+        open_system_store(&parent, name, create)?
     } else {
         private_dir(&parent, name, create)?
     };
     private_dir(&root, geteuid().to_string().as_str(), create)
-}
-
-fn system_store(parent: &File, name: &OsStr, create: bool) -> io::Result<File> {
-    let group = Group::from_name("dotm")?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "dotm group is missing"))?;
-    let open = || -> io::Result<File> {
-        Ok(openat(parent, name, OFlag::O_RDONLY | DIR, Mode::empty())?.into())
-    };
-    let root = match open() {
-        Ok(root) => root,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && create && geteuid().is_root() => {
-            // A chroot or standalone binary can apply before tmpfiles has run.
-            match mkdirat(parent, name, Mode::S_IRWXU) {
-                Ok(()) => {
-                    let root = open()?;
-                    fchown(&root, None, Some(group.gid))?;
-                    fchmod(&root, Mode::from_bits_truncate(0o1770))?;
-                    root.sync_all()?;
-                    let synced: File =
-                        openat(parent, ".", OFlag::O_RDONLY | DIR, Mode::empty())?.into();
-                    synced.sync_all()?;
-                    root
-                }
-                Err(Errno::EEXIST) => open()?,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(error) => return Err(error),
-    };
-    let stat = root.metadata()?;
-    if stat.uid() != 0 || stat.gid() != group.gid.as_raw() || stat.mode() & 0o7777 != 0o1770 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "originals directory must be root:dotm with mode 1770",
-        ));
-    }
-    Ok(root)
 }
 
 fn private_dir(

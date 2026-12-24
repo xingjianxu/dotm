@@ -18,7 +18,7 @@ mkdir "$base/state" "$base/run"
 mount --bind "$base/state" /var/lib
 mount --bind "$base/run" /run
 group=$(getent group dotm | cut -d: -f3)
-install -d -o root -g dotm -m 0755 /var/lib/dotm
+install -d -o root -g root -m 0755 /var/lib/dotm
 mkdir /var/lib/dotm/originals
 mount -t tmpfs -o "size=2m,mode=1770,gid=$group" tmpfs /var/lib/dotm/originals
 for user in alice dotm_member dotm_outside; do

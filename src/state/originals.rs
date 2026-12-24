@@ -1,11 +1,67 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, openat};
+use nix::sys::stat::{Mode, fchmod, mkdirat};
+use nix::unistd::{Group, fchown, geteuid};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ApplyStore, ReadBindingError, StatePaths, table_exists};
 use crate::target::ResourceKind;
+
+pub(crate) const SYSTEM_ORIGINALS: &str = "/var/lib/dotm/originals";
+const DIR: OFlag = OFlag::O_DIRECTORY
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_CLOEXEC);
+
+pub(super) fn initialize_system_store() -> io::Result<()> {
+    let path = Path::new(SYSTEM_ORIGINALS);
+    let parent = crate::target::open_parent(path)?.ok_or(io::ErrorKind::NotFound)?;
+    open_system_store(&parent, OsStr::new("originals"), true).map(drop)
+}
+
+pub(crate) fn open_system_store(parent: &File, name: &OsStr, create: bool) -> io::Result<File> {
+    let group = Group::from_name("dotm")?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "dotm group is missing"))?;
+    let open = || -> io::Result<File> {
+        Ok(openat(parent, name, OFlag::O_RDONLY | DIR, Mode::empty())?.into())
+    };
+    let root = match open() {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && create && geteuid().is_root() => {
+            // A chroot or standalone binary can apply before tmpfiles has run.
+            match mkdirat(parent, name, Mode::S_IRWXU) {
+                Ok(()) => {
+                    let root = open()?;
+                    fchown(&root, None, Some(group.gid))?;
+                    fchmod(&root, Mode::from_bits_truncate(0o1770))?;
+                    root.sync_all()?;
+                    let synced: File =
+                        openat(parent, ".", OFlag::O_RDONLY | DIR, Mode::empty())?.into();
+                    synced.sync_all()?;
+                    root
+                }
+                Err(Errno::EEXIST) => open()?,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let stat = root.metadata()?;
+    if stat.uid() != 0 || stat.gid() != group.gid.as_raw() || stat.mode() & 0o7777 != 0o1770 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "originals directory must be root:dotm with mode 1770",
+        ));
+    }
+    Ok(root)
+}
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS file_originals (
@@ -44,7 +100,7 @@ pub(crate) struct Intent {
 impl StatePaths {
     pub(crate) fn originals_root(&self) -> PathBuf {
         if self.database == Path::new(super::SYSTEM_DATABASE) {
-            PathBuf::from("/var/lib/dotm/originals")
+            PathBuf::from(SYSTEM_ORIGINALS)
         } else {
             self.database.with_file_name("originals")
         }

@@ -172,7 +172,8 @@ impl StatePaths {
             }
         };
         migration::migrate()?;
-        paths.initialize_database(&lock).map_err(io::Error::other)
+        paths.initialize_database(&lock).map_err(io::Error::other)?;
+        super::originals::initialize_system_store()
     }
 
     /// Initialize the database while holding the same lock as apply.

@@ -596,7 +596,7 @@ fn plan_resources(
         .collect();
     let mut parents = BTreeMap::new();
     for (path, resource) in desired {
-        if path.starts_with("/var/lib/dotm/originals") {
+        if path.starts_with(crate::state::originals::SYSTEM_ORIGINALS) {
             report.errors.push(Issue::at(
                 &path,
                 "type",

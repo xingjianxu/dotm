@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -144,6 +145,7 @@ record 0 original-preserved root_a "bash -ec 'cmp $peer $fixture/prior-peer && t
 write_host pap true false 1492 false
 plan 0 pap-plan
 apply 0 pap-apply
+backup=$(fixture_original_payload "$out/pap-apply.stdout" "$peer")
 record 0 primary-service root_a "systemctl is-enabled '$service'"
 record 0 pap-uplink guest uplink
 record 0 native-pppd-without-dns guest native-pppd

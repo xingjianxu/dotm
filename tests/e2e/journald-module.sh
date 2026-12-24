@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -251,7 +252,8 @@ for stage in persistent volatile; do
     done
 done
 record 0 a-no-backup root_guest a "test ! -e '$dropin.bak'"
-record 0 b-original-backup root_guest b "cmp '$dropin.bak' '$fixture/original.conf'"
+payload=$(fixture_original_payload "$out/b-volatile-apply.stdout" "$dropin")
+record 0 b-original-backup root_guest b "cmp '$payload' '$fixture/original.conf'"
 
 record 0 a-reapply on_a 'dotm apply --json'
 record 0 b-reapply root_guest b 'dotm __target --mode apply --json' < "$out/volatile.frame"
@@ -283,7 +285,7 @@ for role in a b; do
     verify_apply withdrawal "$out/$role-withdraw.stdout" withdrawal
     record 0 "$role-after-withdraw" snapshot "$role"
     [[ $(head -n 1 "$out/$role-after-withdraw.stdout") == "$(head -n 1 "$out/$role-volatile-snapshot.stdout")" ]]
-    record 0 "$role-restore" root_guest "$role" "bash -s -- '$role' '$dropin' '$fixture'" <<'GUEST'
+    record 0 "$role-restore" root_guest "$role" "bash -s -- '$role' '$dropin' '$fixture' '$payload'" <<'GUEST'
 set -euo pipefail
 role=$1
 dropin=$2
@@ -293,7 +295,7 @@ if [[ $role == a ]]; then
     rm -- "$dropin"
 else
     [[ ! -e $dropin ]]
-    cp -p "$dropin.bak" "$dropin"
+    install -m 0644 "$4" "$dropin"
     cmp "$dropin" "$fixture/original.conf"
 fi
 systemd-analyze cat-config systemd/journald.conf > "$fixture/restored-effective.conf"
