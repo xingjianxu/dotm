@@ -181,6 +181,32 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 从现有本地模板启动新的 Arch A/B 覆盖盘，在 A 构建 dotm 原生包并安装到两端。从宿主机运行 `tests/e2e/gh-module.sh /data/dotm/runs/<run-id>`。A 本机应用，并通过 SSH 向 B 应用同一摘要的配置包。脚本以目标用户运行原生 `gh auth token`，在本地比对合成令牌，检查安装、文件归属与权限、配置选项、脱敏、轮换、幂等及加密备份恢复。应用非法令牌应保留旧文件。逐项撤回及整模块撤回后检查保留的站点或删除候选。实测版本、包摘要和分步输出保存在运行目录。 [本地 VM 模板](kvm.md#local-vm-templates) · [验收脚本](../../tests/e2e/gh-module.sh)
 
+## Xray 内置模块
+
+两组分别从同一对本地 Arch A/B 模板派生新的覆盖盘。两组安装同一份候选 dotm 原生包。固定 Xray 归档及 AUR 来源，每组在两台客体安装同一归档。A 使用 Ruby 3.4.x 构建配置包，通过 SSH 在 B 应用服务端配置，并在本机应用客户端配置。B 从目标端入口接收配置包。[本地 VM 模板](kvm.md#local-vm-templates) · [验收脚本](../../tests/e2e/xray-module.sh)
+
+| `XRAY_PACKAGE` | `XRAY_PACKAGE_VERSION` | `XRAY_PACKAGE_AUR_COMMIT` | 原生服务入口与属性 |
+| --- | --- | --- | --- |
+| `xray-bin` | `26.12.22-1` | `24e9abcd0031b81d263cd88df2749ec69c54229d` | `xray run -config /etc/xray/config.json`，继承原文件 `root:root 0644`。 |
+| `xray` | `26.11.9-1` | `cc94037edd05180035f17f73b33f0ad0f1df3f3a` | `xray run -confdir /etc/xray/`，从服务身份推导 `root:xray 0640`。 |
+
+从宿主机为两组分别执行下列命令，将变量设为该组的固定值、归档绝对路径及 SHA-256。安装前核对摘要和归档 `.PKGINFO` 的包名、版本。客体内核对 `pacman -Q`、`xray version`、二进制摘要及软件包自带 unit。
+
+```bash
+XRAY_PACKAGE="$xray_package" \
+  XRAY_PACKAGE_VERSION="$xray_version" \
+  XRAY_PACKAGE_AUR_COMMIT="$xray_aur_commit" \
+  XRAY_PACKAGE_FILE="$xray_archive" \
+  XRAY_PACKAGE_SHA256="$xray_sha256" \
+  tests/e2e/xray-module.sh "/data/dotm/runs/$run_id"
+```
+
+- 比较两端各自的 `build` 和 `plan` 包摘要，核对敏感预览与只读行为。应用后检查平铺客户端出站、服务端入站、凭据注入和扩展配置，核对目标文件属性与首次接管备份。检查有效单元、实际进程参数和监听端口，并分别从 A 通过 SOCKS5、HTTP 请求 B 上的本轮探针。
+- 注入错误路由配置，核对落盘前拒绝、诊断脱敏，以及原配置、备份、进程和代理流量持续可用。恢复声明后确认重复应用幂等。切换到仅 TPROXY 入站，检查平铺出站与 5200 的 TCP 和 UDP 监听，并确认原 SOCKS 和 HTTP 监听撤除。
+- 另用独立源码包组验证已受管配置迁移。在同一固定 Xray 输入下，同时传入 `DOTM_BASELINE_PACKAGE_FILE`、`DOTM_BASELINE_PACKAGE_SHA256`、`DOTM_CANDIDATE_PACKAGE_FILE` 和 `DOTM_CANDIDATE_PACKAGE_SHA256`。基准 dotm 使用 #450 对应的已发布原生包，先部署并验证旧 `vnext` 配置和代理流量。升级 A/B 的 dotm 后用同一声明重新预览与应用，核对出站迁移、已有属性、备份和凭据、服务重启、流量及再次应用幂等。[#450 的交付记录](https://github.com/xingjianxu/dotm/issues/450)
+
+提交、包摘要、各步退出状态及脱敏诊断保存在运行目录的 `xray-module.*/` 下。归档后按实验室规程清理本轮覆盖盘。[任务虚拟机清理](kvm.md#task-vm-cleanup)
+
 ## 离线磁盘脚本
 
 从 [#199](https://github.com/xingjianxu/dotm/issues/199) 查执行记录和已覆盖的场景。使用本地 Arch 模板派生测试客体。用 Ruby 3.4.x 从发起端生成 Bash 文件，通过只读介质将同摘要脚本带入无 dotm、Ruby 和网络的目标机。磁盘写入限于额外挂载的可丢弃虚拟盘，验收前后核对其他盘未被修改。
