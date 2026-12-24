@@ -1327,7 +1327,8 @@
       "packages": "easytier-core、easytier-cli",
       "package_source": "official",
       "targets": [
-        "/etc/easytier/config.toml"
+        "/etc/easytier/config.toml",
+        "/etc/systemd/system/easytier.service.d/50-dotm-config.conf"
       ],
       "ports": [
         "easytier",

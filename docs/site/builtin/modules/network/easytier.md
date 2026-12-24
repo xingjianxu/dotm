@@ -10,7 +10,7 @@
   pkg="easytier-core, easytier-cli"
   pkg-source="official"
   validate="easytier-core --check-config"
-  targets="/etc/easytier/config.toml"
+  targets="/etc/easytier/config.toml · /etc/systemd/system/easytier.service.d/50-dotm-config.conf"
 />
 
 

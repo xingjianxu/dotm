@@ -88,9 +88,7 @@ end
 
 lines = [
   "# Managed by dotm (builtin/network/easytier)",
-  "dhcp = #{dhcp}",
-  'rpc_portal = "127.0.0.1:0"',
-  'rpc_portal_whitelist = ["::1/128"]'
+  "dhcp = #{dhcp}"
 ]
 lines << "ipv4 = \"#{ipv4}\"" if ipv4
 lines << "listeners = [#{listeners.map { |uri| "\"#{uri}\"" }.join(', ')}]"
@@ -109,4 +107,13 @@ check = %q(if /usr/bin/grep -qFx 'network_secret = ""' "$1"; then exit 1; fi; ex
 packages params[:package], "easytier-cli" unless params[:package].nil?
 package_config config_path, package: params[:package], service: "easytier.service", content: content,
      validate: ["/bin/sh", "-ec", check, "sh", "%s"]
-systemd.enable "easytier.service", try_restart_on: [config_path]
+
+dropin = "50-dotm-config.conf"
+dropin_path = "/etc/systemd/system/easytier.service.d/#{dropin}"
+systemd.dropin "easytier.service", dropin do
+  service "Environment" => [
+    "ET_RPC_PORTAL=127.0.0.1:0",
+    "ET_RPC_PORTAL_WHITELIST=::1/128"
+  ]
+end
+systemd.enable "easytier.service", try_restart_on: [config_path, dropin_path]
