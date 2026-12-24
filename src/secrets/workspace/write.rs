@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -11,7 +12,8 @@ use crate::secrets::private_file::edit_with_cancellation;
 use crate::secrets::{decrypt, path_error};
 
 use super::{
-    SecretItem, ciphertext_paths, encryptor, public_key, read_optional, sha256, transaction,
+    PublicationPermissions, SecretItem, ciphertext_paths, directory, encryptor, fd_path,
+    open_directory, open_regular, public_key, read_optional, sha256, transaction,
     valid_ciphertext_path, verify_ciphertext,
 };
 
@@ -42,14 +44,33 @@ pub(in crate::secrets) fn cancellable_lock(
     Ok(file)
 }
 
-pub fn write_secret(
-    workspace: &Path,
-    item: &SecretItem,
-    method: SecretWrite<'_>,
-) -> io::Result<()> {
+pub fn valid_ciphertext_operand(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.ends_with(b".age") && !bytes.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n'))
+}
+
+pub fn write_secret(workspace: &Path, path: &Path, method: SecretWrite<'_>) -> io::Result<()> {
     let cancellation = Cancellation::watch()?;
     let _lock = cancellable_lock(workspace, &cancellation)?;
-    write(workspace, item, method, || Ok(()), &cancellation)
+    let workspace = fs::canonicalize(workspace)?;
+    let root = directory(Path::new("/"))?;
+    let absolute = resolve_operand(path, &root).map_err(|error| path_error(path, error))?;
+    let destination = match absolute.strip_prefix(&workspace) {
+        Ok(relative) => {
+            let relative = relative
+                .to_str()
+                .filter(|name| valid_ciphertext_path(name))
+                .ok_or_else(|| io::Error::other("invalid workspace secret path"))?;
+            Destination::Workspace(relative)
+        }
+        Err(_) => Destination::External {
+            root: &root,
+            relative: absolute
+                .strip_prefix("/")
+                .expect("absolute ciphertext path"),
+        },
+    };
+    write(&workspace, destination, method, || Ok(()), &cancellation)
 }
 
 /// The import caller holds the workspace lock through validation and publication.
@@ -59,13 +80,90 @@ pub fn write_secret_then(
     method: SecretWrite<'_>,
     publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    write(workspace, item, method, publish, &Cancellation::watch()?)
+    if !item.valid() {
+        return Err(io::Error::other("invalid workspace secret path"));
+    }
+    write(
+        workspace,
+        Destination::Workspace(&item.name),
+        method,
+        publish,
+        &Cancellation::watch()?,
+    )
+}
+
+fn resolve_operand(path: &Path, root: &File) -> io::Result<PathBuf> {
+    if !valid_ciphertext_operand(path) {
+        return Err(io::Error::other("invalid ciphertext path"));
+    }
+    let path = std::path::absolute(path)?;
+    let mut relative = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                // The prefix must be a real directory for ".." to resolve.
+                open_directory(root, &relative, None)?
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+                relative.pop();
+            }
+            Component::Normal(name) => relative.push(name),
+            Component::Prefix(_) => unreachable!("Linux ciphertext path"),
+        }
+    }
+    Ok(Path::new("/").join(relative))
+}
+
+enum Destination<'a> {
+    Workspace(&'a str),
+    External { root: &'a File, relative: &'a Path },
+}
+
+impl Destination<'_> {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Workspace(relative) => Path::new(relative),
+            Self::External { relative, .. } => relative,
+        }
+    }
+
+    fn read(&self, workspace: &Path) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Workspace(relative) => read_optional(workspace, relative),
+            Self::External { root, relative } => {
+                let read = || {
+                    let Some(parent) =
+                        open_directory(root, relative.parent().expect("ciphertext parent"), None)?
+                    else {
+                        return Ok(None);
+                    };
+                    read_external(&parent, relative)
+                };
+                read().map_err(|error| path_error(&Path::new("/").join(relative), error))
+            }
+        }
+    }
+}
+
+fn read_external(parent: &File, relative: &Path) -> io::Result<Option<Vec<u8>>> {
+    open_regular(parent, relative.file_name().expect("ciphertext name"))?
+        .map(|file| fs::read(fd_path(&file)))
+        .transpose()
 }
 
 fn previous(workspace: &Path, path: &str, recipient: &str) -> io::Result<Option<Vec<u8>>> {
-    let bytes = read_optional(workspace, path)?;
+    verified_previous(workspace, &Destination::Workspace(path), recipient)
+}
+
+fn verified_previous(
+    workspace: &Path,
+    destination: &Destination<'_>,
+    recipient: &str,
+) -> io::Result<Option<Vec<u8>>> {
+    let bytes = destination.read(workspace)?;
     if let Some(bytes) = &bytes {
-        verify_ciphertext(bytes, recipient).map_err(|error| path_error(Path::new(path), error))?;
+        verify_ciphertext(bytes, recipient)
+            .map_err(|error| path_error(destination.path(), error))?;
     }
     Ok(bytes)
 }
@@ -153,22 +251,17 @@ pub fn commit_ciphertext_updates(
 
 fn write(
     workspace: &Path,
-    item: &SecretItem,
+    destination: Destination<'_>,
     method: SecretWrite<'_>,
     publish: impl FnOnce() -> io::Result<()>,
     cancellation: &Cancellation,
 ) -> io::Result<()> {
-    if !item.valid() {
-        return Err(io::Error::other("invalid workspace secret path"));
-    }
-    let path = item.relative_path();
+    let path = destination.path();
     let recipient = public_key(workspace)?;
-    let previous = previous(workspace, &path, &recipient)?;
+    let previous = verified_previous(workspace, &destination, &recipient)?;
     let verify_unchanged = || {
-        if public_key(workspace)? != recipient || read_optional(workspace, &path)? != previous {
-            return Err(io::Error::other(
-                "workspace public key or ciphertext changed while writing the secret; retry",
-            ));
+        if public_key(workspace)? != recipient || destination.read(workspace)? != previous {
+            return Err(concurrent_change());
         }
         Ok(())
     };
@@ -210,14 +303,14 @@ fn write(
                 if selected.is_none()
                     && let Some(decrypted) =
                         crate::daemon::client::try_decrypt_bytes(previous, Some(&recipient))
-                            .map_err(|error| path_error(Path::new(&path), error))?
+                            .map_err(|error| path_error(path, error))?
                 {
                     initial = decrypted;
                 } else {
                     let identity =
                         management::unlock(workspace, &recipient, selected, cancellation)?;
                     decrypt(previous.as_slice(), &identity, &mut *initial)
-                        .map_err(|error| path_error(Path::new(&path), error))?;
+                        .map_err(|error| path_error(path, error))?;
                 }
             }
             // The editor's working copy belongs in volatile storage.
@@ -236,6 +329,45 @@ fn write(
         }
     };
 
+    let path = match destination {
+        Destination::Workspace(path) => path.to_owned(),
+        Destination::External { root, relative } => {
+            let publish_external = || {
+                verify_unchanged()?;
+                cancellation.check()?;
+                let parent_path = relative.parent().expect("ciphertext parent");
+                let parent =
+                    open_directory(root, parent_path, Some(PublicationPermissions::Default))?
+                        .expect("created directory");
+                let mut staging = tempfile::NamedTempFile::new_in(fd_path(&parent))?;
+                staging.write_all(&ciphertext)?;
+                staging.as_file().sync_all()?;
+                verify_unchanged()?;
+                let current_parent =
+                    open_directory(root, parent_path, None)?.ok_or_else(concurrent_change)?;
+                let original = parent.metadata()?;
+                let current = current_parent.metadata()?;
+                if (original.dev(), original.ino()) != (current.dev(), current.ino())
+                    || read_external(&parent, relative)? != previous
+                {
+                    return Err(concurrent_change());
+                }
+                cancellation.check()?;
+                let target = fd_path(&parent).join(relative.file_name().expect("ciphertext name"));
+                if previous.is_some() {
+                    staging.persist(target).map_err(|error| error.error)?;
+                } else {
+                    staging
+                        .persist_noclobber(target)
+                        .map_err(|error| error.error)?;
+                }
+                parent.sync_all()
+            };
+            return publish_external()
+                .map_err(|error| path_error(&Path::new("/").join(relative), error));
+        }
+    };
+
     transaction::publish(
         workspace,
         BTreeMap::from([(path.clone(), Some(ciphertext))]),
@@ -250,6 +382,10 @@ fn write(
         return Err(error);
     }
     Ok(())
+}
+
+fn concurrent_change() -> io::Error {
+    io::Error::other("workspace public key or ciphertext changed while writing the secret; retry")
 }
 
 fn matches_plaintext(file: &mut File, mut expected: &[u8]) -> io::Result<bool> {

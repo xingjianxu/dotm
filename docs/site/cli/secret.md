@@ -1,6 +1,6 @@
 # dotm secret
 
-加密工作区敏感配置、解密 `.age` 文件或加密备份、交互式创建和编辑工作区密文，或管理工作区密钥。
+加密工作区敏感配置、解密 `.age` 文件或加密备份、交互式创建和编辑本机密文，或管理工作区密钥。
 
 ## 用法
 
@@ -15,17 +15,19 @@ dotm secret key export <PATH> [-i|--identity <PATH>]
 dotm secret key rotate [-i|--identity <PATH>] [--dry-run]
 ```
 
+`encrypt` 和 `edit` 使用所选工作区的公钥。`-C` 和 `DOTM_WORKSPACE` 选择工作区，相对密文路径仍以当前目录为基准。仓库外的密文需要保留对应的私钥以备换钥后解密。
+
 ## 子命令
 
 ### `encrypt` {#encrypt}
 
-读取标准输入或 `--from-file` 指定的明文文件，使用工作区公钥（`keys/dotm.pub`）创建或更新工作区内的 `.age` 密文。
+读取标准输入或 `--from-file` 指定的明文文件，使用工作区公钥（`keys/dotm.pub`）创建或更新本机 `.age` 密文。
 
 #### 参数与选项
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `<PATH>` | 必填参数 | 工作区相对的 `.age` 密文路径，必须以 `.age` 结尾。 |
+| `<PATH>` | 必填参数 | 本机 `.age` 密文路径。相对路径以当前目录为基准，支持绝对路径和仓库外路径。 |
 | `--from-file <PATH>` | 选项 | 从指定明文文件读取内容，省略时从标准输入读取。路径不能以 `-` 开头。 |
 
 ### `decrypt` {#decrypt}
@@ -48,7 +50,7 @@ dotm secret key rotate [-i|--identity <PATH>] [--dry-run]
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `<PATH>` | 必填参数 | 工作区相对的 `.age` 密文路径，必须以 `.age` 结尾。 |
+| `<PATH>` | 必填参数 | 本机 `.age` 密文路径。相对路径以当前目录为基准，支持绝对路径和仓库外路径。 |
 | `-i, --identity <PATH>` | 选项 | 指定 age 私钥文件或口令加密导出文件。省略时默认使用 `/etc/dotm/.current/age.txt`。 |
 
 ### `key` {#key}

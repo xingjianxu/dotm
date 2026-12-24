@@ -102,7 +102,7 @@ dotm ports get sshd --host lab
 | `env -- <程序> [参数...]`、`env exec -- <程序> [参数...]` | 在当前账号已部署的环境中启动单个程序，可在纯目标机运行。 |
 | `env export [--shell fish\|sh]` | 输出可由 shell 载入的已部署变量和重组后的 PATH。见[环境快照查询与导出](environment.md#env-inspect)。 |
 | `secret key init`、`secret key public [--json]`、`secret key import <路径>`、`secret key export <路径>`、`secret key rotate [--dry-run]` | 管理配置仓库的唯一 age 密钥。除 `secret key public` 外可用 `-i` 或 `--identity` 选择私钥文件，默认使用 `/etc/dotm/.current/age.txt`。见[密钥管理](secrets.md#keys)。 |
-| `secret encrypt`、`secret decrypt`、`secret edit` | 从文件或标准输入加密、独立解密单个文件，或交互式创建和编辑工作区密文。[命令参数](secrets.md#keys) |
+| `secret encrypt`、`secret decrypt`、`secret edit` | 从文件或标准输入加密、独立解密单个文件，或交互式创建和编辑本机密文。[命令参数](secrets.md#keys) |
 
 `plan`、`apply`、`sync diff` 和 `sync pull` 在目标机上使用 [本机特权服务](target.md#sudo)。`import` 遇到源文件读取权限不足时使用发起端本机的特权服务。
 
@@ -148,7 +148,7 @@ Fish 在各层补全全局选项及颜色、图标模式。`apply` 补全互斥�
 
 `dotm installer` 补全 `script`、`image build` 和 `image write`。两条构建命令的 `--host` 按安装器的命名规则筛选本地工作区的逻辑主机名，`--output` 和 `--identity` 补全本机路径。`--identity` 和 `--no-identities` 互斥。`image write` 的镜像参数补全本机路径，`--compression` 补全三个模式，`--device` 接收远端设备路径。
 
-`dotm secret` 补全 `encrypt`、`decrypt`、`edit` 和 `key`。密钥操作还提供第三级子命令补全。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`secret encrypt` 和 `secret edit` 补全已有的工作区相对密文路径及其目录。`secret decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
+`dotm secret` 补全 `encrypt`、`decrypt`、`edit` 和 `key`。密钥操作还提供第三级子命令补全。导入及导出私钥时补全本机路径，密钥操作的 `--identity` 也补全本机路径。`secret encrypt` 和 `secret edit` 补全本机的 `.age` 文件及目录。`secret decrypt` 的输入路径与三个子命令的文件选项补全本机路径。
 
 `dotm repo` 补全 `status`、`pull` 和 `push`。默认状态查询与 `status` 补全 `--fetch`、`--json`；`pull` 补全 `--rebase`、`--dry-run`、`--json`；`push` 补全 `-m`/`--message`、`--no-push`、`--dry-run`、`--json`。
 

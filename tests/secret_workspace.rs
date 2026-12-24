@@ -842,6 +842,104 @@ fn refuses_paths_outside_the_workspace_and_symlinked_ciphertext() {
 }
 
 #[test]
+fn secret_cli_uses_local_ciphertext_paths_with_the_selected_workspace_key() {
+    let site = Workspace::new();
+    site.key();
+    site.import_key();
+    let workspace = site.path("");
+    let outside = site.0.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+
+    let mut command = site.command(&[]);
+    command.current_dir(site.path("hosts"));
+    success(set_secret(&mut command, "./local.age", SECRET));
+    assert!(site.path("hosts/local.age").is_file());
+    assert!(!site.path("local.age").exists());
+
+    let mut command = site.command(&[]);
+    command.current_dir(site.path("hosts"));
+    success(set_secret(&mut command, "../shared.age", SECRET));
+    assert!(site.path("shared.age").is_file());
+
+    let mut command = site.command(&["-C", workspace.to_str().unwrap()]);
+    command.current_dir(&outside);
+    success(set_secret(&mut command, "nested/with space.age", SECRET));
+    let file = outside.join("nested/with space.age");
+    assert!(file.is_file());
+    assert!(!site.path("nested/with space.age").exists());
+
+    let mut command = site.command(&[]);
+    command
+        .current_dir(&outside)
+        .env("DOTM_WORKSPACE", &workspace)
+        .args(["secret", "edit"])
+        .arg(&file)
+        .args(["-i", IDENTITY])
+        .env("EDITOR", "sh -c 'printf edited > \"$1\"' editor");
+    success(command.output().unwrap());
+
+    let mut command = site.command(&["secret", "decrypt", "-i", IDENTITY]);
+    let output = command.current_dir(&outside).arg(&file).output().unwrap();
+    assert_eq!(output.stdout, b"edited");
+    success(output);
+
+    let preview = site.ok(&["secret", "key", "rotate", "-i", IDENTITY, "--dry-run"]);
+    let preview = String::from_utf8(preview.stdout).unwrap();
+    assert!(preview.contains("hosts/local.age"));
+    assert!(preview.contains("shared.age"));
+    assert!(!preview.contains("with space.age"));
+}
+
+#[test]
+fn external_secret_write_protects_existing_ciphertext() {
+    use std::os::unix::fs::symlink;
+
+    let site = Workspace::new();
+    site.key();
+    let external = site.path("../external.age");
+    let link = site.path("../link.age");
+    let mut command = site.command(&[]);
+    success(set_secret(&mut command, external.to_str().unwrap(), SECRET));
+    let before = fs::read(&external).unwrap();
+    symlink(&external, &link).unwrap();
+
+    let mut command = site.command(&[]);
+    failure(
+        set_secret(&mut command, "../link.age", b"replacement"),
+        1,
+        &[],
+    );
+    let output = site
+        .command(&["secret", "edit", "../external.age", "-i", "host.id"])
+        .env("EDITOR", "sh -c 'printf changed > \"$1\"; exit 1' editor")
+        .output()
+        .unwrap();
+    failure(output, 1, &[]);
+    assert_eq!(fs::read(&external).unwrap(), before);
+    let replacement = site.seal("../replacement.age", b"concurrent edit");
+    let output = site
+        .command(&["secret", "edit", "../external.age", "-i", "host.id"])
+        .env(
+            "EDITOR",
+            "sh -c 'mv ../replacement.age ../external.age && printf draft > \"$1\"' editor",
+        )
+        .output()
+        .unwrap();
+    failure(output, 1, &["changed while writing the secret"]);
+    assert_eq!(fs::read(&external).unwrap(), replacement);
+    symlink(site.path("hosts"), site.path("../link-dir")).unwrap();
+    let mut command = site.command(&[]);
+    failure(
+        set_secret(&mut command, "../link-dir/../external.age", SECRET),
+        1,
+        &[],
+    );
+    assert_eq!(fs::read(&external).unwrap(), replacement);
+
+    failure(site.run(&["secret", "encrypt", "../invalid.txt"]), 2, &[]);
+}
+
+#[test]
 fn rotates_all_items_and_a_mismatched_identity_preserves_workspace() {
     let site = Workspace::new();
     site.key();

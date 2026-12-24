@@ -325,7 +325,7 @@ dotm secret decrypt <输入文件> [-i <私钥路径>] [-o <输出文件>]
 dotm secret edit <密文路径> [-i <私钥路径>]
 ```
 
-`secret encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`secret edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令的密文路径相对于工作区根目录，须以 `.age` 结尾。
+`secret encrypt` 读取标准输入或 `--from-file` 指定的明文文件，用工作区公钥创建或更新密文。`secret edit` 用 `$EDITOR` 打开已有文件解密后的内容或空白文件。`$EDITOR` 为空或未设置时用 `vi`。编辑器成功退出后，dotm 仅在内容变化时加密写回。这两个命令接受仓库内外的 `.age` 路径。相对路径以当前目录为基准，也可以传绝对路径。`-C` 和 `DOTM_WORKSPACE` 选择公钥所属的工作区。
 
 `secret decrypt` 可在工作区外解密 `.age` 文件和加密的 `.bak` 备份。默认输出原始字节到标准输出。指定 `-o` 或 `--output` 时创建 `0600` 的新文件，路径已存在时返回错误。`secret decrypt` 和 `secret edit` 默认使用系统私钥，也可用 `-i` 或 `--identity` 选择私钥或加密导出。
 
@@ -383,5 +383,5 @@ Fish 提供以下补全。
 - `dotm disk` 补全 `provision`、`script` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
 - `dotm secret key` 和 `dotm installer image` 补全第三级子命令。
-- `dotm secret encrypt` 和 `dotm secret edit` 补全工作区相对密文路径。`dotm secret decrypt` 补全本机路径。
+- `dotm secret encrypt` 和 `dotm secret edit` 补全本机的 `.age` 文件和目录。`dotm secret decrypt` 补全本机路径。
 - `dotm env --` 与 `dotm env exec --` 之后自动沿用目标程序自身的 Fish 补全规则。

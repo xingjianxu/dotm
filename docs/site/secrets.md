@@ -30,7 +30,9 @@ file "~/dotm-demo.secret",
      mode: 0o600
 ```
 
-`dotm secret edit` 和 `dotm secret encrypt` 的密文路径相对于工作区根目录。示例中的 `secret("demo.token.age")` 从 `hosts/lab.rb` 所在目录读取 `hosts/demo.token.age`。也可以写 `secret("@/hosts/demo.token.age")` 从工作区根目录定位。示例将解密后的文件部署到 `alice` 的家目录。
+`dotm secret edit` 和 `dotm secret encrypt` 接受仓库内外的本机 `.age` 路径。上述命令从仓库根目录执行。从 `hosts/` 目录运行时，可以写成 `dotm secret edit demo.token.age`。使用 `-C` 或 `DOTM_WORKSPACE` 选择工作区公钥时，相对路径仍以当前目录为基准。换钥只更新仓库内的密文。
+
+Ruby 示例中的 `secret("demo.token.age")` 从 `hosts/lab.rb` 所在目录读取 `hosts/demo.token.age`。也可以写 `secret("@/hosts/demo.token.age")` 从工作区根目录定位。示例将解密后的文件部署到 `alice` 的家目录。
 
 导出私钥时，在终端设置导出口令。通过受保护的通道把加密副本交给目标机管理员。
 

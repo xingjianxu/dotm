@@ -24,7 +24,7 @@ pub use transaction::recovery_pending;
 mod write;
 pub use write::{
     CiphertextUpdate, SecretWrite, commit_ciphertext_updates, encrypt_into, list, lock,
-    prepare_ciphertext_updates, write_secret, write_secret_then,
+    prepare_ciphertext_updates, valid_ciphertext_operand, write_secret, write_secret_then,
 };
 pub(super) use write::{cancellable_lock, rotate_items, validate_rotation_items};
 

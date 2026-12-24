@@ -324,6 +324,10 @@ function __dotm_secret_paths
     end
 end
 
+function __dotm_local_ciphertext_paths
+    __dotm_adjusted_file_paths | string match -r -- '^.*(/|\.age)$'
+end
+
 function __dotm_directories
     __dotm_adjusted_file_paths | string match -r -- '^.*/$'
 end
@@ -549,10 +553,10 @@ complete -c __dotm_completion_context -n '__dotm_at secret key' -a rotate -d 'Ro
 __dotm_path_operand '__dotm_subaction secret key import export; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_subaction secret key init import export rotate; and not __dotm_seen -- -i --identity' '' -s i -l identity -d 'Select the workspace private key file'
 
-complete -c __dotm_completion_context -n '__dotm_at secret' -a encrypt -d 'Encrypt input to a workspace .age file'
+complete -c __dotm_completion_context -n '__dotm_at secret' -a encrypt -d 'Encrypt input to a local .age file'
 complete -c __dotm_completion_context -n '__dotm_at secret' -a decrypt -d 'Decrypt an age file'
 complete -c __dotm_completion_context -n '__dotm_at secret' -a edit -d 'Create or edit an encrypted item'
-complete -c __dotm_completion_context -n '__dotm_action secret encrypt edit; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_secret_paths)'
+complete -c __dotm_completion_context -n '__dotm_action secret encrypt edit; and not __dotm_seen positional option-value; and __dotm_file_operand' -a '(__dotm_local_ciphertext_paths)'
 __dotm_path_operand '__dotm_action secret decrypt; and not __dotm_seen positional option-value; and __dotm_file_operand'
 __dotm_path_option '__dotm_options; and __dotm_action secret encrypt; and not __dotm_seen -- --from-file' '' -l from-file -d 'Read plaintext from a file'
 __dotm_path_option '__dotm_options; and __dotm_action secret decrypt edit; and not __dotm_seen -- -i --identity' '' -o i -l identity -d 'Use a specific identity file'

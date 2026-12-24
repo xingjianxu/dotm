@@ -39,7 +39,7 @@ Before applying over a hand-edited file, inspect it with `dotm sync diff --json 
 
 ## Manage secrets and inspect deployed environment
 
-Use `dotm secret edit <workspace-path.age>` to edit a sensitive item interactively. Use `dotm secret key public --json` to identify the workspace recipient and `dotm secret key rotate --dry-run` to check the files a rotation would affect. To recover an encrypted backup, use `dotm secret decrypt <backup> -o <new-file>`. [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
+Use `dotm secret edit <local-path.age>` to edit a sensitive item interactively. Use `dotm secret key public --json` to identify the workspace recipient and `dotm secret key rotate --dry-run` to check the files a rotation would affect. To recover an encrypted backup, use `dotm secret decrypt <backup> -o <new-file>`. [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
 
 Run `dotm env` to see the deployed environment or `dotm env -- <program> [args...]` to launch a program with it. [Environment command reference](https://xingjianxu.github.io/dotm/cli/env.html)
 
