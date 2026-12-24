@@ -25,7 +25,7 @@ geo_state=/var/lib/loyalsoldier-v2ray-rules-dat
 geo_updater=/usr/local/lib/dotm/dae-geo-update.py
 geo_service=loyalsoldier-v2ray-rules-dat-update.service
 geo_timer=loyalsoldier-v2ray-rules-dat-update.timer
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
 printf 'Evidence directory %s\n' "$out"
 trap 'printf "dae acceptance failed at line %s. Evidence %s\n" "$LINENO" "$out" >&2' ERR

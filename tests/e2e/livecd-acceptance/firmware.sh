@@ -213,7 +213,8 @@ exercise() (
 check_system() {
     [[ $EUID == 0 && -f /etc/arch-release && ! -e /run/archiso &&
        ! -e /dev/sr0 && ! -e /dev/sr1 && $(uname -n) == "$host" ]]
-    [[ -z $(command -v ruby || :) && -z $(command -v gh || :) && ! -e /root/hosts ]]
+    pacman -Q jq ruby ruby-erb
+    [[ -z $(command -v gh || :) && ! -e /root/hosts ]]
     [[ $(blkid -p -s PTTYPE -o value /dev/vda) == "$layout" ]]
     check_disks
     check_network_devices

@@ -38,7 +38,7 @@ for node in a b; do
     expect 0 "version-$node" remote "$node" 'pacman -Q dotm pam; sha256sum /usr/bin/dotm'
 done
 cmp "$out/version-a.stdout" "$out/version-b.stdout"
-expect 0 pure-b-before remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 pure-b-before remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 remote admin-b 'sudo -n pacman -S --needed --noconfirm lightdm lightdm-gtk-greeter xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-appfinder sqlite xorg-server xorg-xauth xdotool xterm zsh fish python' > "$out/role-setup.log"
 remote admin-b "sudo -n bash -s -- '$password' '$(cat "$run/current/runner.pub")'" <<'SETUP'
 set -euo pipefail
@@ -306,5 +306,5 @@ rg -q 'PAM managed marker is modified' "$out/rejected-tamper.stdout"
 expect 0 tampered-after snapshot
 cmp "$out/tampered-before.stdout" "$out/tampered-after.stdout"
 remote admin-b 'sudo -n cp /var/lib/dotm-pam-fixture/good-login /etc/pam.d/login'
-expect 0 pure-b-after remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 pure-b-after remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Arch PAM TTY, SSH and LightDM desktop acceptance passed. Both QEMU guests remain active.\n'

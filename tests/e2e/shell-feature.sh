@@ -34,7 +34,7 @@ dotm_target() {
     fi
 }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 account_shell() {
     local role=$1 name=$2 path=$3 entry

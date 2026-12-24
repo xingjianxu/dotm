@@ -47,7 +47,7 @@ ra() {
     grep -Eq "Autonomous address conf\..*: +$autonomous$" "$out/$label.stdout"
 }
 state='sha256sum /etc/dnsmasq.conf && systemctl show dnsmasq.service -p InvocationID -p ActiveState'
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 b-version remote b "sha256sum /usr/bin/dotm && pacman -Q dotm systemd && $target_only"
 diff <(head -1 "$out/a-version.stdout") <(head -1 "$out/b-version.stdout")

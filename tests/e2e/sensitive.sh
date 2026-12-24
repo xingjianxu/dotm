@@ -40,7 +40,7 @@ user_path=$home/$tag
 source_home=$(remote a "getent passwd alice | cut -d: -f6")
 [[ $source_home == /home/alice ]]
 source_dir=$source_home/$tag
-role='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+role='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 target-before on_b "$role && sha256sum /usr/bin/dotm && pacman -Q dotm"
 record 0 initiator on_a 'sha256sum /usr/bin/dotm; pacman -Q dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 fixture-b on_b "sudo -n bash -s -- '$base' '$user_path'" <<'BASH'

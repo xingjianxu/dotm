@@ -34,7 +34,7 @@ suffix=${workspace##*.}
 first=codexa${suffix,,}
 second=codexb${suffix,,}
 record 0 versions-a remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm ruby'
-record 0 versions-b remote b 'sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
+record 0 versions-b remote b 'sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r && ! findmnt -rn -t 9p,virtiofs'
 diff <(head -1 "$out/versions-a.stdout") <(head -1 "$out/versions-b.stdout")
 record 0 setup-target remote admin-b "sudo bash -s -- '$first' '$second'" <<'GUEST'
 set -euo pipefail
@@ -316,7 +316,7 @@ cmp dotm/api-key <(echo fixture-codex-retired)
 GUEST
 record 0 keep-existing as_user "$second" bash -c 'test -f ~/.codex/dotm/chatgpt-auth.initialized && sha256sum ~/.codex/auth.json'
 cmp "$out/prior-second.stdout" "$out/keep-existing.stdout"
-record 0 clean-target remote b "pacman -Q openai-codex && test ! -e '$workspace' && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs"
+record 0 clean-target remote b "pacman -Q openai-codex && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 if rg -aq 'fixture-codex-(access|api|refresh|retired|invalid)|eyJhbGciOiAibm9uZSJ9\.' "$out"; then
     echo 'A credential fixture reached the evidence output.' >&2
     exit 1

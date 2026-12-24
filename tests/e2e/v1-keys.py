@@ -294,12 +294,12 @@ def lab(run):
 
     build_identity = "set -eu; sha256sum /usr/bin/dotm; pacman -Q dotm; dotm --version"
     target_role = """set -eu
-for program in ruby git age age-keygen; do
+for program in git age age-keygen; do
     if command -v "$program"; then exit 1; fi
 done
 if findmnt -rn -t 9p,virtiofs; then exit 1; fi
 [[ ! -e .git && ! -e hosts && ! -e hosts.rb ]]
-printf 'ruby, git, age, config repository and host filesystem mounts absent\n'
+printf 'git, age, config repository and host filesystem mounts absent\n'
 """
     require(ssh("build-a", "a", build_identity) == ssh("build-b", "b", build_identity), "A/B builds differ")
     mirror = shlex.join(["grep", "-Fx", f"Server = {snapshot}", "/etc/pacman.d/mirrorlist"])

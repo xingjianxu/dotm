@@ -35,15 +35,15 @@ npx skills add xingjianxu/dotm --skill dotm-usage
 在已更新的 Arch Linux x86_64 上安装构建依赖、Git 和 Ruby，再用普通账号打包安装。
 
 ```bash
-sudo pacman -S --needed base-devel git ruby ruby-erb
+sudo pacman -S --needed base-devel git
 git clone https://github.com/xingjianxu/dotm.git
 cd dotm/packaging/arch
 makepkg -si
 ```
 
-同一个 Arch 包安装 `/usr/bin/dotm`，并将内置模块、feature、配套文件和运行时脚本安装到 `/usr/share/dotm/`。发起端需要 Ruby 3.2+ 和 ERB。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包，通过 SSH 接收并处理配置包。Ruby 和配置工作区只留在发起端。 [安装与部署指南](https://xingjianxu.github.io/dotm/usage.html)
+同一个 Arch 包安装 `/usr/bin/dotm`，并将内置模块、feature、配套文件和运行时脚本安装到 `/usr/share/dotm/`。pacman 会自动安装包依赖 `jq`、`ruby` 和 `ruby-erb`。纯 SSH 目标端用 `sudo pacman -U <包路径>` 安装同一构建的 Arch 包，通过 SSH 接收并处理配置包。配置求值和工作区都在发起端。 [安装与部署指南](https://xingjianxu.github.io/dotm/usage.html)
 
-已安装 dotm 的 Arch Linux x86_64 主机可运行 `dotm update`，下载并校验 GitHub 上最新发布的 `master` 包，再调用本机 pacman 安装。更新需要 `curl` 和 `jq`。 [更新指南](https://xingjianxu.github.io/dotm/usage.html#update)
+已安装 dotm 的 Arch Linux x86_64 主机可运行 `dotm update`，下载并校验 GitHub 上最新发布的 `master` 包，再调用本机 pacman 安装。运行更新前请确保已安装可选依赖 `curl`。 [更新指南](https://xingjianxu.github.io/dotm/usage.html#update)
 
 ## 从 Arch LiveCD 安装主机
 

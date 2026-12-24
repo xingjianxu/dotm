@@ -44,7 +44,7 @@ dotm_target() {
 }
 target_only() {
     local found
-    remote b "set -o pipefail; ! command -v ruby && ! command -v git && test ! -e '$workspace' &&
+    remote b "set -o pipefail; ! command -v git && test ! -e '$workspace' &&
         ! findmnt -rn -t 9p,virtiofs && /usr/bin/dotm config | grep -Fx 'repo = (unset)'" || return
     found=$(root_guest b "find /home /srv /root /opt /tmp /var/tmp \\( -name .git -o -path '*/hosts/lab.rb' -o -path '*/hosts/lab/host.rb' \\) -print -quit") || return
     [[ -z $found ]] || { printf 'Workspace found on B: %s\n' "$found" >&2; return 1; }

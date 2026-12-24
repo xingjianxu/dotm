@@ -35,7 +35,7 @@ fixture=/var/tmp/dotm-env21-${out##*.}
 from_a() { remote a "cd '$repo' && $1"; }
 expect 0 a-build-id remote a 'uname -r; pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 expect 0 b-build-id remote b 'uname -r; pacman -Q dotm; sha256sum /usr/bin/dotm'
-expect 0 b-pure-before remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 b-pure-before remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 for node in a b; do
     remote "admin-$node" "sudo -n bash -s -- '$fixture'" <<'ADMIN'
 set -euo pipefail
@@ -141,7 +141,7 @@ expect 0 b-missing-user remote admin-b \
 remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n /usr/bin/runuser -u alice -- sh -c '\''umask 077; printf invalid > "$1"'\'' sh "$home/.local/state/dotm/environment.json"'
 expect 1 b-bad-user remote admin-b 'sudo -n /usr/bin/runuser -u alice -- /usr/bin/dotm env exec -- /usr/bin/true'
 remote admin-b 'home=$(getent passwd alice | cut -d: -f6); sudo -n mv -- "$home/.local/state/dotm/environment.json.good" "$home/.local/state/dotm/environment.json"'
-expect 0 b-pure-after remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 b-pure-after remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
 from_a 'cp hosts/lab.rb hosts/lab.valid; printf "\nenv \x27EDITOR\x27, force(\x27a\x27)\nenv \x27EDITOR\x27, force(\x27b\x27)\n" >> hosts/lab.rb'
 expect 4 conflict-b from_a 'dotm plan --host lab --json'

@@ -36,7 +36,7 @@ elf=$(remote a 'sha256sum /usr/bin/dotm')
 [[ $elf == "$(remote b 'sha256sum /usr/bin/dotm')" ]]
 printf '%s\n' "$elf" > "$out/elf.sha256"
 record 0 role-a remote a 'pacman -Q dotm pam systemd; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-record 0 role-b remote b 'pacman -Q dotm pam systemd && ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-b remote b 'pacman -Q dotm pam systemd && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 bind-a root a '/usr/bin/dotm config set host lab'
 for node in a b; do
     record 0 "fixture-$node" remote "admin-$node" "sudo -n bash -s -- $(printf '%q' "$(cat "$run/current/runner.pub")")" <<'FIXTURE'
@@ -356,5 +356,5 @@ record 0 repeat-b apply_b
 for node in a b; do
     record 0 "no-repeat-reload-$node" root "$node" 'test ! -s /run/dotm-env24/reloads'
 done
-record 0 role-b-final remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-b-final remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Verified environment withdrawal and same-disk recovery on Arch A/B.\n'

@@ -45,7 +45,7 @@ dotm installer script --host lab --offline
 
 普通目录按构建时的文件树交付。Git 仓库和链接工作树交付为可独立查看的 Git 仓库，包含历史、分支、标签、当前 `HEAD`、暂存和未暂存的修改、未忽略的新文件，以及远端和分支跟踪设置。构建机的钩子和凭据设置会排除。若工作区依赖外部文件或缺少必需的 Git 对象，安装器会报告无法打包的内容。工作区载荷最多压缩后 128 MiB、展开后的归档流 4 GiB。
 
-在目标机上可从家目录运行以下命令。`dotm config` 显示实际使用的路径和来源。选中 `/etc/dotm` 时，`dotm plan` 和 Fish 主机名补全也读取其中的入口。若要直接在目标机求值并运行 `dotm plan`，请在主机软件声明准备 Ruby 和 ERB，或装机后安装它们。 [工作区查找顺序](./usage.md#workspace-discovery)
+在目标机上可从家目录运行以下命令。`dotm config` 显示实际使用的路径和来源。选中 `/etc/dotm` 时，`dotm plan` 和 Fish 主机名补全也读取其中的入口。dotm 的 Arch 包会安装 Ruby 和 ERB，可直接在目标机运行 `dotm plan` 求值。 [工作区查找顺序](./usage.md#workspace-discovery)
 
 ```bash
 cd "$HOME"

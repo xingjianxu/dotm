@@ -60,7 +60,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 | 交付步骤 | 通过条件 |
 |---|---|
-| 1. 声明、解析及显式执行 | 从简写主机入口启用嵌套 feature，构建并检查真实清单。以不同家目录的 Alice、Bob 验证同名覆盖、两个强制值冲突、空值、普通字面值，以及 `PATH` 的整表替换、`prepend`/`append` 叠加与 `first`/`last` 排序去重。运行 `dotm env exec` 启动探针，按字节核对普通变量、重组后的 `PATH`、argv、实际 UID 和退出状态。在无 Ruby、无配置仓库的 VM-B 使用同一探针。 |
+| 1. 声明、解析及显式执行 | 从简写主机入口启用嵌套 feature，构建并检查真实清单。以不同家目录的 Alice、Bob 验证同名覆盖、两个强制值冲突、空值、普通字面值，以及 `PATH` 的整表替换、`prepend`/`append` 叠加与 `first`/`last` 排序去重。运行 `dotm env exec` 启动探针，按字节核对普通变量、重组后的 `PATH`、argv、实际 UID 和退出状态。在无配置仓库的 VM-B 使用同一探针。 |
 | 2. systemd 两级环境 | 使用真实的系统服务与两名用户的服务运行探针。Alice 得到用户覆盖及 `PATH` 前插/后插结果，Bob 得到系统默认值，专用键只出现在指定服务。覆盖 `linger` 已开、用户管理器当前离线、有自定义 XDG 目录的情况。重载前已运行的进程保留旧值，新进程得到新值；再执行一次 apply 不重写或重复重载。 |
 | 3. 新登录会话（Arch 白名单 PAM） | 在 KVM 验证仅存在 `/usr/lib/pam.d/` 厂商只读文件时正确复制到 `/etc/pam.d/` 后接入标记块。新建 TTY 登录、SSH 交互登录及 `ssh lab printenv EDITOR` 的单命令会话，分别以 Bash、Zsh、Fish 作为账号 shell；使用真实显示管理器登录一次，从桌面菜单启动探针。明确区分 PAM 会话阶段值与 Arch `/etc/login.defs`、`/etc/profile` 改写 `PATH` 后的登录 shell 最终值。使用 `scripts/kvm/lab.sh up <run-id> --desktop b` 和 `tests/e2e/pam.sh /data/dotm/runs/<run-id>` 复验；独立客体需先安装本轮同一原生包。对非白名单服务、非标准自定义 PAM 栈、关闭 `UsePAM` 设置反例，验证报错并输出手工接入指引且不改动原文件。 |
 | 4. 撤回和中断恢复 | 分别撤回用户覆盖、最后一个系统键、单个 PAM 服务及 unit 的最后一个专用键。模拟值文件写后、接入登录入口前和重载前中断；复跑只补缺项。检查 `.bak`、手改 PAM 标记冲突、无关配置保留、用户选择保留空文件及错误 unit 的诊断。只读预览检查同包新增的 PAM 引用、无法确认的 PAM 栈及本地同名配置对厂商配置的覆盖。 |
@@ -71,7 +71,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 ## 第一版其余能力的集成验收
 
-用 [`tests/e2e/packages.sh`](../../tests/e2e/packages.sh) 单独复跑软件包补装。在新建的 Arch 双机组准备两份 dotm 原生包（一份为本次构建，一份为软件包能力实现前的构建），在 A 安装 `paru`，确认 A 有 `base-devel`，A、B 均有 `sqlite`。脚本使用实际 pacman 本地库、快照同步库和 AUR 的 `hello`，并在本机镜像替身返回 404 时核对失败和 SQLite 记录。运行在 `/data/dotm/runs/<run-id>/package-acceptance/` 保存包摘要、命令退出码、软件包日志和无 Ruby 的 B 核验。双机保留用于复查。
+用 [`tests/e2e/packages.sh`](../../tests/e2e/packages.sh) 单独复跑软件包补装。在新建的 Arch 双机组准备两份 dotm 原生包（一份为本次构建，一份为软件包能力实现前的构建），在 A 安装 `paru`，确认 A 有 `base-devel`，A、B 均有 `sqlite`。脚本使用实际 pacman 本地库、快照同步库和 AUR 的 `hello`，并在本机镜像替身返回 404 时核对失败和 SQLite 记录。运行在 `/data/dotm/runs/<run-id>/package-acceptance/` 保存包摘要、命令退出码、软件包日志和 B 的纯目标端核验。双机保留用于复查。
 
 | 场景 | 通过条件 |
 |---|---|
@@ -91,7 +91,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 递归目录排除 | 用 [recursive-directory.sh](../../tests/e2e/recursive-directory.sh) 在 Arch A 提权导入，验证 CLI 与 Ruby 排除、子目录作用域、已有配套副本保留、跳过 FIFO 和未收录项缓存复用；在 A/B 的 `plan`、`apply` 中核对撤回候选、独立文件声明和目标实际内容。 |
 | Ruby 挂载单元与 tmpfiles | 用 [systemd-mount-tmpfiles.sh](../../tests/e2e/systemd-mount-tmpfiles.sh) 在双 Arch 目标核对带连字符路径的 `systemd.mount`/`systemd.automount` 转义命名、`apply` 自动挂载与按需触发、系统与用户（含自定义 XDG 目录）`systemd.tmpfiles` 在启动服务前自动执行 `systemd-tmpfiles --create`、重复应用幂等、撤回删除及旧包拒绝 `systemd_tmpfiles` 能力。 |
 | 普通导入 | 通过 `dotm import <本机路径> <目标.rb>` 导入四种标准入口、新建的拆分文件及两个 feature 共用的声明。导入本机文件 `lab:config` 后核对配套文件的字节，导入缺失的 `lab:/etc/example.conf` 应报告本机路径错误。两次均核对 SSH 调用次数为零。检查源路径、模式、相对链接和目录层级，重复导入只更新静态源文件。核对 ERB 和生成内容的跳过报告，验证条件歧义与同名冲突给出位置且保留声明和源文件，使用 `--as` 重试。 |
-| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Ruby 或 Git。两端核对 `apply`、`diff`、`pull` 的实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。 |
+| 本机与 SSH 反向同步 | 在本地模板派生的 Arch A/B 安装同一构建，从带 `jq` 的宿主机运行 [reverse-sync.sh](../../tests/e2e/reverse-sync.sh) 并传入本轮运行目录。A 持有测试仓库，B 不安装 Git。两端核对 `apply`、`diff`、`pull` 的实际输出和退出码，覆盖未变、仅工作区变更、仅目标变更、同改一致、冲突和未知基线。核对覆盖手工改动的警告、按路径选择、预演、实机状态摘要及 `git diff`。 |
 | 反向同步来源和授权 | 在同一用例核对此前接管的静态源、递归目录中的二进制修改、新增执行文件、排除与删除确认。共用来源写入前报告受影响的主机，确认后在另一台主机 `plan` 看到待部署。核对 ERB 和 Ruby 字面量的来源诊断，确认 `dev/git` 唯一映射可回写并通过 `build` 和 `plan`，歧义时保留声明。使用临时密钥和合成数据核对敏感正文隐藏，显式授权后仅修改整份文件对应的密文，通过 `secret decrypt` 回读原始字节。 |
 | 整目录导入和 Git 克隆 | 在 Arch A 导入本机目录，提交并全新克隆后，在 A 本机和 SSH 目标 B 预览、应用同一份配置。核对普通文件、链接、空目录、Ruby 权限例外和覆写顺序。空 `.keep` 仅保留目录，配套目录旁没有旧 JSON。来源权限漂移及缺项有报告，旧格式与冲突在写入前停止。 |
 | 敏感导入 | 在 Arch A 上以无权访问 socket 的账号执行 `import --secret` 导入受保护文件，核对权限错误及工作区内容。以 `dotm` 组成员执行同一命令，核对本机特权服务加密整份文件，发起账号将声明写入指定的 Ruby 文件（含拆分文件）。核对密文路径、声明的相对路径和文件属主，在 SSH 目标 B 核对部署结果，并检查路径冲突。 |
@@ -100,7 +100,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 | 密文路径参数来源 | 用 Ruby 3.4.x 离线构建，核对 PPPoE 账号和密码引用主机入口旁不同的密文。验证经 feature、module、拆分文件、默认值、模块输出、数组、映射及 ERB 转发时保持来源。核对同路径别名合并或去重、同名不同文件不混用、歧义时报错和普通字符串参数行为。通过安装脚本生成核对 NetworkManager Wi-Fi 口令指向与配置包相同的密文。 |
 | 敏感项编辑 | 在隔离工作区通过 `secret edit` 从空白创建、修改及清空已有条目。用 `secret decrypt` 核对明文，并比较无变化退出前后的密文字节。验证空白退出、编辑器失败或中断时保留原状态并清理临时副本。通过真实终端核对编辑器挂起与恢复。 |
 | 首次覆盖与原位备份 | 预置未受管的 `app.conf`，分别验证备份名为 `.bak`、已占用时顺延为 `.bak.1`、前两者均占用时使用 `.bak.2`。核对原内容及既有备份；单独预览不写盘，后续常规应用不增加备份。备份失败保留原件；敏感文件使用随包公钥在目标端加密备份，解密后与原始字节相同。 |
-| 工作区密钥管理与独立解密 | 在 Arch A 的测试仓库验证 `key init/public/import/export/rotate` 的公钥、口令和权限规则。用显式私钥路径和默认系统路径核对密钥选择，验证旧加密私钥可经显式路径迁移。在不含 Ruby 和配置仓库的 Arch B 使用 `secret decrypt` 解密普通 `.age` 密文与编号加密备份。用显式的旧加密导出复核历史备份可离线恢复。 |
+| 工作区密钥管理与独立解密 | 在 Arch A 的测试仓库验证 `key init/public/import/export/rotate` 的公钥、口令和权限规则。用显式私钥路径和默认系统路径核对密钥选择，验证旧加密私钥可经显式路径迁移。在无配置仓库的 Arch B 使用 `secret decrypt` 解密普通 `.age` 密文与编号加密备份。用显式的旧加密导出复核历史备份可离线恢复。 |
 | 仓库与目标机单一私钥 | 在本地模板派生的 Arch A/B 客体安装同一构建，运行 `tests/e2e/age-identity.sh <运行目录>`。在 A 通过终端初始化仓库密钥和导出加密副本，在 B 核对唯一部署私钥的路径、属主权限、错误私钥、多私钥和无私钥的普通资源场景。对同一包执行远程预览与应用并恢复加密备份，核对结果和状态记录隐藏明文。 |
 | 删除与动作重试 | 三种删除选择分别验证（含远程两段式 stdin 帧传递确认及锁内指纹复核）。确认后文件变化时跳过；非交互待决定也可记录本轮成功；目录始终保留。验证用户作用域 `action` 降权到目标用户执行、超时控制与 stderr 捕获。删除后重载失败仅重试动作，执行结果未知时显示状态并按当前声明处理。 |
 
@@ -124,7 +124,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 | `import`、`keys`、`sensitive` | 普通导入、目标端密钥和独立解密、敏感项校验与故障恢复 |
 | `withdrawal`、`actions` | 撤回决定、按实际变更触发动作及重试 |
 
-每个案例在 `/data/dotm/runs/<run-prefix>-v1/` 保存产品树、包摘要、退出码、前后 Git 状态、双机 ELF 指纹和 SQLite 摘要，详细命令与证据保存在对应实验室运行目录。分发后核对每台机器实际运行的 ELF；B 在验收前后都检查无 Ruby、Git、测试配置仓库或宿主工作树挂载。加密测试只使用合成凭据，详细输出由脚本核对不包含测试秘密。
+每个案例在 `/data/dotm/runs/<run-prefix>-v1/` 保存产品树、包摘要、退出码、前后 Git 状态、双机 ELF 指纹和 SQLite 摘要，详细命令与证据保存在对应实验室运行目录。分发后核对每台机器实际运行的 ELF；B 在验收前后都检查无 Git、测试配置仓库或宿主工作树挂载。加密测试只使用合成凭据，详细输出由脚本核对不包含测试秘密。
 
 **贯穿验收的三个问题**：本轮实际使用的是当前工作区生成的哪份包？目标机已成功处理了哪些资源？下一次应用需要补做哪些操作？预览、应用结果和 SQLite 记录应能分别回答，并对敏感内容遵循同一套显示规则。
 
@@ -133,7 +133,7 @@ DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
 
 按 [KVM 测试环境](kvm.md#local-vm-templates) 从现有模板启动两台客体。在 VM-A 将待验收源码复制到临时目录，从 `packaging/arch` 运行 `makepkg` 生成发行候选包。先在 A 安装上一版本包并从工作区构包，再用 `pacman -U` 升级发行候选包。保持同一工作区和缓存再次构包，核对缓存重新生成和已安装资源归属。在干净的 B 上用同一发行候选包完成首次安装的发布冒烟。
 
-随后在构建副本执行 `cp -a tests/e2e/builtin/{modules,features} builtin/`，重新打包，在 A、B 安装同一份含夹具的测试包，并创建名为 `other` 的普通目标用户。夹具仅加入这份测试包。再从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本核对 pacman 文件清单及二进制摘要，用安装后的发起端构包，并在两台客体预览、应用和再次预览。B 无 Ruby，且验收期间暂移 `/usr/share/dotm`，用于验证配置包与生成的磁盘和 LiveCD 脚本可以独立运行。
+随后在构建副本执行 `cp -a tests/e2e/builtin/{modules,features} builtin/`，重新打包，在 A、B 安装同一份含夹具的测试包，并创建名为 `other` 的普通目标用户。夹具仅加入这份测试包。再从宿主机运行 `tests/e2e/builtin.sh /data/dotm/runs/<run-id>`。脚本核对 pacman 文件清单及二进制摘要，用安装后的发起端构包，并在两台客体预览、应用和再次预览。B 在验收期间暂移 `/usr/share/dotm`，用于验证配置包与生成的磁盘和 LiveCD 脚本可以独立运行。
 
 随后核对显式工作区封装、来源隔离、诊断与导入。脚本使用同一二进制，修改 A 上未用定义、已用依赖的素材和 Ruby 求值器，分别核对缓存命中和失效。移去磁盘与 LiveCD 生成所需的素材时，核对报错路径和输出未发布。结束时恢复两端资料并回读包文件状态，归档命令、状态、清单和摘要。
 

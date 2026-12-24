@@ -76,7 +76,7 @@ pacman --root "$root" -Q base systemd dotm xorg-font-util xorg-fonts-encodings h
 "$initiator_dotm" --version
 sha256sum "$initiator_dotm" "$target_dotm" "$installer"
 printf 'Ruby %s\n' "$(ruby --disable-gems -rerb -e 'puts RUBY_VERSION')"
-[[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db ]]
+[[ ! -e $root/var/lib/pacman/sync/core.db ]]
 chroot "$root" pacman -T sh
 chroot "$root" useradd --create-home --user-group --uid 1460 --shell /bin/bash c1alice
 install -d -o 1460 -g 1460 "$user_home/.dotm-c1"

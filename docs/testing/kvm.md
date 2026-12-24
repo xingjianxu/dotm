@@ -10,7 +10,7 @@
 |---|---|---|
 | KVM 宿主机 | 建议可用内存至少 8 GiB；`/data/dotm` 初始预留 80 GiB，按实际镜像、缓存及失败现场占用扩容 | Linux x86_64，启用 KVM，安装支持 Unix socket SSH 转发与 stream 网卡的 QEMU（含 `qemu-img`）、Python 3.11+、OpenSSH、socat、curl、GnuPG、xorriso。脚本直接启动 QEMU。源码仍在开发者的 Git 工作树中；宿主机上的构建交付 Arch 可运行的包。 |
 | VM-A：`dotm-control` | 4 vCPU、4 GiB RAM、32 GiB 虚拟磁盘 | 安装 dotm（含 `dotm` 系统组与 `tmpfiles` 配置）、Ruby 3.4.x 与 ERB、Git、OpenSSH 客户端与服务端、sudo、paru 及 `base-devel`。持有本轮配置工作区，执行离线构建、本机应用、SSH 分发和批量汇总。A 同时允许从 A 自身以 SSH 访问，以覆盖与 B 相同的远程入口。 |
-| VM-B：`dotm-target` | 2 vCPU、2 GiB RAM、16 GiB 虚拟磁盘 | 精简 Arch、dotm 及其目标端运行依赖、OpenSSH 服务端、sudo（按用例可选预装 `paru` 以覆盖有/无 `paru` 场景）。验收开始和结束均确认找不到 `ruby`，无测试配置仓库，也未挂载宿主工作树。用于纯目标端、权限不足、故障和恢复用例。 |
+| VM-B：`dotm-target` | 2 vCPU、2 GiB RAM、16 GiB 虚拟磁盘 | 精简 Arch、dotm 及其目标端运行依赖、OpenSSH 服务端、sudo（按用例可选预装 `paru` 以覆盖有/无 `paru` 场景）。包安装时解析 Ruby 和 ERB 依赖。验收开始和结束均确认无测试配置仓库，也未挂载宿主工作树。用于纯目标端、权限不足、故障和恢复用例。 |
 
 ## 建立可重建的环境
 

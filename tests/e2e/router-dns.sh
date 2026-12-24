@@ -75,7 +75,7 @@ trap 'printf "router DNS acceptance failed at line %s. Evidence %s\n" "$LINENO" 
 record 0 version-a remote a 'systemd-detect-virt --vm && uname -r && sha256sum /usr/bin/dotm &&
     pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 version-b remote b 'systemd-detect-virt --vm && uname -r && sha256sum /usr/bin/dotm &&
-    pacman -Q dotm && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
+    pacman -Q dotm && ! findmnt -rn -t 9p,virtiofs'
 grep -Fx kvm "$out/version-a.stdout" "$out/version-b.stdout"
 grep -Eq '^3\.4\.[0-9]+$' "$out/version-a.stdout"
 diff -u <(sed -n '3p' "$out/version-a.stdout") <(sed -n '3p' "$out/version-b.stdout")

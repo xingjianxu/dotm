@@ -20,7 +20,7 @@ pacman_sync=$(realpath -e -- "$5")
 [[ $root == /var/tmp/*/root && -f $root/etc/arch-release && $(stat -c %u "$root") == 0 ]]
 [[ ! -e $root/home/c2alice && ! -e $root/var/lib/dotm/install-resources && ! -S $root/run/systemd/private ]]
 [[ -x $root/usr/bin/codex && -r $rust_dist/official/dist/channel-rust-stable.toml.sha256 ]]
-[[ ! -e $root/usr/bin/ruby && ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
+[[ ! -e $root/var/lib/pacman/sync/core.db && ! -e $root/var/lib/pacman/sync/extra.db ]]
 [[ -s $pacman_sync/core.db && -s $pacman_sync/extra.db ]]
 [[ $(ruby --disable-gems -rerb -e 'puts RUBY_VERSION') == 3.4.* ]]
 initiator_dotm=/usr/bin/dotm

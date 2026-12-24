@@ -42,7 +42,7 @@ record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm sys
 if [[ " ${roles[*]} " == *' a '* ]]; then
     record 0 paru-version remote admin-a 'paru --version'
 fi
-record 0 b-version remote admin-b 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd && ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 b-version remote admin-b 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 diff <(head -1 "$out/a-version.stdout") <(head -1 "$out/b-version.stdout")
 
 for role in "${roles[@]}"; do

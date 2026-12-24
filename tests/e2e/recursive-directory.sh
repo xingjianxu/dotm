@@ -37,7 +37,7 @@ expect() {
 echo "Evidence directory $out"
 sha256sum "$0" "$previous" > "$out/inputs.sha256"
 expect 0 version-a remote a 'set -e; pacman -Q dotm; uname -r; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"; git --version'
-expect 0 version-b remote b 'set -e; pacman -Q dotm; uname -r; sha256sum /usr/bin/dotm; ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 version-b remote b 'set -e; pacman -Q dotm; uname -r; sha256sum /usr/bin/dotm; ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 diff <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-a.stdout") <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-b.stdout")
 repo=$(remote a 'mktemp -d /var/tmp/dotm-recursive.XXXXXXXX')
 original=$repo
@@ -347,5 +347,5 @@ for role in ("a", "b"):
         assert tree + "/.hidden" in paths and tree + "/session.tmp" in paths, report
         assert tree + "/sub/session.tmp" not in paths, report
 PY_E2E
-expect 0 final-role-b remote b "! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$original' && test ! -e '$repo'"
+expect 0 final-role-b remote b "! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$original' && test ! -e '$repo'"
 printf 'Recursive directory acceptance passed. Evidence in %s\n' "$out"

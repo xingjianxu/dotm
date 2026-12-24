@@ -14,9 +14,11 @@
 
 | 机器角色 | 需要安装什么 | 说明 |
 | --- | --- | --- |
-| **管理机（发起部署）** | `dotm`、`ruby`（3.2+）、`ruby-erb` | 如果要通过 SSH 部署到其他机器，还需要 OpenSSH 客户端。 |
-| **纯远程目标机** | `dotm` 的 Arch 包、OpenSSH 服务端 | **不需要**安装 Ruby，也不需要克隆配置仓库。 |
-| **本机同时发起并应用配置** | dotm 的 Arch 包、Ruby 3.2 或更高版本、ERB | 仅在本机使用时无需配置 SSH 服务端。 |
+| **管理机（发起部署）** | `dotm` 的 Arch 包 | 如果要通过 SSH 部署到其他机器，还需要 OpenSSH 客户端。 |
+| **纯远程目标机** | `dotm` 的 Arch 包、OpenSSH 服务端 | 通过 SSH 接收配置包，无需克隆配置仓库。 |
+| **本机同时发起并应用配置** | `dotm` 的 Arch 包 | 仅在本机使用时无需配置 SSH 服务端。 |
+
+pacman 安装 dotm 的 Arch 包时会自动安装 `jq`、`ruby` 和 `ruby-erb`。发起端求值要求 Ruby 3.2 或更高版本。
 
 > [!NOTE]
 > 如果某台目标机需要通过 `aur_packages` 安装 AUR 软件包，该目标机还需要安装 `paru`，并准备一个可用的非 `root` 构建账号。
@@ -26,7 +28,7 @@
 在已更新的 Arch Linux（`x86_64`）上，使用**普通用户账号**执行：
 
 ```bash
-sudo pacman -S --needed base-devel git ruby ruby-erb
+sudo pacman -S --needed base-devel git
 git clone https://github.com/xingjianxu/dotm.git
 cd dotm/packaging/arch
 makepkg -si
@@ -59,7 +61,7 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 dotm update
 ```
 
-本命令需要 `curl` 和 `jq`。它从官方 GitHub 的 `latest` 渠道下载最新发布的 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。相同版本已经安装时，pacman 会跳过安装。
+本命令使用 `curl` 和 `jq`。Arch 包会安装 `jq`，运行更新前请确保可选依赖 `curl` 已安装。它从官方 GitHub 的 `latest` 渠道下载最新发布的 `master` 包，核对 SHA-256，再执行本机的 `pacman -U --needed`。普通用户会在安装阶段通过 sudo 提权，请按 pacman 的提示确认。相同版本已经安装时，pacman 会跳过安装。
 
 ### 使用已发布的 Arch 包
 
@@ -88,7 +90,7 @@ scripts/release/channel.sh verify "$channel" "$work/index.json" \
 sudo pacman -U ./dotm-*.pkg.tar.zst
 ```
 
-管理机和目标机请尽量保持同一版本的 dotm，避免新特性不兼容。构建工具和 Ruby 只需留在管理机。
+管理机和目标机请尽量保持同一版本的 dotm，避免新特性不兼容。构建工具只需留在管理机。
 
 ## 查询内置配置
 

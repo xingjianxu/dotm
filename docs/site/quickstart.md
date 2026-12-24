@@ -7,7 +7,7 @@
 在已更新的 Arch Linux（`x86_64`）上，使用**普通用户账号**执行以下命令构建并安装 `dotm`：
 
 ```bash
-sudo pacman -S --needed base-devel git ruby ruby-erb
+sudo pacman -S --needed base-devel git
 git clone https://github.com/xingjianxu/dotm.git
 cd dotm/packaging/arch
 makepkg -si

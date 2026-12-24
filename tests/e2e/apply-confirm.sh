@@ -27,7 +27,7 @@ for role in a b; do
 done
 cmp "$out/a-version.log" "$out/b-version.log"
 remote a 'ruby --disable-gems -rerb -e "abort unless RUBY_VERSION.start_with?(%q[3.4.]); puts RUBY_VERSION"' >"$out/ruby.log"
-remote b '! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
+remote b '! findmnt -rn -t 9p,virtiofs'
 local_host=$(remote a 'dotm config get host')
 [[ $local_host =~ ^[a-zA-Z0-9_.-]+$ && $local_host != lab && $local_host != -* ]]
 jq -e 'all([.hosts[0].binding.bound_host, .hosts[0].binding.configured_host][]; . == null or . == "lab")' \

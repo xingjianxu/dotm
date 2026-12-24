@@ -25,7 +25,7 @@ record() {
 }
 
 on_a() { remote a "cd '$workspace' && $1"; }
-target_only() { remote b "! command -v ruby && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
+target_only() { remote b "test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 run_dotm() {
     local target=''
     if [[ $1 == b ]]; then target='--host lab'; fi

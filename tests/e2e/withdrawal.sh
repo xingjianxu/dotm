@@ -51,7 +51,6 @@ home() {
 trap cleanup EXIT
 repo=$(remote a 'mktemp -d /var/tmp/dotm-withdrawal.XXXXXXXX')
 [[ $(remote a 'sha256sum /usr/bin/dotm') == "$(remote b 'sha256sum /usr/bin/dotm')" ]]
-remote b 'if command -v ruby; then exit 1; fi'
 remote admin-a 'sudo -n /usr/bin/dotm config set host lab'
 on_a 'mkdir hosts features; cat > features/lower.rb' <<'RUBY'
 file '~/.dotm-issue11/revert', content: 'lower'
@@ -363,5 +362,5 @@ SQL
     [[ $(sql "$scope" 'SELECT count(*) FROM deletion_events') == 4 ]]
     sql "$scope" 'SELECT run_id, path FROM deletion_events ORDER BY run_id, path' | tee "$out/$scope-events"
 done
-remote b 'if command -v ruby; then exit 1; fi; test ! -e ~/hosts; test ! -e ~/.local/share/dotm'
+remote b 'test ! -e ~/hosts; test ! -e ~/.local/share/dotm'
 printf 'Verified withdrawal, decisions, replay, SQLite history and retry on local A and SSH B.\n'
