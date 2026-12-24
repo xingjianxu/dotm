@@ -807,8 +807,43 @@ fn resume_after_configure_requires_the_same_private_key_and_mode() {
     let site = Workspace::new();
     let inputs = site.unpack_preflight("");
     let identity = site.path().join("original-identity");
-    let target = site.path().join("target-key");
+    let mount = site.path().join("target-root");
+    let repo = mount.join("etc/dotm");
+    let target = repo.join(".current/age.txt");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    for (path, mode) in [
+        (repo.as_path(), 0o771),
+        (target.parent().unwrap(), 0o755),
+        (&mount.join("etc"), 0o755),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
     fs::write(&identity, b"synthetic immutable identity").unwrap();
+    let ownership_fixture = inputs.join("fixture-ownership.py");
+    fs::write(
+        &ownership_fixture,
+        r#"
+import os
+import runpy
+import sys
+from types import SimpleNamespace
+
+script, *args = sys.argv[1:]
+repo = os.stat(os.path.join(args[1], "etc/dotm"))
+fstat = os.fstat
+
+def fixture_stat(fd):
+    stat = fstat(fd)
+    gid = 34567 if (stat.st_dev, stat.st_ino) == (repo.st_dev, repo.st_ino) else 0
+    return SimpleNamespace(st_uid=0, st_gid=gid, st_mode=stat.st_mode,
+                           st_dev=stat.st_dev, st_size=stat.st_size, st_nlink=stat.st_nlink)
+
+os.fstat = fixture_stat
+sys.argv = [script, *args]
+runpy.run_path(script, run_name="__main__")
+"#,
+    )
+    .unwrap();
 
     let preflight = |level: &str| {
         Command::new(&site.bash)
@@ -816,26 +851,32 @@ fn resume_after_configure_requires_the_same_private_key_and_mode() {
             .args([
                 "-c",
                 r#"
-source "${1%/*}/preflight.sh"
+INSTALL_DIR=${1%/*}
+source "$INSTALL_DIR/preflight.sh"
 source "$1"
 INSTALL_LEVEL=$4
 INSTALL_IDENTITY=$2
-target=$3
+CLEANUP_TEMP=$3
 REINSTALL_MOUNT_ACTION=(rebuild)
 assert_safe_path() { [[ -d $1 && ! -L $1 ]]; }
 reinstall_path_mount() { printf '0\n'; }
 reinstall_open_inspection() { return 0; }
-reinstall_mount_relative() { printf '%s\n' "$target"; }
+reinstall_mount_relative() { printf '%s%s\n' "$CLEANUP_TEMP" "$2"; }
 reinstall_close_inspection() { return 0; }
-# Model root ownership in the isolated test directory while reading real modes and links.
-stat() { printf '0:0:%s\n' "$(command stat -c '%a:%h' -- "$target")"; }
+install_inspect_repository_group() { INSTALL_REPO_GID=34567; }
+# Model root ownership on unprivileged hosts. Keep real modes, links and contents.
+python3() {
+    local isolation=$1
+    shift
+    command python3 "$isolation" "$INSTALL_DIR/fixture-ownership.py" "$@"
+}
 install_preflight_key
 "#,
                 "installer-resume-key-test",
             ])
             .arg(inputs.join("runtime.sh"))
             .arg(&identity)
-            .arg(&target)
+            .arg(&mount)
             .arg(level)
             .output()
             .unwrap()

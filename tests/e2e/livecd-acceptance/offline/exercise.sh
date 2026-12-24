@@ -270,6 +270,36 @@ exercise() (
         umount -- "$work/top"
     done
 
+    local key="$repository/.current/age.txt" failure
+    for failure in mode hardlink symlink content; do
+        mount -t btrfs -o subvolid=5 /dev/vda2 "$work/top"
+        case $failure in
+            mode) chmod 0640 "$key" ;;
+            hardlink) ln -- "$key" "$key.extra" ;;
+            symlink)
+                mv -- "$key" "$key.original"
+                ln -s -- age.txt.original "$key"
+                ;;
+            content)
+                mv -- "$key" "$key.original"
+                install -o root -g root -m 0600 /dev/null "$key"
+                ;;
+        esac
+        stat -c '%i:%a:%h:%F' -- "$key" > "$work/key-conflict.before"
+        umount -- "$work/top"
+        reject_unchanged "resume-key-$failure" resume '目标系统工作区私钥不一致或权限不安全' \
+            "${installer[@]}" "${options[@]}" --state "$state" --resume
+        mount -t btrfs -o subvolid=5 /dev/vda2 "$work/top"
+        cmp -- "$work/key-conflict.before" <(stat -c '%i:%a:%h:%F' -- "$key")
+        case $failure in
+            mode) chmod 0600 "$key" ;;
+            hardlink) rm -- "$key.extra" ;;
+            symlink|content) mv -T -- "$key.original" "$key" ;;
+        esac
+        cmp -- "$work/after-failure.age" <(sha256sum < "$key")
+        umount -- "$work/top"
+    done
+
     launch resume resume "${installer[@]}" "${options[@]}" --state "$state" --resume
     check_report "$state/report.json"
     jq -e --arg id "$id" '.install_id == $id and .stage == "complete" and .status == "succeeded" and
