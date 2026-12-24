@@ -6,6 +6,44 @@ module Dotm
     Reservation = Data.define(:mac, :address, :hostname, :site)
     RaConfig = Data.define(:mode, :start_ip, :end_ip, :site)
     DelegateEntry = Data.define(:target, :subnet_id, :site)
+    MasqueradeRule = Data.define(:from, :to, :source, :destination, :name, :site, :auto)
+    ForwardRule = Data.define(:from, :to, :ipv6, :destination, :protocol, :ports, :name, :site, :auto)
+    AllowInputRule = Data.define(:name, :protocol, :ports, :interface, :source, :site)
+    PortForwardRule = Data.define(:name, :from, :protocol, :port, :to_address, :to_port, :destination, :site)
+
+    class FirewallConfig
+      attr_reader :sites, :masquerades, :forwards, :allow_inputs, :port_forwards, :mss_clamp, :auto_mss_clamp
+      attr_accessor :role, :role_site,
+        :input_policy, :input_policy_site,
+        :forward_policy, :forward_policy_site,
+        :ipv6_forward_policy, :ipv6_forward_policy_site,
+        :extra_config, :extra_config_site,
+        :mss_clamp_disabled
+
+      def initialize(site)
+        @sites = [site]
+        @masquerades = []
+        @forwards = []
+        @allow_inputs = []
+        @port_forwards = []
+        @mss_clamp = []
+        @auto_mss_clamp = []
+        @mss_clamp_disabled = false
+      end
+
+      def site = @sites.first
+      def mss_clamp_disabled? = @mss_clamp_disabled
+
+      def effective_role(registry)
+        return @role unless @role.nil?
+        return :gateway if registry.router_mode? ||
+          !@masquerades.empty? || !@forwards.empty? || !@port_forwards.empty? ||
+          !@mss_clamp.empty? || !@auto_mss_clamp.empty? ||
+          !@forward_policy.nil? || !@ipv6_forward_policy.nil?
+
+        :host
+      end
+    end
 
     class DhcpConfig
       attr_reader :range, :start_ip, :end_ip, :lease, :gateway, :dns_servers, :reservations, :site
@@ -104,7 +142,8 @@ module Dotm
         :autoconnect_priority, :autoconnect_priority_site,
         :activate, :activate_site,
         :extra_config, :extra_config_site,
-        :dhcp, :ra, :pppoe
+        :dhcp, :ra, :pppoe,
+        :internet_via, :internet_via_ipv6, :internet_via_site
 
       def initialize(name, kind, site)
         @name = name

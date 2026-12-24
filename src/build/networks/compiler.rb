@@ -11,6 +11,7 @@ module Dotm
         Backends::Pppoe.new(@registry, @evaluation).compile!
         Backends::Dnsmasq.new(@registry, @evaluation).compile!
         Backends::Sysctl.new(@registry, @evaluation).compile!
+        Backends::Nftables.new(@registry, @evaluation).compile!
       end
     end
   end

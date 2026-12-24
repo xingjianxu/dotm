@@ -131,7 +131,7 @@ module Dotm
     end
 
     class Registry
-      attr_reader :networks, :pppoes, :endpoints, :dns, :router_site
+      attr_reader :networks, :pppoes, :endpoints, :dns, :router_site, :firewall
 
       def initialize(evaluation)
         @evaluation = evaluation
@@ -139,6 +139,7 @@ module Dotm
         @pppoes = {}
         @endpoints = {}
         @dns = DnsConfig.new
+        @firewall = nil
         @frozen_reads = {}
         @declared = false
         @router = false
@@ -148,8 +149,41 @@ module Dotm
       def declared? = @declared
       def router? = @router
 
+      def ensure_firewall!(site)
+        if @firewall
+          @firewall.sites << site
+          @firewall
+        else
+          @firewall = FirewallConfig.new(site)
+        end
+      end
+
       def router_mode?
-        @router || !@pppoes.empty? || @networks.values.any? { |net| net.dhcp || net.ra }
+        @router || !@pppoes.empty? || @networks.values.any? { |net| net.dhcp || net.ra || net.internet_via }
+      end
+
+      def interface_for(name)
+        if (network = @networks[name])
+          network.interface
+        elsif (pppoe = @pppoes[name])
+          pppoe.ifname
+        elsif (endpoint = @endpoints[name])
+          interface_for(endpoint.via)
+        end
+      end
+
+      def egress_interface_for(name)
+        if (pppoe = resolve_pppoe(name))
+          pppoe.ifname
+        elsif (network = @networks[name])
+          network.interface
+        elsif (endpoint = @endpoints[name])
+          interface_for(endpoint.via)
+        end
+      end
+
+      def target_subnets(_name)
+        nil
       end
 
       def ipv6_routing?
@@ -320,6 +354,7 @@ module Dotm
       def validate!
         return unless @declared
 
+        Policies.new(self, @evaluation).expand!
         Validator.new(self, @evaluation).validate!
       end
 

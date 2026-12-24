@@ -11,7 +11,7 @@ module Dotm
           return unless @registry.needs_dnsmasq?
 
           pools = build_pools
-          is_router = @registry.router_mode? || !pools.empty?
+          is_router = !pools.empty?
           args = {}
           args[:role] = is_router ? :router : :dns
           if is_router

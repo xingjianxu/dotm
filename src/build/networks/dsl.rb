@@ -408,6 +408,24 @@ module Dotm
         set_scalar(:extra_config, value, site, "#{loc(site)}: network #{@network.name.inspect} extra_config")
       end
 
+      def internet_via(target, ipv6: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: network #{@network.name.inspect} internet_via"
+        unless @network.kind == :lan
+          raise EvaluationError, "#{label} is only supported on lan networks"
+        end
+        Networks.validate_name(target, label)
+        unless ipv6.nil? || ipv6.equal?(true) || ipv6.equal?(false)
+          raise EvaluationError, "#{label} ipv6: must be true, false or nil"
+        end
+        if @network.internet_via && @network.internet_via != target
+          raise EvaluationError, "#{label} conflicts with #{@network.internet_via.inspect} at #{loc(@network.internet_via_site)}"
+        end
+        @network.internet_via = target
+        @network.internet_via_ipv6 = ipv6 unless ipv6.nil?
+        @network.internet_via_site = site
+      end
+
       private
 
       def loc(site) = @registry.format_location(site)
@@ -448,6 +466,142 @@ module Dotm
           raise EvaluationError, "#{label} must be an integer in 0..4294967295"
         end
         set_scalar(attr, value, site, label)
+      end
+    end
+
+    class FirewallDSL
+      def initialize(registry, evaluation, firewall)
+        @registry = registry
+        @evaluation = evaluation
+        @firewall = firewall
+      end
+
+      def role(value)
+        site = @evaluation.source_location
+        unless %i[host gateway].include?(value)
+          raise EvaluationError, "#{loc(site)}: firewall role must be :host or :gateway, got #{value.inspect}"
+        end
+        set_scalar(:role, value, site, "role")
+      end
+
+      def input_policy(value)
+        site = @evaluation.source_location
+        unless %i[unmanaged drop].include?(value)
+          raise EvaluationError, "#{loc(site)}: firewall input_policy must be :unmanaged or :drop, got #{value.inspect}"
+        end
+        set_scalar(:input_policy, value, site, "input_policy")
+      end
+
+      def forward_policy(value)
+        site = @evaluation.source_location
+        unless %i[accept drop unmanaged].include?(value)
+          raise EvaluationError, "#{loc(site)}: firewall forward_policy must be :accept, :drop or :unmanaged, got #{value.inspect}"
+        end
+        set_scalar(:forward_policy, value, site, "forward_policy")
+      end
+
+      def ipv6_forward_policy(value)
+        site = @evaluation.source_location
+        unless %i[unmanaged drop].include?(value)
+          raise EvaluationError, "#{loc(site)}: firewall ipv6_forward_policy must be :unmanaged or :drop, got #{value.inspect}"
+        end
+        set_scalar(:ipv6_forward_policy, value, site, "ipv6_forward_policy")
+      end
+
+      def masquerade(from, to:, source: nil, destination: nil, name: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: firewall masquerade"
+        Networks.validate_name(from, "#{label} from")
+        Networks.validate_name(to, "#{label} to:")
+        Networks.validate_name(name, "#{label} name:") unless name.nil?
+        src = Address.parse(source, "#{label} source:", family: :ipv4, route: true).subnet unless source.nil?
+        dest = if destination.nil?
+          nil
+        elsif destination.include?("/")
+          Address.parse(destination, "#{label} destination:", family: :ipv4, route: true).subnet
+        else
+          Networks.parse_ip(destination, "#{label} destination:", family: :ipv4).first
+        end
+        @firewall.masquerades << MasqueradeRule.new(
+          from: from, to: to, source: src, destination: dest,
+          name: name, site: site, auto: false
+        )
+      end
+
+      def forward(from, to:, ipv6: false, destination: nil, protocol: nil, ports: nil, name: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: firewall forward"
+        Networks.validate_name(from, "#{label} from")
+        Networks.validate_name(to, "#{label} to:")
+        Networks.validate_name(name, "#{label} name:") unless name.nil?
+        unless ipv6.equal?(true) || ipv6.equal?(false)
+          raise EvaluationError, "#{label} ipv6: must be true or false"
+        end
+        dest = Networks.parse_ip(destination, "#{label} destination:", family: :ipv6).first unless destination.nil?
+        @firewall.forwards << ForwardRule.new(
+          from: from, to: to, ipv6: ipv6,
+          destination: dest, protocol: protocol, ports: ports,
+          name: name, site: site, auto: false
+        )
+      end
+
+      def allow_input(name = nil, protocol:, ports:, interface: nil, source: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: firewall allow_input"
+        Networks.validate_name(name, "#{label} name") unless name.nil?
+        @firewall.allow_inputs << AllowInputRule.new(
+          name: name, protocol: protocol, ports: ports,
+          interface: interface, source: source, site: site
+        )
+      end
+
+      def port_forward(name = nil, from:, protocol:, port:, to_address:, to_port: nil, destination: nil)
+        site = @evaluation.source_location
+        label = "#{loc(site)}: firewall port_forward"
+        Networks.validate_name(name, "#{label} name") unless name.nil?
+        Networks.validate_name(from, "#{label} from:")
+        @firewall.port_forwards << PortForwardRule.new(
+          name: name, from: from, protocol: protocol, port: port,
+          to_address: to_address, to_port: to_port, destination: destination, site: site
+        )
+      end
+
+      def mss_clamp(value)
+        site = @evaluation.source_location
+        if value.nil? || value.equal?(false)
+          @firewall.mss_clamp_disabled = true
+          return
+        end
+        @firewall.mss_clamp_disabled = false
+        items = Array === value ? value : [value]
+        items.each do |item|
+          if Symbol === item
+            Networks.validate_name(item, "#{loc(site)}: firewall mss_clamp")
+          else
+            Networks.validate_interface(item, "#{loc(site)}: firewall mss_clamp")
+          end
+          @firewall.mss_clamp << item unless @firewall.mss_clamp.include?(item)
+        end
+      end
+
+      def extra_config(value)
+        set_scalar(:extra_config, value, @evaluation.source_location, "extra_config")
+      end
+
+      private
+
+      def loc(site) = @registry.format_location(site)
+
+      def set_scalar(attr, value, site, field)
+        previous_site = @firewall.public_send("#{attr}_site")
+        if previous_site
+          previous = @firewall.public_send(attr)
+          if previous != value
+            raise EvaluationError, "#{loc(site)}: firewall #{field} conflicts with #{previous.inspect} at #{loc(previous_site)}"
+          end
+        end
+        @firewall.public_send("#{attr}=", value)
+        @firewall.public_send("#{attr}_site=", site)
       end
     end
 
@@ -513,6 +667,14 @@ module Dotm
         raise EvaluationError, "#{@registry.format_location(site)}: dns requires a block" unless block
 
         DnsDSL.new(@registry, @evaluation).instance_eval(&block)
+      end
+
+      def firewall(&block)
+        site = @evaluation.source_location
+        raise EvaluationError, "#{@registry.format_location(site)}: firewall requires a block" unless block
+
+        fw = @registry.ensure_firewall!(site)
+        FirewallDSL.new(@registry, @evaluation, fw).instance_eval(&block)
       end
 
       private
