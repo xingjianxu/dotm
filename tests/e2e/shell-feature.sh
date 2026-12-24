@@ -118,7 +118,7 @@ GUEST
 done
 
 manifest <<'RUBY'
-default_user "dotm_shell_default"
+default_user "dotm_shell_default", nopasswd: false
 use_feature "builtin/shell", fish: { shortcuts: false, extra_config: "if true" }
 RUBY
 for role in a b; do
@@ -140,7 +140,7 @@ for role in a b; do
 done
 
 manifest <<'RUBY'
-default_user "dotm_shell_default"
+default_user "dotm_shell_default", nopasswd: false
 use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
 for_user "dotm_shell_other" do
@@ -254,7 +254,7 @@ GUEST
 done
 
 manifest <<'RUBY'
-default_user "dotm_shell_default"
+default_user "dotm_shell_default", nopasswd: false
 use_feature "builtin/shell",
   fish: { greeting: "", env: { DOTM_SHELL_CONFIG: "active" }, extra_config: "set -g DOTM_SHELL_EXTRA active" }
 use_module "shell/fish", as_login_shell: false

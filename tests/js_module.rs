@@ -1,13 +1,10 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use std::fs;
 
 use dotm::build::{Evaluation, evaluate};
 use tempfile::TempDir;
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
 
 fn build(root: &TempDir, body: &str) -> Evaluation {
     fs::write(root.path().join("hosts/lab.rb"), body).unwrap();
@@ -37,7 +34,7 @@ fn packages(build: &Evaluation) -> Vec<&str> {
 
 #[test]
 fn defaults_to_one_system_toolchain_without_npm_actions_or_user_environment() {
-    let root = workspace();
+    let root = workspace::new();
     let expected = [
         "biome",
         "gcc",
@@ -60,7 +57,7 @@ fn defaults_to_one_system_toolchain_without_npm_actions_or_user_environment() {
 
 #[test]
 fn switches_change_only_their_own_official_packages() {
-    let root = workspace();
+    let root = workspace::new();
     let options: [(&str, &[&str]); 5] = [
         ("language_server", &["typescript-language-server"]),
         ("native_build", &["gcc", "make", "node-gyp", "python"]),
@@ -93,13 +90,16 @@ fn switches_change_only_their_own_official_packages() {
 
 #[test]
 fn nil_skips_every_package_even_with_bun() {
-    let build = build(&workspace(), "use_module 'dev/js', package: nil, bun: true");
+    let build = build(
+        &workspace::new(),
+        "use_module 'dev/js', package: nil, bun: true",
+    );
     assert!(build.declarations.is_empty());
 }
 
 #[test]
 fn conflicting_features_need_host_arbitration_for_the_shared_toolchain() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/a.rb"),
@@ -130,7 +130,7 @@ fn conflicting_features_need_host_arbitration_for_the_shared_toolchain() {
 
 #[test]
 fn rejects_invalid_settings_and_obsolete_npm_options() {
-    let root = workspace();
+    let root = workspace::new();
     for arg in [
         "package: 'node'",
         "bun: nil",

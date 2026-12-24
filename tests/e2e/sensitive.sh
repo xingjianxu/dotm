@@ -141,7 +141,7 @@ record 0 disjoint-without-backup on_a 'dotm plan --host lab --json'
 record 0 reset-after-disjoint on_a 'cp private/host-original hosts/lab.rb'
 
 record 2 import-invalid-target on_a "dotm import '$source_dir/import' features/auth.txt --user alice --secret secrets/imported.age"
-record 1 import-insufficient without_socket "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
+record 3 import-insufficient without_socket "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"
 grep -Fq 'dotm.socket' "$out/import-insufficient.stderr"
 record 0 import-no-write on_a 'test ! -e features/auth.rb && test ! -e hosts/lab/auth.rb && test ! -e secrets/imported.age'
 record 0 import on_a "dotm import '$source_dir/import' hosts/lab/auth.rb --user alice --secret secrets/imported.age"

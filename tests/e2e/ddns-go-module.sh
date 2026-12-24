@@ -195,7 +195,6 @@ record 0 a-install on_a 'dotm apply --json'
 package=$(remote a 'find "$HOME/.cache/paru/clone/ddns-go" -maxdepth 1 -type f -name "ddns-go-[0-9]*-x86_64.pkg.tar.zst"')
 [[ $package =~ ^/home/runner/.cache/paru/clone/ddns-go/ddns-go-[0-9][^[:space:]]*\.pkg\.tar\.zst$ ]]
 remote a "cat '$package'" | record 0 b-upload remote admin-b 'umask 077; cat > /var/tmp/dotm-ddns-go.pkg.tar.zst'
-record 0 b-validator root_guest b 'pacman -S --needed --noconfirm jq'
 record 0 b-package root_guest b 'pacman -U --needed --noconfirm /var/tmp/dotm-ddns-go.pkg.tar.zst'
 for guest in a b; do
     record 0 "$guest-ddns-version" remote "$guest" 'pacman -Q ddns-go jq && ddns-go -v'

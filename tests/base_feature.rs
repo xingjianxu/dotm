@@ -1,9 +1,19 @@
+#[path = "support/ssh_keys.rs"]
+mod ssh_keys;
+
+use ssh_keys::public_key;
+
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::{dotm, put};
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use dotm::build::{Declaration, PortStatus, PortValue, evaluate};
 use dotm::bundle::{
@@ -15,33 +25,6 @@ use tempfile::TempDir;
 const BASE: &str = r#"use_feature "builtin/base", hostname: "wks-lab""#;
 const AUTH: &str = r#"authorized_keys_files: "keys/ssh/xingjian.pub""#;
 
-fn put(root: &Path, path: &str, text: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
-
-fn public_key(path: &Path) -> String {
-    let identity = path.with_extension("");
-    let generated = Command::new("ssh-keygen")
-        .args([
-            "-q",
-            "-t",
-            "ed25519",
-            "-N",
-            "",
-            "-C",
-            "base-feature-test",
-            "-f",
-        ])
-        .arg(&identity)
-        .output()
-        .unwrap();
-    assert!(generated.status.success(), "{generated:?}");
-    fs::remove_file(identity).unwrap();
-    fs::read_to_string(path).unwrap().trim_end().to_owned()
-}
-
 fn workspace() -> (TempDir, String) {
     let root = TempDir::new().unwrap();
     let keys = root.path().join("keys/ssh");
@@ -52,8 +35,7 @@ fn workspace() -> (TempDir, String) {
 
 fn run(root: &Path, code: &str) -> Output {
     put(root, "hosts/lab.rb", code);
-    Command::new(env!("CARGO_BIN_EXE_dotm"))
-        .current_dir(root)
+    dotm(root)
         .env("XDG_CACHE_HOME", root.join(".test-cache"))
         .args(["build", "--host", "lab", "--json"])
         .output()
@@ -264,13 +246,13 @@ fn locales_default_to_lang_and_can_be_withdrawn() {
 }
 
 #[test]
-fn authorized_keys_files_from_base_are_tracked_in_the_build_cache() {
+fn default_user_authorized_keys_files_are_tracked_in_the_build_cache() {
     let (root, key) = workspace();
     let root = root.path();
     let key_path = "keys/ssh/xingjian.pub";
     let code = r#"default_user "alice", authorized_keys_files: "keys/ssh/xingjian.pub"
 use_feature "builtin/base", hostname: "wks-lab""#;
-    put(root, key_path, &format!(" \t{key}  \r\n"));
+    put(root, key_path, format!(" \t{key}  \r\n"));
 
     let first = bundle_info(root, code);
     let cache = Cache::at(root.join(".test-cache/dotm/bundles"));
@@ -306,30 +288,6 @@ use_feature "builtin/base", hostname: "wks-lab""#;
 }
 
 #[test]
-fn authorized_keys_file_list_from_a_feature_preserves_order_and_deduplicates() {
-    let (root, first) = workspace();
-    let root = root.path();
-    let second = public_key(&root.join("keys/ssh/other.pub"));
-    put(root, "keys/ssh/duplicate.pub", &format!("{second}\n"));
-    put(
-        root,
-        "features/access/feature.rb",
-        r#"account target_user, authorized_keys_files: %w[
-  keys/ssh/other.pub keys/ssh/xingjian.pub keys/ssh/other.pub keys/ssh/duplicate.pub
-]"#,
-    );
-    let built = bundle(
-        root,
-        r#"default_user "alice"
-use_feature "access""#,
-    );
-    assert_eq!(
-        file_text(&built, "~/.ssh/authorized_keys"),
-        format!("{second}\n{first}\n")
-    );
-}
-
-#[test]
 fn rejects_conflicting_authorization_and_allows_host_to_resolve_it() {
     let (root, key) = workspace();
     let root = root.path();
@@ -344,7 +302,7 @@ fn rejects_conflicting_authorization_and_allows_host_to_resolve_it() {
     put(
         root,
         "features/inline.rb",
-        &format!("account target_user, authorized_keys: {key:?}"),
+        format!("account target_user, authorized_keys: {key:?}"),
     );
     put(
         root,
@@ -372,33 +330,6 @@ use_module "system/users", users: {{ "alice" => {{uid: 1100, authorized_keys_fil
         file_text(&from_users, "~/.ssh/authorized_keys"),
         format!("{other}\n")
     );
-}
-
-#[test]
-fn rejects_invalid_authorized_keys_files_during_build() {
-    let (root, key) = workspace();
-    let root = root.path();
-    put(root, "keys/ssh/blank.pub", " \t\r\n");
-    put(root, "keys/ssh/invalid.pub", "ssh-ed25519 AAAA\n");
-    put(root, "keys/ssh/multiline.pub", &format!("{key}\n{key}\n"));
-    let absolute_path = root.join("keys/ssh/xingjian.pub");
-    for (value, diagnostic) in [
-        ("[]", "authorized_keys_files must not be empty"),
-        ("0", "relative to the workspace"),
-        (&format!("{absolute_path:?}"), "relative to the workspace"),
-        ("'../outside.pub'", "leaves workspace"),
-        ("'keys/ssh'", "not a regular input file"),
-        ("'keys/missing.pub'", "cannot read keys/missing.pub"),
-        ("'keys/ssh/blank.pub'", "valid OpenSSH public-key line"),
-        ("'keys/ssh/invalid.pub'", "valid OpenSSH public-key line"),
-        ("'keys/ssh/multiline.pub'", "valid OpenSSH public-key line"),
-    ] {
-        reject(
-            root,
-            &format!("default_user 'alice', authorized_keys_files: {value}"),
-            diagnostic,
-        );
-    }
 }
 
 #[test]
@@ -501,9 +432,17 @@ fn rejects_missing_required_parameters_and_invalid_access_policy_inputs() {
         ),
         (
             r#"default_user "alice"
-use_feature "builtin/base", authorized_keys: []"#
+use_feature "builtin/base""#
                 .to_owned(),
             "missing required feature parameter :hostname",
+        ),
+        (
+            format!("default_user 'alice'\n{BASE}, authorized_keys: []"),
+            "unknown feature parameter(s): authorized_keys. Move authorized keys to default_user, account or system/users",
+        ),
+        (
+            format!("default_user 'alice'\n{BASE}, authorized_keys_files: []"),
+            "unknown feature parameter(s): authorized_keys_files. Move authorized keys to default_user, account or system/users",
         ),
         (
             r#"default_user "alice"

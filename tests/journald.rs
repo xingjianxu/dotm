@@ -1,20 +1,12 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
 use serde_json::json;
 use std::fs;
-use tempfile::TempDir;
 
 const DROPIN: &str = "/etc/systemd/journald.conf.d/60-dotm-journald.conf";
 const HEADER: &str = "# Managed by dotm (builtin/systemd/journald)\n[Journal]\n";
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
-
-fn host(root: &TempDir, content: &str) {
-    fs::write(root.path().join("hosts/lab.rb"), content).unwrap();
-}
 
 fn rendered(file: &Declaration<FileContent>) -> &str {
     let FileData::Plain { bytes } = &file.content.as_ref().unwrap().data else {
@@ -25,7 +17,7 @@ fn rendered(file: &Declaration<FileContent>) -> &str {
 
 #[test]
 fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/baseline.rb"),
@@ -40,9 +32,9 @@ fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
         r##"max_retention_sec: 0, storage: :persistent, system_max_use_mib: 64,
   extra_config: "# compression\nCompress=yes\nSplitMode=none""##,
     ] {
-        host(
-            &root,
-            &format!(
+        workspace::host(
+            root.path(),
+            format!(
                 "default_user 'operator'\nuse_feature 'baseline'\nuse_module 'systemd/journald', {options}"
             ),
         );
@@ -85,7 +77,7 @@ fn renders_one_system_dropin_and_watches_it_for_persistent_activation() {
 
 #[test]
 fn writes_only_requested_directives_and_flushes_only_explicit_persistent_storage() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, expected) in [
         ("", ""),
         (", storage: nil, extra_config: ['# comment', '']", ""),
@@ -104,7 +96,7 @@ fn writes_only_requested_directives_and_flushes_only_explicit_persistent_storage
             "RateLimitIntervalSec=0\nRateLimitBurst=4294967295\n",
         ),
     ] {
-        host(&root, &format!("use_module 'systemd/journald'{args}"));
+        workspace::host(root.path(), format!("use_module 'systemd/journald'{args}"));
         let evaluation = evaluate(root.path(), "lab").unwrap();
         assert!(evaluation.inputs.reusable);
         if expected.is_empty() {
@@ -124,7 +116,7 @@ fn writes_only_requested_directives_and_flushes_only_explicit_persistent_storage
 
 #[test]
 fn rejects_invalid_values_and_bypasses_of_managed_directives() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, reason) in [
         ("storage: 'persistent'", "storage"),
         ("storage: :none", "storage"),
@@ -179,7 +171,10 @@ fn rejects_invalid_values_and_bypasses_of_managed_directives() {
         ("extra_config: ['Compress=yes', 'Compress=no']", "duplicate"),
         ("extra_config: ['Compress=yes', 'compress=no']", "duplicate"),
     ] {
-        host(&root, &format!("use_module 'systemd/journald', {args}"));
+        workspace::host(
+            root.path(),
+            format!("use_module 'systemd/journald', {args}"),
+        );
         let err = evaluate(root.path(), "lab")
             .err()
             .unwrap_or_else(|| panic!("accepted {args}"))

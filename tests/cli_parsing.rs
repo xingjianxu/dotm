@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -9,13 +12,11 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 
 fn dotm(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(root);
     command
-        .current_dir(root)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
-        .env_remove("DOTM_WORKSPACE")
         .stdin(Stdio::null());
     command
 }
@@ -73,7 +74,11 @@ fn root_help_and_version_keep_their_streams() {
         }
         for hidden in [
             "__complete",
-            "__import-read",
+            "__inspect",
+            "__daemon",
+            "__build-image",
+            "__disk-provision",
+            "__reload-daemon",
             "__sync-read",
             "__initialize-state",
             "__install-apply",
@@ -512,6 +517,7 @@ fn argument_errors_keep_the_deployment_json_protocol() {
         (&["plan", "--bundle", "-", "--json"], "plan"),
         (&["apply", "--bundle=-", "--json"], "apply"),
         (&["apply", "--confirm", "--json"], "apply"),
+        (&["apply", "--json", "--unsupported"], "apply"),
         (&["pl", "--unknown", "--j"], "plan"),
         (&["pl", "--j", "--str"], "plan"),
         (
@@ -912,4 +918,43 @@ fn confirmation_requires_a_terminal_and_explicit_json_override() {
     );
     assert!(!root.join("evaluated").exists());
     assert!(!root.join("cache/dotm/bundles").exists());
+}
+
+#[test]
+fn update_runs_the_packaged_installer_without_loading_workspace_settings() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let mock_bash = root.join("bash");
+    fs::write(&mock_bash, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 19\n").unwrap();
+    fs::set_permissions(&mock_bash, fs::Permissions::from_mode(0o755)).unwrap();
+    test_workspace::put(root, "config/dotm/config.toml", "invalid settings\n");
+
+    let update = |args: &[&str]| {
+        dotm(root)
+            .env("PATH", root)
+            .env("DOTM_WORKSPACE", root.join("missing-workspace"))
+            .arg("update")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let help = update(&["--help"]);
+    assert!(successful_stdout(&help).contains("用法: dotm update"));
+    let invalid = update(&["--unknown"]);
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+    assert!(invalid.stdout.is_empty(), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("--unknown"));
+
+    let executed = update(&[]);
+    assert_eq!(executed.status.code(), Some(19), "{executed:?}");
+    assert_eq!(
+        String::from_utf8(executed.stdout).unwrap(),
+        format!(
+            "{}\ninstall-latest\n",
+            dotm::resources::root()
+                .join("scripts/release/channel.sh")
+                .display()
+        )
+    );
+    assert!(executed.stderr.is_empty());
 }

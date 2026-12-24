@@ -1,7 +1,8 @@
-#[allow(dead_code)]
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
-#[allow(dead_code)]
 #[path = "support/terminal.rs"]
 mod terminal;
 
@@ -14,7 +15,6 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use age::secrecy::ExposeSecret;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use nix::libc;
 use nix::sys::signal::{Signal, kill};
@@ -23,9 +23,8 @@ use nix::unistd::{Pid, mkfifo, pipe2};
 use std::os::unix::fs::PermissionsExt;
 
 fn dotm(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(root);
     command
-        .current_dir(root)
         .env("XDG_DATA_HOME", root.join("../data"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
@@ -43,23 +42,18 @@ impl Drop for Process {
     }
 }
 
-struct EditorProcesses(Vec<String>);
+struct EditorProcesses(Vec<Pid>);
 impl Drop for EditorProcesses {
     fn drop(&mut self) {
         for pid in &self.0 {
-            if !no_live_process(pid) {
-                signal(pid, "KILL");
+            if !no_live_process(*pid)
+                && let Err(error) = kill(*pid, Signal::SIGKILL)
+                && error != nix::errno::Errno::ESRCH
+            {
+                eprintln!("cannot clean up test editor process {pid}: {error}");
             }
         }
     }
-}
-
-fn signal(pid: &str, name: &str) {
-    Command::new("kill")
-        .args(["-s", name, pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
 }
 
 fn until<T>(message: &str, mut observe: impl FnMut() -> Option<T>) -> T {
@@ -85,7 +79,7 @@ fn staging_directory(root: &Path) -> Option<PathBuf> {
         })
 }
 
-fn no_live_process(pid: &str) -> bool {
+fn no_live_process(pid: Pid) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat.rsplit_once(") ").unwrap().1.starts_with('Z'),
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
@@ -131,7 +125,7 @@ fn cancel_waiting_child(process: &mut Process, signal: Signal, message: &str) {
 }
 
 #[test]
-fn secret_set_cancels_fifo_open_without_a_writer() {
+fn secret_encrypt_cancels_fifo_open_without_a_writer() {
     let directory = tempfile::tempdir().unwrap();
     let root = new_workspace(directory.path());
     age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
@@ -156,7 +150,7 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
         cancel_waiting_child(
             &mut child,
             signal,
-            "age encrypt hung waiting for a FIFO writer",
+            "secret encrypt hung waiting for a FIFO writer",
         );
         assert_eq!(workspace_bytes(&root), before);
         assert!(staging_directory(&root).is_none());
@@ -171,7 +165,7 @@ fn secret_set_cancels_fifo_open_without_a_writer() {
 }
 
 #[test]
-fn secret_set_does_not_change_the_callers_stdin_flags() {
+fn secret_encrypt_does_not_change_the_callers_stdin_flags() {
     let directory = tempfile::tempdir().unwrap();
     let root = new_workspace(directory.path());
     age_fixture::workspace_identity(&root, &root.join("synthetic.key"));
@@ -191,7 +185,7 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
                 .unwrap(),
         );
         if cancel {
-            until("age encrypt did not consume stdin", || {
+            until("secret encrypt did not consume stdin", || {
                 let mut bytes_queued: libc::c_int = -1;
                 // FIONREAD writes the count without consuming any of the caller's input.
                 let result =
@@ -202,13 +196,13 @@ fn secret_set_does_not_change_the_callers_stdin_flags() {
             cancel_waiting_child(
                 &mut child,
                 Signal::SIGINT,
-                "age encrypt hung on inherited stdin",
+                "secret encrypt hung on inherited stdin",
             );
             assert_eq!(workspace_bytes(&root), before);
         } else {
             drop(writer);
             assert!(
-                until("age encrypt did not finish after EOF", || child
+                until("secret encrypt did not finish after EOF", || child
                     .0
                     .try_wait()
                     .unwrap())
@@ -347,7 +341,13 @@ wait
         fs::read_to_string(root.join("ready")).ok()
     });
     let mut lines = pids.lines();
-    let editors = EditorProcesses(lines.by_ref().take(2).map(str::to_owned).collect());
+    let editors = EditorProcesses(
+        lines
+            .by_ref()
+            .take(2)
+            .map(|line| Pid::from_raw(line.parse().unwrap()))
+            .collect(),
+    );
     let copy = PathBuf::from(lines.next().unwrap());
     let copy_dir = copy.parent().unwrap();
     assert!(copy.is_file(), "editing copy missing");
@@ -362,37 +362,17 @@ wait
     assert_eq!(fs::read(root.join("secrets/token.age")).unwrap(), encrypted);
     assert!(!copy_dir.exists(), "private editing copy remains");
     until("editor group still running", || {
-        editors
-            .0
-            .iter()
-            .all(|pid| no_live_process(pid))
-            .then_some(())
+        editors.0.iter().copied().all(no_live_process).then_some(())
     });
 }
 
 #[test]
 fn interrupted_decrypt_cleans_partial_plaintext_while_waiting_on_fifo() {
-    for signal_name in ["INT", "TERM", "HUP"] {
+    for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let identity = age::pq::Identity::generate();
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(root.join("keys.txt"))
-            .unwrap()
-            .write_all(identity.to_string().expose_secret().as_bytes())
-            .unwrap();
-        let recipient = identity.to_public();
-        let mut ciphertext = Vec::new();
-        let mut encryptor =
-            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-                .unwrap()
-                .wrap_output(&mut ciphertext)
-                .unwrap();
-        encryptor.write_all(&vec![0xA5; 200_000]).unwrap();
-        encryptor.finish().unwrap();
+        let recipient = age_fixture::native_identity(&root.join("keys.txt"));
+        let ciphertext = age_fixture::encrypt_for_recipient(&recipient, &vec![0xA5; 200_000]);
 
         let fifo = root.join("transfer.age");
         mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
@@ -427,7 +407,7 @@ fn interrupted_decrypt_cleans_partial_plaintext_while_waiting_on_fifo() {
             },
         );
 
-        signal(&dotm.0.id().to_string(), signal_name);
+        kill(Pid::from_raw(dotm.0.id().try_into().unwrap()), signal).unwrap();
         assert!(
             !until("decrypt did not stop while FIFO stayed open", || dotm
                 .0
@@ -445,7 +425,7 @@ fn interrupted_decrypt_cleans_partial_plaintext_while_waiting_on_fifo() {
 }
 
 #[test]
-fn livecd_k1_contract_rotate_interrupted_at_passphrase_preserves_the_workspace() {
+fn rotate_interrupted_at_passphrase_preserves_the_workspace() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("repo");
     let root = worktree.as_path();

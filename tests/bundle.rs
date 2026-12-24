@@ -1,34 +1,32 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
-use dotm::bundle::{BundleInfo, BundleSelector, Cache, VerifiedBundle, read_verified};
+use dotm::bundle::{BundleInfo, BundleSelector, Cache, read_verified};
 use tempfile::TempDir;
 
 #[path = "support/bundle_assertions.rs"]
 mod bundle_assertions;
 
-#[path = "support/service_identity.rs"]
+#[path = "bundle/service_identity.rs"]
 mod service_identity;
 
-fn put(workspace: &Path, path: &str, content: impl AsRef<[u8]>) {
-    let path = workspace.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
+use test_workspace::put;
 
 fn build(root: &Path, home: &Path, fail_if_ruby_runs: bool) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(root);
     command
-        .current_dir(root)
         .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env_remove("XDG_CACHE_HOME")
         .args(["build", "--json", "--host", "lab"]);
     if fail_if_ruby_runs {
@@ -109,13 +107,29 @@ fn builds_and_reuses_content_addressed_bundles_until_tracked_inputs_change() {
 
     // Old indices predate recursive input tracking or the new module source rules.
     let index_path = cache_path.join("index.json");
-    for version in [2, 5, 7, 8] {
+    put(
+        root,
+        "hosts/other.rb",
+        "file '/tmp/other', content: 'unused'\n",
+    );
+    for version in [2, 5, 6, 7, 8, 9] {
+        let other = cache.build(root, "other").unwrap();
         let mut old_index: serde_json::Value =
             serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
         old_index["version"] = version.into();
         fs::write(&index_path, serde_json::to_vec(&old_index).unwrap()).unwrap();
+        assert!(
+            cache
+                .find_current(root, "lab", BundleSelector::Digest(&first.sha256))
+                .unwrap()
+                .is_none(),
+            "old cache version {version} was reused"
+        );
         assert!(!build(root, home.path(), true).status.success());
         assert_eq!(info(build(root, home.path(), false)).sha256, first.sha256);
+        assert!(first.path.is_file());
+        assert!(!other.info.path.exists());
+        assert_eq!(info(build(root, home.path(), true)).sha256, first.sha256);
     }
 
     let mut previous = first;
@@ -1398,9 +1412,8 @@ fn login_shell_is_user_scoped_and_requires_a_target_capability() {
 }
 
 #[test]
-fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
+fn verified_reader_requires_one_global_recipient() {
     use serde_json::json;
-    use sha2::{Digest, Sha256};
 
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
@@ -1439,23 +1452,7 @@ fn livecd_k1_contract_verified_reader_requires_one_global_recipient() {
     variants.push((unnamed, true));
 
     for (manifest, expected_legacy_compatibility) in variants {
-        let encoded = serde_json::to_vec(&manifest).unwrap();
-        let encoder = zstd::stream::Encoder::new(Vec::new(), 0).unwrap();
-        let mut archive = tar::Builder::new(encoder);
-        for (path, data) in std::iter::once(("manifest.json".to_owned(), encoded.as_slice())).chain(
-            bundle
-                .blobs
-                .iter()
-                .map(|(digest, bytes)| (format!("blobs/{digest}"), bytes.as_slice())),
-        ) {
-            let mut header = tar::Header::new_ustar();
-            header.set_size(data.len() as u64);
-            header.set_cksum();
-            archive.append_data(&mut header, path, data).unwrap();
-        }
-        let compressed = archive.into_inner().unwrap().finish().unwrap();
-        let digest = format!("{:x}", Sha256::digest(&compressed));
-        let verified = dotm::bundle::read_verified(&compressed, &digest);
+        let verified = bundle_assertions::read_with_bundle_manifest(&bundle, &manifest);
         assert_eq!(
             verified.is_ok(),
             expected_legacy_compatibility,
@@ -1506,7 +1503,6 @@ fn detects_an_added_independent_disks_file_and_rebuilds_when_it_changes() {
 #[test]
 fn verified_bundle_rejects_invalid_disks_metadata() {
     use serde_json::json;
-    use sha2::{Digest, Sha256};
 
     let manifest = json!({
         "format_version": 2,
@@ -1570,19 +1566,7 @@ fn verified_bundle_rejects_invalid_disks_metadata() {
     ] {
         let mut variant = manifest.clone();
         *variant.pointer_mut(pointer).unwrap() = replacement;
-        let encoded = serde_json::to_vec(&variant).unwrap();
-        let encoder = zstd::stream::Encoder::new(Vec::new(), 0).unwrap();
-        let mut archive = tar::Builder::new(encoder);
-        let mut header = tar::Header::new_ustar();
-        header.set_size(encoded.len() as u64);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, "manifest.json", encoded.as_slice())
-            .unwrap();
-        let compressed = archive.into_inner().unwrap().finish().unwrap();
-        let digest = format!("{:x}", Sha256::digest(&compressed));
-
-        let result = read_verified(&compressed, &digest);
+        let result = bundle_assertions::read_with_blobs(&variant, []);
         assert_eq!(result.is_ok(), valid, "{pointer}: {result:?}");
     }
 }

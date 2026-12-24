@@ -1,3 +1,8 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use std::fs;
 use std::path::Path;
 
@@ -7,12 +12,6 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const CONFIG: &str = "/etc/caddy/Caddyfile";
-
-fn put(root: &Path, name: &str, contents: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, contents).unwrap();
-}
 
 fn build(root: &Path) -> VerifiedBundle {
     assert!(evaluate(root, "lab").unwrap().inputs.reusable);
@@ -71,7 +70,7 @@ fn claims_ports_from_active_structured_site_addresses() {
         put(
             dir.path(),
             "hosts/lab.rb",
-            &format!("use_module 'network/caddy', hosts: {{ {sites} }}"),
+            format!("use_module 'network/caddy', hosts: {{ {sites} }}"),
         );
         let result = evaluate(dir.path(), "lab").unwrap();
         assert!(result.inputs.reusable);
@@ -120,7 +119,7 @@ fn claims_http_redirects_for_dns_sites_with_explicit_ports_in_generated_config()
         put(
             dir.path(),
             "hosts/lab.rb",
-            &format!(
+            format!(
                 "use_module 'network/caddy', caddyfile: {caddyfile}\ncaddy.host '{address}', body: 'respond ok'"
             ),
         );
@@ -178,7 +177,7 @@ fn site_shortcuts_merge_with_native_config_and_use_the_packaged_unit() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("use_feature 'files'\nuse_feature 'proxy'\n{host}"),
+        format!("use_feature 'files'\nuse_feature 'proxy'\n{host}"),
     );
     let built = build(root);
     let raw = config(&built);
@@ -217,7 +216,7 @@ fn site_shortcuts_merge_with_native_config_and_use_the_packaged_unit() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("use_feature 'proxy'\nuse_feature 'files'\n{host}"),
+        format!("use_feature 'proxy'\nuse_feature 'files'\n{host}"),
     );
     assert_eq!(config(&build(root)), raw);
     put(root, "hosts/lab/app.caddy", "respond updated\n");
@@ -247,7 +246,7 @@ fn host_can_override_or_remove_an_inherited_site() {
     put(
         root,
         "hosts/lab.rb",
-        &format!("{host}caddy.host 'app.example.test', body: 'respond override'"),
+        format!("{host}caddy.host 'app.example.test', body: 'respond override'"),
     );
     let overridden = build(root);
     declaration(&overridden, "packages", "caddy");
@@ -256,7 +255,7 @@ fn host_can_override_or_remove_an_inherited_site() {
     put(
         root,
         "hosts/lab.rb",
-        &format!(
+        format!(
             "{host}use_module 'network/caddy', package: nil, on_change: :restart, hosts: {{ 'app.example.test' => nil }}"
         ),
     );
@@ -337,7 +336,7 @@ fn packaged_profiles_validate_with_service_filesystem_limits_and_default_to_loca
         put(
             root,
             "hosts/lab.rb",
-            &format!(
+            format!(
                 "use_module 'network/caddy', package: '{package}'\ncaddy.host 'example.test', body: 'respond ready'"
             ),
         );

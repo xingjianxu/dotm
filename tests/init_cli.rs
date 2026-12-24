@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -7,9 +10,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-fn dotm() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-    command.env_remove("DOTM_WORKSPACE");
+fn dotm(root: &Path) -> Command {
+    let mut command = test_workspace::dotm(root);
+    command.env("XDG_CONFIG_HOME", root.join("xdg"));
     command
 }
 
@@ -66,11 +69,10 @@ fn init_clones_custom_path_and_writes_user_repo_config() {
     let dest = temp.path().join("my-dotm");
     let xdg = temp.path().join("xdg");
 
-    let output = dotm()
+    let output = dotm(temp.path())
         .args(["init", "--json"])
         .arg(format!("file://{}", bare.display()))
         .arg(&dest)
-        .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
     let report = init_report(&output, 0);
@@ -93,12 +95,10 @@ fn init_requires_a_file_url_for_a_local_git_repository() {
     let destination = area.path().join("checkout");
     let xdg = area.path().join("xdg");
     for url in [bare.as_os_str(), OsStr::new("remote.git")] {
-        let output = dotm()
-            .current_dir(area.path())
+        let output = dotm(area.path())
             .args(["init", "--json"])
             .arg(url)
             .arg(&destination)
-            .env("XDG_CONFIG_HOME", &xdg)
             .output()
             .unwrap();
         let report = init_report(&output, 2);
@@ -119,11 +119,10 @@ fn init_refuses_non_empty_custom_target() {
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("keep.txt"), "do not overwrite\n").unwrap();
 
-    let output = dotm()
+    let output = dotm(temp.path())
         .args(["init"])
         .arg(format!("file://{}", bare.display()))
         .arg(&dest)
-        .env("XDG_CONFIG_HOME", temp.path().join("xdg"))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(4));
@@ -138,10 +137,8 @@ fn init_rejects_invalid_arguments_with_exit_2() {
     let area = tempfile::tempdir().unwrap();
     let local = area.path().join("local");
     fs::create_dir(&local).unwrap();
-    let output = dotm()
-        .current_dir(area.path())
+    let output = dotm(area.path())
         .args(["init", "./local", "--json"])
-        .env("XDG_CONFIG_HOME", area.path().join("xdg"))
         .output()
         .unwrap();
     let report = init_report(&output, 2);
@@ -153,10 +150,10 @@ fn init_rejects_invalid_arguments_with_exit_2() {
     assert!(fs::read_dir(&local).unwrap().next().is_none());
     assert!(!area.path().join("xdg").exists());
 
-    let empty_url = dotm().args(["init", ""]).output().unwrap();
+    let empty_url = dotm(area.path()).args(["init", ""]).output().unwrap();
     assert_eq!(empty_url.status.code(), Some(2));
 
-    let dash_host = dotm()
+    let dash_host = dotm(area.path())
         .args(["init", "https://example.com/repo.git", "--host", "-bad"])
         .output()
         .unwrap();
@@ -167,14 +164,7 @@ fn init_rejects_invalid_arguments_with_exit_2() {
 fn init_errors_preserve_the_json_report_without_writing() {
     let area = tempfile::tempdir().unwrap();
     let workspace = area.path().join("missing");
-    let xdg = area.path().join("xdg");
-    let command = || {
-        let mut command = dotm();
-        command
-            .current_dir(area.path())
-            .env("XDG_CONFIG_HOME", &xdg);
-        command
-    };
+    let command = || dotm(area.path());
     let invalid_arguments = command()
         .args(["init", "--new", "--json", "--host"])
         .output()
@@ -213,12 +203,10 @@ fn init_rejects_a_non_utf8_clone_destination_before_writing() {
     let bare = create_bare_repo(area.path(), None);
     let xdg = area.path().join("xdg");
     let destination = area.path().join(OsStr::from_bytes(b"checkout-\xff"));
-    let output = dotm()
+    let output = dotm(area.path())
         .args(["init", "--json"])
         .arg(format!("file://{}", bare.display()))
         .arg(&destination)
-        .current_dir(area.path())
-        .env("XDG_CONFIG_HOME", &xdg)
         .output()
         .unwrap();
     let report = init_report(&output, 2);
@@ -241,13 +229,12 @@ fn init_rejects_identity_when_repo_lacks_public_key() {
     fs::write(&key_path, format!("{}\n", key.to_string().expose_secret())).unwrap();
     fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let output = dotm()
+    let output = dotm(temp.path())
         .args(["init"])
         .arg(format!("file://{}", bare.display()))
         .arg(&dest)
         .arg("-i")
         .arg(&key_path)
-        .env("XDG_CONFIG_HOME", temp.path().join("xdg"))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -269,11 +256,9 @@ fn new_workspace_preserves_existing_gitignore_and_refuses_occupied_paths() {
     fs::set_permissions(&ignore, fs::Permissions::from_mode(0o640)).unwrap();
 
     let initialize = |workspace: &Path| {
-        dotm()
-            .current_dir(root)
+        dotm(root)
             .args(["init", "--new", "--host", "lab", "--json"])
             .arg(workspace)
-            .env("XDG_CONFIG_HOME", root.join("xdg"))
             .output()
             .unwrap()
     };
@@ -341,11 +326,9 @@ fn concurrent_scaffolds_publish_a_single_host_entry_and_ignore_rule() {
     let area = tempfile::tempdir().unwrap();
     let dest = area.path().join("workspace");
     let start = |host| {
-        dotm()
-            .current_dir(area.path())
+        dotm(area.path())
             .args(["init", "--new", "--json", "--host", host])
             .arg(&dest)
-            .env("XDG_CONFIG_HOME", area.path().join("xdg"))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

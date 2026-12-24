@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use std::fs;
 
 use dotm::build::{Declaration, Evaluation, FileData, FileFragment, SecretFormat, evaluate};
@@ -7,12 +10,6 @@ use tempfile::TempDir;
 const HEADER: &str = "# Managed by dotm (builtin/dev/gh)\n";
 const HOSTS: &str = "~/.config/gh/hosts.yml";
 const CONFIG: &str = "~/.config/gh/config.yml";
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
 
 fn write_host(root: &TempDir, code: &str) {
     fs::write(root.path().join("hosts/lab.rb"), code).unwrap();
@@ -84,7 +81,7 @@ fn module_declarations(evaluation: &dotm::build::Evaluation) -> Vec<&Declaration
 
 #[test]
 fn package_only_and_explicit_skip_leave_login_files_unmanaged() {
-    let root = workspace();
+    let root = workspace::new();
     write_host(&root, "default_user 'alice'\nuse_module 'dev/gh'");
     let evaluation = evaluate(root.path(), "lab").unwrap();
     let declarations = module_declarations(&evaluation);
@@ -104,7 +101,7 @@ fn package_only_and_explicit_skip_leave_login_files_unmanaged() {
 
 #[test]
 fn credential_hosts_merge_per_user_and_keep_encrypted_references() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/login.rb"),
@@ -188,7 +185,7 @@ end
 
 #[test]
 fn refuses_plaintext_tokens_invalid_keys_and_unsafe_configuration() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, reason) in [
         ("package: 'gh'", "package"),
         ("credentials: []", "credentials"),
@@ -241,7 +238,7 @@ fn refuses_plaintext_tokens_invalid_keys_and_unsafe_configuration() {
 
 #[test]
 fn configured_module_installs_and_declares_target_validation() {
-    let root = workspace();
+    let root = workspace::new();
     write_host(
         &root,
         r#"default_user "alice"

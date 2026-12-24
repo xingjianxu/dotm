@@ -1,7 +1,11 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
@@ -32,12 +36,6 @@ const GEO_UPDATE_TIMER: &str = "loyalsoldier-v2ray-rules-dat-update.timer";
 // Single-category V2Ray protobuf data for TEST, with 198.51.100.35/32 and test.invalid.
 const GEOIP: &[u8] = b"\x0a\x10\x0a\x04TEST\x12\x08\x0a\x04\xc6\x33\x64\x23\x10\x20";
 const GEOSITE: &[u8] = b"\x0a\x18\x0a\x04TEST\x12\x10\x08\x02\x12\x0ctest.invalid";
-
-fn put(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
 
 fn module(root: &Path, options: &str) -> Evaluation {
     put(root, HOST, format!("{MODULE}, {options}\n"));
@@ -1189,13 +1187,8 @@ fn rejects_non_single_ports_and_extra_lines_that_can_change_managed_configuratio
 }
 
 fn dotm(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-    command
-        .current_dir(root)
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .args(args);
+    let mut command = workspace::dotm(root);
+    command.args(args);
     command
 }
 

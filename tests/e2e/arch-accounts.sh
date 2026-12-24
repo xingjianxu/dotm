@@ -18,40 +18,43 @@ late=dotm_late15
 merged=dotm_merge15
 alice_home=/srv/home/alice
 db=/var/lib/dotm/state/state.db
-sudo_log=/var/log/dotm-arch-accounts.log
 workspace=$base/workspace
 host_file=$workspace/hosts/$host.rb
 
 sql() { sqlite3 -readonly -batch "$db" "$1"; }
-attempts() {
-    if [[ -e $sudo_log ]]; then
-        awk '/COMMAND=\/usr\/bin\/dotm/ { count++ } END { print count+0 }' "$sudo_log"
-    else
-        echo 0
-    fi
-}
 at_workspace() {
+    local user=$1
+    shift
     # shellcheck disable=SC2016
-    runuser -u "$operator" -- bash -c 'cd "$1" && shift && exec /usr/bin/dotm "$@"' \
+    runuser -u "$user" -- bash -c 'cd "$1" && shift && exec /usr/bin/dotm "$@"' \
         dotm-accounts "$workspace" "$@"
 }
 manifest() { cat > "$host_file"; }
-invoke() {
-    local expected=$1 name=$2 code=0
-    shift 2
-    at_workspace "$@" --json > "$base/$name.json" 2> "$base/$name.err" || code=$?
+invoke_as() {
+    local user=$1 expected=$2 name=$3 code=0
+    shift 3
+    at_workspace "$user" "$@" --json > "$base/$name.json" 2> "$base/$name.err" || code=$?
     if [[ $expected != "$code" ]]; then
         cat "$base/$name.json" "$base/$name.err" >&2
         printf 'Expected %s, got %s for %s\n' "$expected" "$code" "$name" >&2
         exit 1
     fi
 }
+invoke() { invoke_as "$operator" "$@"; }
 json() {
     python3 -c 'import json, sys
 value = json.load(sys.stdin)["hosts"][0]
 for key in sys.argv[1].split("."):
     value = value[int(key)] if isinstance(value, list) else value[key]
 print(value)' "$2" < "$base/$1.json"
+}
+account_value() {
+    python3 -c '
+import json, sys
+host, = json.load(sys.stdin)["hosts"]
+account, = [row for row in host["accounts"] if row["name"] == sys.argv[1]]
+print(account[sys.argv[2]])
+' "$2" "$3" < "$base/$1.json"
 }
 login_linger() { loginctl show-user --property=Linger --value alice; }
 account_missing() {
@@ -77,7 +80,7 @@ keep_withdrawn() {
     done
 }
 
-pacman -Q dotm shadow systemd sudo
+pacman -Q dotm shadow systemd
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
 account_missing "$new"
@@ -91,12 +94,21 @@ install -m 0644 -o alice -g root /dev/null "$alice_home/.dotm-preserve15"
 install -d -o "$operator" -g "$(id -gn "$operator")" -m 0755 "$workspace/hosts"
 /usr/bin/dotm config set host "$host"
 
-cat > "$base/sudoers" <<'SUDOERS'
-Defaults:dotm_member logfile="/var/log/dotm-arch-accounts.log", timestamp_timeout=0
-dotm_member ALL=(root) NOPASSWD: /usr/bin/dotm
-SUDOERS
-visudo -cf "$base/sudoers"
-install -m 0440 "$base/sudoers" /etc/sudoers.d/dotm-arch-accounts
+polkit_rule=
+failed_marker=
+cleanup() {
+    if [[ -n $polkit_rule ]]; then rm -f "$polkit_rule"; fi
+    if [[ -n $failed_marker ]]; then rmdir "$failed_marker"; fi
+    systemctl stop dotm-issue15-pam >/dev/null 2>&1 || true
+    systemctl start dotm.socket
+}
+trap cleanup EXIT
+systemctl is-active dotm.socket
+id -nG "$operator" | tr ' ' '\n' | grep -Fxq dotm
+if id -nG dotm_outside | tr ' ' '\n' | grep -Fxq dotm; then
+    echo 'The outside-account fixture unexpectedly belongs to the dotm group' >&2
+    exit 1
+fi
 
 manifest <<'RUBY'
 account 'dotm_new15'
@@ -108,16 +120,14 @@ for_user 'dotm_missing15' do
 end
 file '/etc/dotm-issue15-unwritten', content: 'never'
 RUBY
-before=$(attempts)
 invoke 3 unensured apply
 grep -q 'dotm_missing15.*does not exist' "$base/unensured.err"
-[[ $(attempts) == "$before" ]]
 [[ $(sql 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
 [[ ! -e /etc/dotm-issue15-unwritten ]]
 account_missing "$new"
 account_missing "$missing"
-printf 'An unensured account stopped writes, binding and sudo.\n'
+printf 'An unensured account stopped writes and binding.\n'
 
 manifest <<'RUBY'
 account 'dotm_new15'
@@ -128,9 +138,9 @@ end
 RUBY
 invoke 4 parent-conflict apply
 grep -q 'declared parent ~/dir is not a directory' "$base/parent-conflict.err"
-[[ $(attempts) == "$before" && $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
+[[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
 account_missing "$new"
-printf 'The known relative parent conflict stopped account creation before sudo.\n'
+printf 'The known relative parent conflict stopped account creation.\n'
 
 protected=$base/.dotm-protected15
 install -d -m 0755 "$protected"
@@ -166,7 +176,7 @@ end
 RUBY
 invoke 4 blocked-parent apply
 grep -q 'declared parent ~/.dotm-default15 is not a directory' "$base/blocked-parent.err"
-[[ $(attempts) == "$before" && $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
+[[ $(sql 'SELECT count(*) FROM apply_runs') == 0 ]]
 account_missing "$new"
 printf 'Possible aliases did not hide known target or declaration conflicts.\n'
 
@@ -179,14 +189,26 @@ for_user 'dotm_new15' do
 end
 account 'dotm_new15'
 RUBY
-invoke 0 new-plan plan
-[[ $(json new-plan accounts.0.create) == True ]]
-[[ $(json new-plan deferred_resources.0.account) == "$new" ]]
-[[ $(attempts) == "$before" ]]
+state_before_create=$(sha256sum "$db")
+systemctl stop dotm.socket
+invoke 3 new-no-socket apply
+grep -Fq 'dotm.socket' "$base/new-no-socket.err"
 account_missing "$new"
+[[ $(sha256sum "$db") == "$state_before_create" ]]
+
+systemctl start dotm.socket
+invoke_as dotm_outside 3 new-outside-group apply
+grep -Fq 'dotm.socket' "$base/new-outside-group.err"
+account_missing "$new"
+[[ $(sha256sum "$db") == "$state_before_create" ]]
+
+invoke 0 new-plan plan
+[[ $(account_value new-plan "$new" create) == True ]]
+[[ $(json new-plan deferred_resources.0.account) == "$new" ]]
+account_missing "$new"
+[[ $(sha256sum "$db") == "$state_before_create" ]]
 invoke 0 new-apply apply
-[[ $(attempts) == $((before + 1)) ]]
-[[ $(json new-apply accounts.0.creation_result) == completed ]]
+[[ $(account_value new-apply "$new" creation_result) == completed ]]
 [[ $(json new-plan bundle_sha256) == "$(json new-apply bundle_sha256)" ]]
 getent passwd alice "$new"
 IFS=: read -r _ _ new_uid new_gid _ new_home _ < <(getent passwd "$new")
@@ -198,7 +220,6 @@ IFS=: read -r _ _ new_uid new_gid _ new_home _ < <(getent passwd "$new")
 stat -c '%n %u:%g' "$new_home/.dotm-new15" "$alice_home/.dotm-file15" "$alice_home/.dotm-preserve15"
 
 systemd-run --unit=dotm-issue15-pam -p User=alice -p PAMName=login /usr/bin/sleep 600
-trap 'systemctl stop dotm-issue15-pam' EXIT
 for _ in {1..30}; do
     if login_linger > "$base/initial-linger" 2>/dev/null; then
         break
@@ -212,14 +233,31 @@ RUBY
 # The previous apply left managed files. Their withdrawal still requires a
 # readable fingerprint before this independent linger change can be previewed.
 chmod 0700 "$new_home"
-before=$(attempts)
 state_before_plan=$(sha256sum "$db")
+systemctl stop dotm.socket
 invoke 3 enable-plan-private-home plan
-[[ $(json enable-plan-private-home incomplete_reasons.0.path) == "$new_home/.dotm-new15" ]]
-[[ $(json enable-plan-private-home incomplete_reasons.0.attribute) == withdrawal ]]
-[[ $(attempts) == "$before" && $(sha256sum "$db") == "$state_before_plan" ]]
-[[ $(login_linger) == no ]]
-printf 'The private home made the withdrawal preview incomplete without sudo or state changes.\n'
+python3 - "$base/enable-plan-private-home.json" "$new_home/.dotm-new15" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    host, = json.load(stream)["hosts"]
+assert any(issue.get("path") == sys.argv[2] and issue.get("attribute") == "withdrawal"
+           for issue in host["incomplete_reasons"]), host
+PY
+systemctl start dotm.socket
+invoke 0 enable-plan-via-socket plan
+python3 - "$base/enable-plan-via-socket.json" "$new_home/.dotm-new15" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    host, = json.load(stream)["hosts"]
+assert host["incomplete_reasons"] == [], host
+assert any(candidate["path"] == sys.argv[2] for candidate in host["delete_candidates"]), host
+PY
+[[ $(sha256sum "$db") == "$state_before_plan" && $(login_linger) == no ]]
+printf 'Only the socket-backed preview could read withdrawal candidates in the private home.\n'
 
 keep_withdrawn keep-initial-files "$new_home/.dotm-new15" \
     "$alice_home/.dotm-file15" "$alice_home/.dotm-preserve15"
@@ -233,10 +271,8 @@ invoke 0 enable-apply apply
 [[ $(login_linger) == yes ]]
 marker=/var/lib/systemd/linger/alice
 stamp=$(stat -c '%y' "$marker")
-before=$(attempts)
 invoke 0 enable-again apply
 [[ $(stat -c '%y' "$marker") == "$stamp" ]]
-[[ $(attempts) == "$before" ]]
 [[ $(json enable-again accounts.0.linger.before) == True ]]
 printf 'loginctl show-user alice after enabling linger: %s\n' "$(login_linger)"
 
@@ -245,16 +281,12 @@ account 'alice', linger: false
 RUBY
 invoke 0 disable-apply apply
 [[ $(login_linger) == no && ! -e $marker ]]
-before=$(attempts)
 invoke 0 disable-again apply
-[[ $(attempts) == "$before" ]]
 printf 'loginctl show-user alice after disabling linger: %s\n' "$(login_linger)"
 systemctl stop dotm-issue15-pam
-trap - EXIT
 invoke 0 disabled-plan plan
 [[ $(json disabled-plan accounts.0.linger.before) == False ]]
 invoke 0 disabled-offline apply
-[[ $(attempts) == "$before" ]]
 
 manifest <<'RUBY'
 account 'alice'
@@ -262,15 +294,14 @@ RUBY
 invoke 0 omit-after-disabled apply
 [[ ! -e $marker ]]
 loginctl enable-linger alice
-before=$(attempts)
 invoke 0 omit-after-enabled apply
-[[ $(login_linger) == yes && $(attempts) == "$before" ]]
+[[ $(login_linger) == yes ]]
 manifest <<'RUBY'
 default_user 'alice', nopasswd: false
 file '~/.dotm-file15', content: target_user
 RUBY
 invoke 0 withdrawn apply
-[[ $(login_linger) == yes && $(attempts) == "$before" ]]
+[[ $(login_linger) == yes ]]
 [[ $(id -u "$new") == "$new_uid" ]]
 getent passwd alice "$new"
 printf 'Omitting and withdrawing linger preserved its actual state and both accounts.\n'
@@ -349,15 +380,15 @@ if command -v pkcheck >/dev/null; then
     }
 
     wait_for_policy 0
-    before=$(attempts)
+    systemctl stop dotm.socket
     printf "account '%s', linger: true\n" "$operator" | manifest
     invoke 0 allow-self-linger apply
-    [[ $(attempts) == "$before" && -e $self_marker ]]
+    [[ -e $self_marker ]]
     [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]
-    printf 'The default polkit policy authorized self linger without sudo.\n'
+    printf 'The default polkit policy authorized direct self linger with the socket stopped.\n'
 
     [[ ! -e $rule ]]
-    trap 'rm -f "$rule"' EXIT
+    polkit_rule=$rule
     cat > "$base/polkit-rule" <<'POLKIT'
 polkit.addRule(function(action, subject) {
     if (action.id === "org.freedesktop.login1.set-self-linger" &&
@@ -369,34 +400,39 @@ POLKIT
     install -m 0644 "$base/polkit-rule" "$rule"
     wait_for_policy 1
     printf "account '%s', linger: false\n" "$operator" | manifest
-    invoke 0 deny-self-linger apply
-    [[ $(attempts) == $((before + 1)) && ! -e $self_marker ]]
-    printf 'Explicit policy denial requested one sudo before changing linger.\n'
+    invoke 3 deny-direct-self-linger apply
+    [[ -e $self_marker ]]
+    systemctl start dotm.socket
+    invoke 0 allow-socket-self-linger apply
+    [[ ! -e $self_marker ]]
+    printf 'With direct self linger denied by policy, the socket changed linger.\n'
 
     rm -f "$rule"
-    trap - EXIT
+    polkit_rule=
     wait_for_policy 0
     # An unexpected directory at the marker makes the real logind write fail.
     mkdir "$self_marker"
-    trap 'rmdir "$self_marker"' EXIT
-    before=$(attempts)
+    failed_marker=$self_marker
     last_success=$(sql 'SELECT run_id FROM last_success')
     invoke 1 fail-at-logind apply
     grep -q 'disable-linger failed' "$base/fail-at-logind.err"
-    [[ $(attempts) == "$before" && -d $self_marker ]]
+    [[ -d $self_marker ]]
     [[ $(sql 'SELECT run_id FROM last_success') == "$last_success" ]]
-    printf 'A logind write failure was reported without retrying with sudo.\n'
+    printf 'The socket-backed application reported the logind write failure.\n'
     rmdir "$self_marker"
-    trap - EXIT
+    failed_marker=
 else
     self_marker=/var/lib/systemd/linger/$operator
-    before=$(attempts)
     code=0
     runuser -u "$operator" -- loginctl --no-ask-password enable-linger "$operator" > "$base/logind-no-polkit.log" 2>&1 || code=$?
     [[ $code != 0 && ! -e $self_marker ]]
     printf "account '%s', linger: true\n" "$operator" | manifest
-    invoke 0 no-polkit-self-linger apply
-    [[ $(attempts) == $((before + 1)) && -e $self_marker ]]
+    systemctl stop dotm.socket
+    invoke 3 no-polkit-direct-self-linger apply
+    [[ ! -e $self_marker ]]
+    systemctl start dotm.socket
+    invoke 0 no-polkit-socket-self-linger apply
+    [[ -e $self_marker ]]
     [[ $(loginctl show-user --property=Linger --value "$operator") == yes ]]
-    printf 'Without polkit, direct self linger was refused and apply used one sudo.\n'
+    printf 'With polkit unavailable, the socket authorized the refused direct linger change.\n'
 fi

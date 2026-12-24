@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
@@ -31,10 +34,9 @@ fn dotm(workspace: &Path, args: &[&str]) -> Command {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(workspace);
     command
         .args(args)
-        .current_dir(workspace)
         .env("PATH", path)
         .env("TERM", "xterm")
         .env_remove("NO_COLOR")
@@ -476,6 +478,10 @@ puts File.read("#{host}.reply")
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
 
+    // The first build established the mock target's bundle digest. Evaluate
+    // the same workspace again to exercise the initiator's diagnostic stream.
+    fs::remove_dir_all(root.join("配置/dotm/bundles")).unwrap();
+
     let args = [
         "plan", "--host", "lab", "--host", "broken", "--host", "idle",
     ];
@@ -496,7 +502,11 @@ puts File.read("#{host}.reply")
     ] {
         assert!(text.contains(part), "missing {part:?} in {text}");
     }
-    assert!(!text.contains("diagnostic on stderr"), "{text}");
+    assert!(!text.contains("workspace diagnostic"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("workspace diagnostic"),
+        "{output:?}"
+    );
     assert!(!text.contains(unchanged_path), "{text}");
     assert!(!text.contains("features/source.rb"), "{text}");
     assert!(

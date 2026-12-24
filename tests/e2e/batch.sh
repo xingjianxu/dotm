@@ -272,7 +272,7 @@ with subprocess.Popen(["ssh", "-tt", "-F", config, "a", cmd], stdin=subprocess.P
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
         text += data
-        matches = list(re.finditer(rb'(node-[ab]): 已撤回 "([^"]+)"[^\r\n]*\? ', text))
+        matches = list(re.finditer(r'(node-[ab]): 已撤回 "([^"]+)"[^\r\n]*\? '.encode(), text))
         for match in matches[len(seen):]:
             host, file = match.groups()
             name = os.fsencode(Path(os.fsdecode(file)).name)

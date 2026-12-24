@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::env;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
@@ -155,8 +158,7 @@ impl Workspace {
     }
 
     fn dotm(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_dotm"))
-            .current_dir(self.path().join("workspace"))
+        test_workspace::dotm(&self.path().join("workspace"))
             .env("HOME", self.path().join("home"))
             .env("XDG_CACHE_HOME", self.path().join("cache"))
             .env("XDG_CONFIG_HOME", self.path().join("config"))

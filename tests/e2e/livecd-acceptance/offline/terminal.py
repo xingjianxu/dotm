@@ -62,7 +62,7 @@ def drive(command, turns, protected, log):
                     raise RuntimeError("refusing to type a secret while terminal echo is enabled")
                 os.write(terminal, reply + b"\n")
                 pending = b""
-            elif not turns and pending.endswith(b"\r\n> "):
+            elif pending.endswith(b"[y/N] "):
                 raise RuntimeError("unexpected confirmation prompt")
             # Publish complete lines so a secret split across PTY reads stays private.
             lines, separator, tail = transcript.rpartition(b"\n")

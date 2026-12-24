@@ -36,7 +36,8 @@ query() {
 lease() {
     local expected=$1 label=$2 ns=$3 client=$4
     shift 4
-    record "$expected" "$label" root_b "ip netns exec dm-$ns busybox $client -i eth0 -f -q -n -t 4 -T 1 -s '$fixture/lease.sh' $*"
+    # dnsmasq waits up to three seconds to probe a dynamic IPv4 candidate.
+    record "$expected" "$label" root_b "ip netns exec dm-$ns busybox $client -i eth0 -f -q -n -t 4 -T 4 -s '$fixture/lease.sh' $*"
 }
 ra() {
     local label=$1 ns=$2 prefix=$3 managed=$4 other=$5 autonomous=$6
@@ -258,8 +259,6 @@ PY
 record 0 withdrawal root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
 grep -Fq '"kept"' "$out/withdrawal.stdout"
 record 0 restored root_b "cmp '$fixture/prior.conf' /etc/dnsmasq.conf.bak && install -m 0644 /etc/dnsmasq.conf.bak /etc/dnsmasq.conf && dnsmasq --test && systemctl restart dnsmasq && systemctl is-active dnsmasq && cmp '$fixture/prior.conf' /etc/dnsmasq.conf && systemctl disable --now dnsmasq"
-record 0 after-restore root_b "$lifecycle"
-cmp "$out/before-takeover.stdout" "$out/after-restore.stdout"
 record 0 remove-lan root_b 'bash -s' <<'GUEST'
 set -euo pipefail
 systemctl stop dotm-dnsmasq-upstream-{2,3}

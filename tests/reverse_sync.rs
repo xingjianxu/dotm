@@ -1,3 +1,9 @@
+#[path = "support/state.rs"]
+mod test_state;
+
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +18,6 @@ use nix::unistd::geteuid;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
@@ -53,10 +58,7 @@ impl Fixture {
             fs::create_dir_all(directory).unwrap();
         }
         fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o2775)).unwrap();
-        let state = StatePaths {
-            database: state_dir.join("state.db"),
-            apply_lock: state_dir.join("apply.lock"),
-        };
+        let state = test_state::paths(&state_dir);
         if !geteuid().is_root() {
             for (path, mode) in [(&state.database, 0o664), (&state.apply_lock, 0o660)] {
                 fs::write(path, []).unwrap();
@@ -108,10 +110,9 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut cli = Command::new(env!("CARGO_BIN_EXE_dotm"));
+        let mut cli = test_workspace::dotm(&self.repo);
         let root = self.root.path();
-        cli.current_dir(&self.repo)
-            .env("PATH", &self.search)
+        cli.env("PATH", &self.search)
             .env("HOME", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_CACHE_HOME", root.join("cache"))

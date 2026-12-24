@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -43,7 +45,15 @@ pub fn seal(root: &Path, name: &str, bytes: &[u8]) -> Vec<u8> {
 
 pub fn seal_path(root: &Path, path: &str, bytes: &[u8]) -> Vec<u8> {
     let public = fs::read_to_string(root.join("keys/dotm.pub")).unwrap();
-    let recipient: age::pq::Recipient = public.trim().parse().unwrap();
+    let ciphertext = encrypt_for_recipient(public.trim(), bytes);
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, &ciphertext).unwrap();
+    ciphertext
+}
+
+pub fn encrypt_for_recipient(public: &str, bytes: &[u8]) -> Vec<u8> {
+    let recipient: age::pq::Recipient = public.parse().unwrap();
     let mut ciphertext = Vec::new();
     let mut writer =
         age::Encryptor::with_recipients([&recipient as &dyn age::Recipient].into_iter())
@@ -52,8 +62,5 @@ pub fn seal_path(root: &Path, path: &str, bytes: &[u8]) -> Vec<u8> {
             .unwrap();
     writer.write_all(bytes).unwrap();
     writer.finish().unwrap();
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, &ciphertext).unwrap();
     ciphertext
 }

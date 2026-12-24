@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
 
 use dotm::bundle::{Cache, VerifiedBundle, read_verified};
@@ -226,16 +229,17 @@ fn publishes_systemd_environment_and_resolves_service_keys_independently() {
     let unit_directory_is_symlink =
         fs::symlink_metadata("/etc/systemd/system").is_ok_and(|metadata| metadata.is_symlink());
     if unit_directory_is_symlink {
-        assert!(
-            plan.errors.iter().all(|error| {
-                [drop_in_path, values_path]
-                    .iter()
-                    .any(|path| error.path.as_deref() == Some(std::path::Path::new(path)))
-                    && error.message.contains("symbolic link")
-            }),
-            "{:?}",
-            plan.errors
-        );
+        assert_eq!(plan.errors.len(), 2, "{:?}", plan.errors);
+        for path in [drop_in_path, values_path] {
+            assert!(
+                plan.errors.iter().any(|error| {
+                    error.path.as_deref() == Some(std::path::Path::new(path))
+                        && error.message.contains("symbolic link")
+                }),
+                "{path}: {:?}",
+                plan.errors
+            );
+        }
     } else {
         assert!(plan.errors.is_empty(), "{:?}", plan.errors);
     }
@@ -382,4 +386,17 @@ env "PATH", prepend: first("/home/alice/.local/bin"), append: "/opt/alice/tools"
     fs::write(root.join("hosts/lab.rb"), "use_feature 'bad'\n").unwrap();
     fs::write(root.join("features/bad.rb"), "login_env 'sshd'\n").unwrap();
     assert!(dotm::build::evaluate(root, "lab").is_err());
+}
+
+#[test]
+fn login_environment_has_an_explicit_manifest_capability() {
+    let work = test_workspace::new();
+    test_workspace::host(work.path(), "login_env 'login', 'sshd'\n");
+    let output = Cache::at(work.path().join("cache"))
+        .build(work.path(), "lab")
+        .unwrap();
+    let bundle = read_verified(&fs::read(output.info.path).unwrap(), &output.info.sha256).unwrap();
+    assert_eq!(bundle.manifest.format_version, 2);
+    assert_eq!(bundle.manifest.required_capabilities, ["login_env"]);
+    assert_eq!(bundle.manifest.declarations[0].arguments, ["login", "sshd"]);
 }

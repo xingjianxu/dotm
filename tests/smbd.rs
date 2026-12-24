@@ -1,3 +1,8 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use std::fs;
 use std::path::Path;
 
@@ -10,12 +15,6 @@ const HOST: &str = "hosts/lab.rb";
 const CONFIG: &str = "/etc/samba/smb.conf";
 const WSD: &str = "/etc/conf.d/wsdd";
 const WSD_DROPIN: &str = "/etc/systemd/system/wsdd.service.d/50-dotm-config.conf";
-
-fn put(root: &Path, name: &str, content: &str) {
-    let path = root.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
 
 fn build(root: &Path) -> VerifiedBundle {
     assert!(evaluate(root, "lab").unwrap().inputs.reusable);
@@ -91,7 +90,7 @@ fn only_enabled_samba_services_claim_fixed_ports() {
         put(
             root.path(),
             HOST,
-            &format!("use_module 'network/smbd'{options}"),
+            format!("use_module 'network/smbd'{options}"),
         );
         let result = evaluate(root.path(), "lab").unwrap();
         assert!(result.inputs.reusable);
@@ -449,7 +448,7 @@ fn rejects_invalid_or_out_of_scope_declarations() {
         put(
             root.path(),
             HOST,
-            &format!("use_module 'network/smbd', {params}\n"),
+            format!("use_module 'network/smbd', {params}\n"),
         );
         let Err(error) = evaluate(root.path(), "lab") else {
             panic!("accepted invalid declaration: {params}");

@@ -11,9 +11,12 @@ use crate::apply;
 use crate::bundle::{Cache, VerifiedBundle, read_verified};
 use crate::state::StatePaths;
 
-#[allow(dead_code)]
+#[path = "../../tests/support/age_fixture.rs"]
 mod age_fixture;
+#[path = "../../tests/support/bundle_assertions.rs"]
 mod bundle_assertions;
+#[path = "../../tests/support/state.rs"]
+mod test_state;
 use age_fixture::{seal, workspace_identity};
 use bundle_assertions::assert_capability_is_required;
 
@@ -31,10 +34,7 @@ fn build(root: &Path) -> VerifiedBundle {
 }
 
 fn state_at(root: &Path) -> StatePaths {
-    let state = StatePaths {
-        database: root.join("state.db"),
-        apply_lock: root.join("apply.lock"),
-    };
+    let state = test_state::paths(root);
     fs::write(&state.database, []).unwrap();
     fs::write(&state.apply_lock, []).unwrap();
     state
@@ -535,13 +535,7 @@ fn sensitive_validation_failure_keeps_original_and_never_publishes_a_backup() {
     );
     assert!(!root.join(".protected.nmconnection.bak").exists());
     assert!(!root.join("protected.nmconnection.bak").exists());
-    assert!(fs::read_dir(root.join("")).unwrap().all(|entry| {
-        !entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".dotm-")
-    }));
+    assert_no_staged_files(root);
 }
 
 #[test]

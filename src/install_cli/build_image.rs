@@ -1313,6 +1313,7 @@ mod tests {
         let output = std::process::Command::new("python3")
             .args([
                 "-I",
+                "-B",
                 "-c",
                 "import importlib.util; s=importlib.util.spec_from_file_location('b', 'src/install_cli/build_image.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); layout={'partitions':[{'fs':'vfat'},{'fs':'btrfs'}],'mounts':[{'part':0,'path':'/boot','subvol':'','options':'umask=0077'},{'part':1,'path':'/','subvol':'@root','options':'compress=zstd:3'},{'part':1,'path':'/home','subvol':'@home','options':'compress=zstd:3'}]}; plan={'esp_index':0,'root_index':1,'extras':[]}; print(m.emit_image_fstab(layout, plan, '1111-2222', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), end='')",
             ])

@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use std::fs;
 
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
@@ -8,14 +11,9 @@ const MODULE: &str = "package-manager/arch";
 const HEADER: &str = "# Managed by dotm (builtin/package-manager/arch)\n";
 
 fn workspace() -> TempDir {
-    let workspace = TempDir::new().unwrap();
-    fs::create_dir(workspace.path().join("hosts")).unwrap();
+    let workspace = workspace::new();
     fs::create_dir(workspace.path().join("features")).unwrap();
     workspace
-}
-
-fn host(workspace: &TempDir, source: &str) {
-    fs::write(workspace.path().join("hosts/lab.rb"), source).unwrap();
 }
 
 fn content(file: &Declaration<FileContent>) -> &str {
@@ -38,9 +36,9 @@ fn config_file<'a>(
 #[test]
 fn default_system_instance_declares_paru_and_manages_both_files_with_native_validation() {
     let root = workspace();
-    host(
-        &root,
-        &format!("default_user 'alice', nopasswd: false\nuse_module '{MODULE}'"),
+    workspace::host(
+        root.path(),
+        format!("default_user 'alice', nopasswd: false\nuse_module '{MODULE}'"),
     );
 
     let evaluation = evaluate(root.path(), "lab").unwrap();
@@ -113,20 +111,22 @@ fn default_system_instance_declares_paru_and_manages_both_files_with_native_vali
     assert!(paru.contains("PgpFetch\nDevel\nProvides\n"));
     assert!(paru.contains("DevelSuffixes = -git -cvs -svn -bzr -darcs -always -hg -fossil\n"));
     assert!(paru.contains("BottomUp\n"));
-    assert!(!paru.contains("[evine]"));
     assert!(paru.ends_with("BottomUp\n"));
 }
 
 #[test]
 fn package_nil_skips_the_install_request_and_preserves_both_validated_files() {
     let root = workspace();
-    host(&root, &format!("use_module '{MODULE}', package: 'paru'"));
+    workspace::host(
+        root.path(),
+        format!("use_module '{MODULE}', package: 'paru'"),
+    );
     let configured = evaluate(root.path(), "lab").unwrap();
     assert!(configured.declarations.iter().any(|declaration| {
         declaration.kind == "packages" && declaration.arguments == [json!("paru")]
     }));
 
-    host(&root, &format!("use_module '{MODULE}', package: nil"));
+    workspace::host(root.path(), format!("use_module '{MODULE}', package: nil"));
     let skipped = evaluate(root.path(), "lab").unwrap();
     assert!(skipped.inputs.reusable);
     assert_eq!(skipped.declarations.len(), 2);
@@ -146,9 +146,9 @@ fn package_nil_skips_the_install_request_and_preserves_both_validated_files() {
 #[test]
 fn shares_ordered_official_mirrors_across_enabled_repositories() {
     let root = workspace();
-    host(
-        &root,
-        &format!(
+    workspace::host(
+        root.path(),
+        format!(
             r#"use_module "{MODULE}", multilib: true,
   official_mirrors: ["https://z.example/$repo/os/$arch", "https://a.example/$repo/$arch", "https://z.example/$repo/os/$arch"],
   pacman_repositories: {{ fixture: "https://third-party.example/$arch" }}
@@ -180,7 +180,7 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
     )
     .unwrap();
 
-    host(&root, "use_feature 'mirrors'");
+    workspace::host(root.path(), "use_feature 'mirrors'");
     let inherited = evaluate(root.path(), "lab").unwrap();
     let inherited = content(config_file(&inherited.declarations, "/etc/pacman.conf"));
     assert!(inherited.contains(concat!(
@@ -188,9 +188,9 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
         "Server = https://two.example/$repo/$arch\n",
     )));
 
-    host(
-        &root,
-        &format!(
+    workspace::host(
+        root.path(),
+        format!(
             "use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: 'https://host.example/$repo/os/$arch'"
         ),
     );
@@ -202,9 +202,9 @@ fn host_replaces_feature_official_mirrors_or_restores_target_mirrorlist() {
         "[archlinuxcn]\nServer = https://mirrors.tuna.tsinghua.edu.cn/archlinuxcn/$arch\n",
     )));
 
-    host(
-        &root,
-        &format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
+    workspace::host(
+        root.path(),
+        format!("use_feature 'mirrors'\nuse_module '{MODULE}', official_mirrors: nil"),
     );
     let fallback = evaluate(root.path(), "lab").unwrap();
     let fallback = content(config_file(&fallback.declarations, "/etc/pacman.conf"));
@@ -224,7 +224,10 @@ fn merges_and_withdraws_repositories_with_stable_output() {
             r#"use_module "{MODULE}", pacman_repositories: {{
           lab: "https://original.example/$arch",
           stale: "https://stale.example/$arch"
-        }}, paru_repositories: {{ tools: "https://pkgbuild.example/tools.git" }}"#
+        }}, paru_repositories: {{
+          tools: "https://pkgbuild.example/tools.git",
+          stale_paru: "https://pkgbuild.example/stale.git"
+        }}"#
         ),
     )
     .unwrap();
@@ -238,7 +241,12 @@ fn merges_and_withdraws_repositories_with_stable_output() {
     )
     .unwrap();
 
-    host(&root, "use_feature 'mirrors'\nuse_feature 'override'");
+    workspace::host(root.path(), "use_feature 'mirrors'");
+    let inherited = evaluate(root.path(), "lab").unwrap();
+    let paru = config_file(&inherited.declarations, "/etc/paru.conf");
+    assert!(content(paru).contains("[stale_paru]\nUrl = https://pkgbuild.example/stale.git\n"));
+
+    workspace::host(root.path(), "use_feature 'mirrors'\nuse_feature 'override'");
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
     assert!(
         error.contains("conflicting parameter") && error.contains("lab"),
@@ -250,15 +258,15 @@ fn merges_and_withdraws_repositories_with_stable_output() {
         "use_feature 'mirrors'\nuse_feature 'override'",
         "use_feature 'override'\nuse_feature 'mirrors'",
     ] {
-        host(
-            &root,
-            &format!(
+        workspace::host(
+            root.path(),
+            format!(
                 r##"{features}
 use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
   pacman_repositories: {{
     archlinuxcn: nil, stale: nil, "Zed" => "https://zed.example/$repo/$arch",
     lab: ["https://first.example/$arch", "https://second.example", "https://first.example/$arch"]
-  }}, paru_repositories: {{ "evine" => nil }},
+  }}, paru_repositories: {{ stale_paru: nil }},
   pgp_fetch: false, devel: false, provides: false, devel_suffixes: "-git",
   search_order: :top_down, extra_config: "# extra\nVerbosePkgLists",
   paru_extra_config: ["CleanAfter", "NewsOnUpgrade"]
@@ -284,7 +292,7 @@ use_module "{MODULE}", color: false, progress_bar: false, multilib: true,
         "[options]\n# extra\nVerbosePkgLists\n",
     )));
     assert!(
-        !paru.contains("PgpFetch") && !paru.contains("[evine]"),
+        !paru.contains("PgpFetch") && !paru.contains("[stale_paru]"),
         "{paru}"
     );
     assert!(paru.ends_with(concat!(
@@ -402,7 +410,7 @@ fn rejects_invalid_parameters_and_config_that_can_override_trust() {
             "paru_extra_config",
         ),
     ] {
-        host(&root, &format!("use_module '{MODULE}', {input}"));
+        workspace::host(root.path(), format!("use_module '{MODULE}', {input}"));
         let Err(error) = evaluate(root.path(), "lab") else {
             panic!("accepted {input}");
         };

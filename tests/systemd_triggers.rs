@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::fs;
 use std::path::Path;
 
@@ -8,10 +11,7 @@ use dotm::target::plan;
 use serde_json::json;
 use tempfile::TempDir;
 
-fn host(root: &Path, code: &str) {
-    fs::create_dir_all(root.join("hosts")).unwrap();
-    fs::write(root.join("hosts/lab.rb"), code).unwrap();
-}
+use test_workspace::host;
 
 fn bundle(root: &Path, code: &str) -> VerifiedBundle {
     host(root, code);
@@ -167,6 +167,7 @@ systemd.enable 'app.service', scope: :system,
     );
     let built = bundle(root.path(), &code);
     let report = plan(&built, None);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
     let action = report
         .actions
         .iter()
@@ -186,6 +187,11 @@ systemd.disable 'app.service', scope: :system, priority: :force
     );
     let disabled_bundle = bundle(root.path(), &disabled_code);
     let disabled_report = plan(&disabled_bundle, None);
+    assert!(
+        disabled_report.errors.is_empty(),
+        "{:?}",
+        disabled_report.errors
+    );
     assert!(
         !disabled_report
             .actions

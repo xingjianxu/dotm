@@ -37,7 +37,7 @@ step 0 build-a on_a "$build"
 step 0 build-b on_b "$build"
 cmp "$out/build-a.stdout" "$out/build-b.stdout"
 step 0 role-before on_b "$role"
-step 0 installer-tools-a remote admin-a 'pacman -Q age jq || sudo -n pacman -Sy --needed --noconfirm age jq'
+step 0 installer-tools-a remote admin-a 'pacman -Q age || sudo -n pacman -Sy --needed --noconfirm age'
 step 0 workspace on_a 'mkdir -p hosts && touch hosts/lab.rb'
 management=$(remote a 'umask 077; mktemp -d /dev/shm/dotm-age-management.XXXXXXXX')
 step 0 terminal-driver remote a "cat > '$management/age-pty.py'" < "$(dirname "$0")/age-pty.py"
@@ -117,7 +117,7 @@ test "$(stat -c '%U:%G:%a' "$installer")" = root:root:700
 test "$(sha256sum < "$legacy")" = "$legacy_digest"
 python3 "$terminal" 1 bash "$installer" plan --online --unlock |
     tee "$scratch/installer-preview.log"
-grep -Fq 'referenced secrets: verified' "$scratch/installer-preview.log"
+grep -Fq '工作区私钥与引用密文: 已验证' "$scratch/installer-preview.log"
 BASH
 step 0 second-host on_a 'dotm build --host desktop'
 step 0 build on_a 'dotm build --json --host lab'

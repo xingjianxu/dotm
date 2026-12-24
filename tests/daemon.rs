@@ -1,4 +1,14 @@
-use std::fs::{self, Permissions};
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
+#[path = "support/state.rs"]
+mod test_state;
+
+#[path = "support/age_fixture.rs"]
+mod age_fixture;
+
+use std::fs;
+use std::fs::Permissions;
 use std::io::{self, Cursor, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -8,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use age::secrecy::{ExposeSecret, SecretString};
+use age::secrecy::SecretString;
 use dotm::config::ConfigPaths;
 use dotm::daemon::import::{EntryKind, FileStamp, Request as ImportRequest, Scan};
 use dotm::daemon::protocol::{
@@ -62,24 +72,9 @@ impl Drop for RunningServer {
 }
 
 fn generate_test_identity(dir: &Path) -> (std::path::PathBuf, String) {
-    let key = age::pq::Identity::generate();
-    let recipient = key.to_public().to_string();
     let path = dir.join("keys.txt");
-    fs::write(&path, format!("{}\n", key.to_string().expose_secret())).unwrap();
-    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    let recipient = age_fixture::native_identity(&path);
     (path, recipient)
-}
-
-fn encrypt_for_recipient(recipient: &str, plaintext: &[u8]) -> Vec<u8> {
-    let parsed: age::pq::Recipient = recipient.parse().expect("valid age recipient");
-    let encryptor =
-        age::Encryptor::with_recipients(std::iter::once(&parsed as &dyn age::Recipient))
-            .expect("encryptor");
-    let mut output = Vec::new();
-    let mut writer = encryptor.wrap_output(&mut output).unwrap();
-    writer.write_all(plaintext).unwrap();
-    writer.finish().unwrap();
-    output
 }
 
 fn test_config() -> ServerConfig {
@@ -225,7 +220,7 @@ fn decrypt_streams_small_and_large_ciphertexts_and_checks_recipient() {
     let server = RunningServer::start(temp.path(), config);
 
     let small_plain = b"hello dotm daemon secret\n";
-    let small_cipher = encrypt_for_recipient(&recipient, small_plain);
+    let small_cipher = age_fixture::encrypt_for_recipient(&recipient, small_plain);
     let decrypted = server
         .connect()
         .decrypt_bytes(&small_cipher, Some(&recipient))
@@ -234,7 +229,7 @@ fn decrypt_streams_small_and_large_ciphertexts_and_checks_recipient() {
 
     // Multi-chunk streaming (> 192 KiB)
     let large_plain: Vec<u8> = (0..220_000).map(|i| (i % 251) as u8).collect();
-    let large_cipher = encrypt_for_recipient(&recipient, &large_plain);
+    let large_cipher = age_fixture::encrypt_for_recipient(&recipient, &large_plain);
     let mut streamed = Vec::new();
     server
         .connect()
@@ -289,7 +284,7 @@ fn decrypt_early_broken_pipe_does_not_deadlock() {
     // 1.5 MiB plaintext exceeds typical Unix socket buffer sizes so missing
     // socket shutdown on early output error would deadlock permanently.
     let huge_plain: Vec<u8> = (0..1_500_000).map(|i| (i % 251) as u8).collect();
-    let huge_cipher = encrypt_for_recipient(&recipient, &huge_plain);
+    let huge_cipher = age_fixture::encrypt_for_recipient(&recipient, &huge_plain);
     let started = Instant::now();
     let err = server
         .connect()
@@ -434,6 +429,21 @@ fn config_update_writes_machine_keys_and_preserves_exit_codes() {
 
 #[test]
 fn target_and_sync_read_proxy_streaming_argv_and_clean_env() {
+    const SENTINEL: &str = "DOTM_UNTRUSTED_CALLER_VAR";
+    if std::env::var(SENTINEL).as_deref() != Ok("daemon-test-sentinel") {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "target_and_sync_read_proxy_streaming_argv_and_clean_env",
+            ])
+            .env(SENTINEL, "daemon-test-sentinel")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+
+    const CLEAN_ENV: &str = "ENV:clean:/usr/local/sbin:/usr/local/bin:/usr/bin:/root:root\n";
     let temp = TempDir::new().unwrap();
     let script = temp.path().join("fake-dotm.sh");
     fs::write(
@@ -441,7 +451,7 @@ fn target_and_sync_read_proxy_streaming_argv_and_clean_env() {
         r#"#!/bin/sh
 set -eu
 printf 'ARGS:%s\n' "$*"
-printf 'ENV_SECRET:%s\n' "${DOTM_UNTRUSTED_CALLER_VAR:-clean}"
+printf 'ENV:%s:%s:%s:%s\n' "${DOTM_UNTRUSTED_CALLER_VAR-clean}" "$PATH" "$HOME" "$USER"
 printf 'WARN:live stderr\n' >&2
 case " $* " in
   *" --local-host-probe "*)
@@ -497,7 +507,7 @@ exit 3
         out.contains("ARGS:__target --mode apply --json\n"),
         "out={out}"
     );
-    assert!(out.contains("ENV_SECRET:clean\n"), "out={out}");
+    assert!(out.contains(CLEAN_ENV), "out={out}");
     assert!(out.contains("STDIN:bundle-payload\n"), "out={out}");
     assert!(err.contains("WARN:live stderr\n"), "err={err}");
 
@@ -528,7 +538,7 @@ exit 3
         .read_stdout_line(&mut session_stderr)
         .unwrap()
         .unwrap();
-    assert_eq!(env_line, "ENV_SECRET:clean\n");
+    assert_eq!(env_line, CLEAN_ENV);
     let probe_line = session
         .read_stdout_line(&mut session_stderr)
         .unwrap()
@@ -583,6 +593,7 @@ exit 3
         sync_out.contains("ARGS:__sync-read --host-probe\n"),
         "sync_out={sync_out}"
     );
+    assert!(sync_out.contains(CLEAN_ENV), "sync_out={sync_out}");
 }
 
 #[test]
@@ -692,6 +703,8 @@ fn server_exits_after_idle_timeout() {
     let listener = UnixListener::bind(&socket_path).unwrap();
 
     let mut config = test_config();
+    let (identity, recipient) = generate_test_identity(temp.path());
+    config.identity_path = Some(identity);
     config.idle_timeout = Some(Duration::from_millis(150));
     let server = Server::new(config);
     let started = Instant::now();
@@ -701,7 +714,7 @@ fn server_exits_after_idle_timeout() {
     let client = Client::connect_to(&socket_path, Some(geteuid().as_raw()))
         .unwrap()
         .unwrap();
-    let _ = client.check_identity("age1unused");
+    client.check_identity(&recipient).unwrap();
 
     handle
         .join()
@@ -715,14 +728,17 @@ fn cli_daemon_commands_require_root() {
     if geteuid().is_root() {
         return;
     }
-    let bin = env!("CARGO_BIN_EXE_dotm");
+    let temp = TempDir::new().unwrap();
     for args in [
         vec!["__daemon"],
         vec!["__reload-daemon"],
         vec!["__build-image", "--output", "/tmp/unused.raw"],
         vec!["__disk-provision"],
     ] {
-        let output = Command::new(bin).args(&args).output().unwrap();
+        let output = test_workspace::dotm(temp.path())
+            .args(&args)
+            .output()
+            .unwrap();
         assert!(
             !output.status.success(),
             "expected {args:?} to fail when non-root"
@@ -1104,13 +1120,6 @@ fn start_inspect_server(
     RunningServer::start(temp.path(), config)
 }
 
-fn inspection_paths(dir: &Path) -> StatePaths {
-    StatePaths {
-        database: dir.join("state.db"),
-        apply_lock: dir.join("apply.lock"),
-    }
-}
-
 fn status_request() -> dotm::target::inspect::InspectRequest {
     dotm::target::inspect::InspectRequest {
         mode: dotm::target::inspect::InspectMode::Status,
@@ -1126,7 +1135,7 @@ fn inspect_socket_handles_empty_and_active_state_without_creating_files() {
     use dotm::target::inspect::InspectResponse;
 
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     let server = start_inspect_server(&temp, &paths, None, None);
     let request = status_request();
     let InspectResponse::Status(report) = server.connect().inspect(&request).unwrap() else {
@@ -1154,7 +1163,7 @@ fn inspect_socket_reports_history_and_pending_counts_with_protected_fields_hidde
     use rusqlite::{Connection, params};
 
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     fs::File::create(&paths.apply_lock).unwrap();
     Connection::open(&paths.database).unwrap();
     let write_lock = paths.lock_apply().unwrap();
@@ -1275,7 +1284,7 @@ fn inspect_socket_doctor_compares_public_recipients_and_preserves_exit_codes() {
     use dotm::target::inspect::{CheckStatus, InspectMode, InspectRequest, InspectResponse};
 
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     let machine = temp.path().join("machine.toml");
     let (identity, recipient) = generate_test_identity(temp.path());
     let wrong = age::pq::Identity::generate().to_public().to_string();
@@ -1323,7 +1332,7 @@ fn inspect_socket_rejects_wal_without_creating_shared_memory() {
     use rusqlite::Connection;
 
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     fs::File::create(&paths.apply_lock).unwrap();
     let connection = Connection::open(&paths.database).unwrap();
     let mode: String = connection
@@ -1357,7 +1366,7 @@ fn inspect_socket_rejects_wal_sidecars_on_rollback_databases_without_changing_th
     use rusqlite::Connection;
 
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     fs::File::create(&paths.apply_lock).unwrap();
     Connection::open(&paths.database).unwrap();
     {
@@ -1416,30 +1425,27 @@ fn inspect_socket_rejects_wal_sidecars_on_rollback_databases_without_changing_th
 }
 
 #[test]
-fn inspect_fixture_stops_during_rollback_transaction() {
-    let Some(path) = std::env::var_os("DOTM_INSPECT_TEST_INTERRUPT_DATABASE") else {
-        return;
-    };
-    let db = rusqlite::Connection::open(path).unwrap();
-    db.execute_batch(
-        "PRAGMA cache_size = 3;
-         PRAGMA cache_spill = ON;
-         PRAGMA synchronous = FULL;
-         BEGIN IMMEDIATE;
-         UPDATE fixture SET data = randomblob(4080)",
-    )
-    .unwrap();
-    // Deliberately bypass the database destructor in this disposable child.
-    std::process::exit(0);
-}
-
-#[test]
 fn inspect_socket_reports_hot_journal_without_recovery() {
     use dotm::target::inspect::InspectResponse;
     use rusqlite::Connection;
 
+    const INTERRUPT_DB: &str = "DOTM_INSPECT_TEST_INTERRUPT_DATABASE";
+    if let Some(path) = std::env::var_os(INTERRUPT_DB) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(
+            "PRAGMA cache_size = 3;
+             PRAGMA cache_spill = ON;
+             PRAGMA synchronous = FULL;
+             BEGIN IMMEDIATE;
+             UPDATE fixture SET data = randomblob(4080)",
+        )
+        .unwrap();
+        // Deliberately bypass the database destructor in this disposable child.
+        std::process::exit(0);
+    }
+
     let temp = TempDir::new().unwrap();
-    let paths = inspection_paths(temp.path());
+    let paths = test_state::paths(temp.path());
     fs::File::create(&paths.apply_lock).unwrap();
     let connection = Connection::open(&paths.database).unwrap();
     connection
@@ -1453,9 +1459,9 @@ fn inspect_socket_reports_hot_journal_without_recovery() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "inspect_fixture_stops_during_rollback_transaction",
+            "inspect_socket_reports_hot_journal_without_recovery",
         ])
-        .env("DOTM_INSPECT_TEST_INTERRUPT_DATABASE", &paths.database)
+        .env(INTERRUPT_DB, &paths.database)
         .output()
         .unwrap();
     assert!(output.status.success());

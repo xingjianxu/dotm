@@ -207,34 +207,104 @@ fn host_resolves_per_provider_conflicts_and_cancels_inherited_entries() {
 
 #[test]
 fn rejects_unmanaged_credentials_and_invalid_native_fields() {
-    for args in [
-        "package: 'pi'",
-        "providers: {openai: 'raw-value'}",
-        "providers: {openai: {apiKey: 'raw-value'}}",
-        "providers: {openai: {api_key_secret: '../bad'}}",
-        "providers: {openai: {}, 'openai' => nil}",
-        "providers: {OpenAI: {api_key_secret: '@/secrets/key.age'}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', headers: {Authorization: 'raw-value'}}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', modelOverrides: {gpt: {apiKey: 'raw-value'}}}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'test', headers: {}}]}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a'}, {id: 'a'}]}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a', maxTokens: 0}]}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{name: 'a'}]}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'http://example.com'}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://raw-value@example.com'}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://example.com?key=raw-value'}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {supportsStore: 'yes'}}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', api: 'invalid protocol'}}",
-        "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {thinkingFormat: 'bad'}}}",
-        "extra_config: {theme: 'light', Theme: nil}",
-        "extra_config: {apiKey: 'raw-value'}",
-        "extra_config: {providers: {}}",
-        "extra_config: {defaultThinkingLevel: 'invalid'}",
-        "extra_config: {theme: 'a', 'theme' => 'b'}",
+    for (args, diagnostic) in [
+        ("package: 'pi'", "parameter :package must be one of"),
+        (
+            "providers: {openai: 'raw-value'}",
+            "providers openai must be a Hash",
+        ),
+        (
+            "providers: {openai: {apiKey: 'raw-value'}}",
+            "providers openai has unknown keys [:apiKey]",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '../bad'}}",
+            "invalid secret providers openai api_key_secret; expected a relative .age path",
+        ),
+        (
+            "providers: {openai: {}, 'openai' => nil}",
+            "providers has duplicate key \"openai\"",
+        ),
+        (
+            "providers: {OpenAI: {api_key_secret: '@/secrets/key.age'}}",
+            "invalid Pi provider ID",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', headers: {Authorization: 'raw-value'}}}",
+            "providers openai has unknown keys [:headers]",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', modelOverrides: {gpt: {apiKey: 'raw-value'}}}}",
+            "providers openai modelOverrides gpt has unknown keys [:apiKey]",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'test', headers: {}}]}}",
+            "providers openai models entry 1 has unknown keys [:headers]",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a'}, {id: 'a'}]}}",
+            "providers openai has duplicate model IDs",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{id: 'a', maxTokens: 0}]}}",
+            "providers openai models entry 1 maxTokens must be a positive integer",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', models: [{name: 'a'}]}}",
+            "providers openai models entry 1 id entries must be single lines without control characters",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'http://example.com'}}",
+            "providers openai baseUrl requires HTTPS outside loopback",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://raw-value@example.com'}}",
+            "providers openai baseUrl requires an API URL without credentials, query or fragment",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', baseUrl: 'https://example.com?key=raw-value'}}",
+            "providers openai baseUrl requires an API URL without credentials, query or fragment",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {supportsStore: 'yes'}}}",
+            "providers openai compat supportsStore must be true or false",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', api: 'invalid protocol'}}",
+            "providers openai api must be a Pi protocol ID",
+        ),
+        (
+            "providers: {openai: {api_key_secret: '@/secrets/key.age', compat: {thinkingFormat: 'bad'}}}",
+            "providers openai compat thinkingFormat must be one of",
+        ),
+        (
+            "extra_config: {theme: 'light', Theme: nil}",
+            "extra_config has duplicate key \"theme\"",
+        ),
+        (
+            "extra_config: {apiKey: 'raw-value'}",
+            "unsupported extra_config apiKey",
+        ),
+        (
+            "extra_config: {providers: {}}",
+            "unsupported extra_config providers",
+        ),
+        (
+            "extra_config: {defaultThinkingLevel: 'invalid'}",
+            "extra_config defaultThinkingLevel must be one of",
+        ),
+        (
+            "extra_config: {theme: 'a', 'theme' => 'b'}",
+            "extra_config has duplicate key \"theme\"",
+        ),
     ] {
         let root = workspace(&format!("use_module 'ai/pi', {args}"));
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
-        assert!(!err.contains("raw-value"), "{err}");
+        assert!(
+            !err.contains("raw-value"),
+            "raw input leaked for {diagnostic}"
+        );
+        assert!(err.contains(diagnostic), "expected {diagnostic:?}: {err}");
     }
 }
 

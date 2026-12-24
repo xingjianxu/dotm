@@ -18,12 +18,9 @@ target=$(address b)
 repo=$(remote a 'mktemp -d /var/tmp/dotm-ssh.XXXXXXXX')
 name=.dotm-issue8-config
 state=/var/lib/dotm/state/state.db
-b_sudoers=/etc/sudoers.d/zz-dotm-ssh-acceptance
-b_sudo_log=/var/log/dotm-ssh-acceptance.log
 socket_b() { remote admin-b "sudo -n systemctl $1 dotm.socket"; }
 cleanup() {
     socket_b start || true
-    remote admin-b "sudo -n rm -f '$b_sudoers'" || true
     remote a 'ssh -T -O exit lab 2>/dev/null || true; mv -f ~/.ssh/config.issue8-original ~/.ssh/config 2>/dev/null || true'
 }
 trap cleanup EXIT
@@ -47,10 +44,6 @@ snapshot_b() {
 [[ $(sql_b 'SELECT count(*) FROM host_binding') == 0 ]]
 [[ $(sql_b 'SELECT count(*) FROM apply_runs') == 0 ]]
 remote admin-a 'sudo -n /usr/bin/dotm config set host lab'
-remote admin-b "sudo -n tee '$b_sudoers' >/dev/null && sudo -n chmod 0440 '$b_sudoers' && sudo -n visudo -cf '$b_sudoers'" <<'SUDOERS'
-Defaults:runner logfile="/var/log/dotm-ssh-acceptance.log", loglinelen=0
-runner ALL=(root) !/usr/bin/dotm
-SUDOERS
 on_a 'mkdir hosts && cat > hosts/lab.rb' <<'RUBY'
 default_user 'alice'
 file '~/.dotm-issue8-config', content: 'from the same package', mode: 0o600
@@ -161,7 +154,6 @@ assert_code 3 b-socket-unavailable on_a 'dotm apply --host lab --json'
 [[ $(value exit_code < "$out/b-socket-unavailable.json") == 3 ]]
 [[ $(value status < "$out/b-socket-unavailable.json") == incomplete ]]
 rg -F 'dotm.socket' "$out/b-socket-unavailable.err" "$out/b-socket-unavailable.json"
-remote admin-b "sudo -n test ! -s '$b_sudo_log'"
 socket_b start
 snapshot_b > "$out/b-after-refusals"
 cmp "$out/b-before-refusals" "$out/b-after-refusals"

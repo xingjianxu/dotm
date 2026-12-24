@@ -71,7 +71,7 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 ## 第一版其余能力的集成验收
 
-用 [`tests/e2e/packages.sh`](../../tests/e2e/packages.sh) 单独复跑软件包补装。在新建的 Arch 双机组准备两份 dotm 原生包（一份为本次构建，一份为软件包能力实现前的构建），在 A 安装 `paru`，确认 A 有 `base-devel`，A、B 均有 `sqlite`。脚本使用实际 pacman 本地库、快照同步库和 AUR 的 `hello`，并在本机镜像替身返回 404 时核对失败和 SQLite 记录。运行在 `/data/dotm/runs/<run-id>/package-acceptance/` 保存包摘要、命令退出码、软件包日志和 B 的纯目标端核验。双机保留用于复查。
+在新建的 Arch 双机组运行 [`tests/e2e/packages.sh /data/dotm/runs/<run-id> <本轮 Arch 包>`](../../tests/e2e/packages.sh) 单独复跑软件包补装。在 A 安装与 Arch 快照匹配的 `paru`，确认 A 有 `base-devel`，A、B 均有 `sqlite`。脚本使用实际 pacman 本地库、快照同步库和 AUR 的 `hello`，并在本机镜像替身返回 404 时核对失败和 SQLite 记录。向本轮接收端发送摘要正确、清单版本超出支持范围的配置包，核对退出码 4 以及目标状态未变化。运行在 `/data/dotm/runs/<run-id>/package-acceptance/` 保存包摘要、命令退出码、软件包日志和 B 的纯目标端核验。
 
 | 场景 | 通过条件 |
 |---|---|
@@ -106,11 +106,11 @@ tests/e2e/milestone.sh milestone-1 milestone-1-hostname "$arch_package" "$produc
 
 ### 复跑第一版双机集成验收
 
-从待验收的产品提交在锁定日期的 Arch VM-A 上构建一个原生安装包，并记录完整提交、源码归档、安装包和包内 `/usr/bin/dotm` 的 SHA-256。准备一份仅供旧接收端兼容性对照的原生包，以及与 Arch 快照 libalpm 匹配的 `paru` release 归档。按 [KVM 实验室规程](kvm.md#kvm)准备宿主工具和可写的 `/data/dotm`。使用尚未分配的实验网段，`DOTM_V1_NETWORK_PREFIX` 选择这些独立 `/24` 的前两个八位组。
+从待验收的产品提交在锁定日期的 Arch VM-A 上构建一个原生安装包，并记录完整提交、源码归档、安装包和包内 `/usr/bin/dotm` 的 SHA-256。准备与 Arch 快照 libalpm 匹配的 `paru` release 归档。按 [KVM 实验室规程](kvm.md#kvm)准备宿主工具和可写的 `/data/dotm`。使用尚未分配的实验网段，`DOTM_V1_NETWORK_PREFIX` 选择这些独立 `/24` 的前两个八位组。
 
 ```bash
 DOTM_V1_NETWORK_PREFIX=10.215 tests/e2e/v1.sh v1-run \
-    "$arch_package" "$legacy_archive" "$product_commit" "$paru_archive"
+    "$arch_package" "$product_commit" "$paru_archive"
 ```
 
 入口用同一安装包执行首个里程碑、环境四步及其余场景，并按场景启动专用覆盖盘。每个场景使用独立运行 ID，故障与复跑发生在同一覆盖盘。PAM 场景使用带私有 VNC 的 VM-B 和真实 LightDM/Xfce 桌面。所有运行继续保留。需要单独复测时，在命令末尾列出案例名称，并使用新的运行前缀及未分配网段。前缀最长为九个字符。
@@ -253,6 +253,23 @@ sudo bash tests/e2e/install-repository-image.sh socket runner
 
 脚本经 `dotm installer image build` 构建后只读挂载磁盘，核对仓库和 Ruby 求值账号。再用 VM-A 的 Ruby、Fish 和镜像中的仓库核对 `dotm config`、`dotm plan` 和主机名补全的发现顺序。
 
+### 安装故障注入与目标根专项
+
+用 [`install-flow.sh`](../../tests/e2e/install-flow.sh) 专门验证装机容量拒绝、状态漂移、引导阶段中断后续装、续装磁盘标识变化，以及安装后更新内核参数并真实重启。使用独立的离线 UEFI 客体，挂接 `DOTM-SYSTEM`、`DOTM-DATA` 测试盘和只读输入介质。
+
+- 在 VM-A 分别运行 `prepare-capacity DOTM OUTPUT_DIR /usr` 和 `prepare-capacity DOTM OUTPUT_DIR /var`，生成介质的 `usr/` 和 `var/` 输入。两例的测试分区分别为 64 MiB 和 32 MiB。在独立 LiveCD 客体以 `exercise-capacity INPUT_MOUNT /usr` 或 `exercise-capacity INPUT_MOUNT /var` 验证空间不足时停止写入。
+- 在 VM-A 用 `prepare-native DOTM OUTPUT_DIR PACMAN_SYNC_DIR` 准备原生专项输入，从标准输入读取测试密码。在 LiveCD 客体运行 `exercise-native INPUT_MOUNT`，核对目标状态数据库、安装报告、磁盘标识、引导故障和续装后的安装 ID。
+- 拔除输入介质，从已安装的盘冷启动。用 `python3 tests/e2e/install-flow/boot-login.py SERIAL_SOCKET verify-native < FIXTURE_PASSWORD_FILE` 登录、核验并应用引导参数更新。再次重启后以相同入口的 `verify-native-reboot` 核对生效值。
+
+以下脚本在从本地模板派生的独立 Arch VM 内以 root 运行。每例准备全新的目标根，并在 VM 和目标根安装同一个 dotm 包。复制脚本时保留 `tests/e2e/install-chroot/common.sh` 的相对位置。
+
+| 脚本及参数 | 验收范围 |
+| --- | --- |
+| [`install-chroot.sh TARGET_ROOT INSTALL_APPLY_SH`](../../tests/e2e/install-chroot.sh) | 拒绝无效目标根和主机绑定冲突。检查从安装应用到首次日常计划的状态、文件和服务。 |
+| [`install-modules-chroot.sh TARGET_ROOT INSTALL_APPLY_SH RUST_DIST CODEX_PROBE_PY PACMAN_SYNC`](../../tests/e2e/install-modules-chroot.sh) | 使用已核验的 Rust 镜像、Codex 探针和同批 pacman 资料，检查模块安装、敏感资源、失败恢复和离线日常应用。 |
+| [`install-kernel-modules-chroot.sh ROOT INSTALL_APPLY_SH MODULE_TREE_A MODULE_TREE_B`](../../tests/e2e/install-kernel-modules-chroot.sh) | 准备从两个 Arch 内核包提取并已执行 `depmod` 的目录，检查目标内核覆盖和日常配置校验。 |
+| [`account-sudo-install-chroot.sh TARGET_ROOT INSTALL_APPLY_SH`](../../tests/e2e/account-sudo-install-chroot.sh) | 检查目标账号与免密 sudo 的授权和显式关闭。 |
+
 ### 记录结果与复测
 
 在数据根的 `runs/<run-id>/` 保存 Git 提交、发行包版本和 SHA-256、安装脚本与配套包的 SHA-256、ISO 来源与摘要、模板链、QEMU 和固件。对照 `results.tsv` 和脱敏阶段日志，核对准备与清理状态、各串口阶段的宿主和客体退出码，以及 `T2-EXERCISE-OK`、`T2-VERIFY-OK` 和在线例的 `T2-UPDATED-OK` 对应的场景。检查安装报告的阶段、授权选择、失败或跳过动作和最终结果，以及 QMP 挂载、网卡和关机后的磁盘标记报告。分场景的实验室报告、摘要和清理方法见 [LiveCD 联合验收环境](kvm.md#livecd-acceptance-environment)。
@@ -263,9 +280,15 @@ sudo bash tests/e2e/install-repository-image.sh socket runner
 
 在仓库根目录构建后，运行 `ruby --disable-gems scripts/check-docs.rb "$CARGO_TARGET_DIR/debug/dotm"`。脚本检查内置单元的四个共享片段和七处登记，编译 README 与文档中的 Ruby 代码块，并在临时工作区构建内置目录首页和环境变量示例。后者与实际配置包中的 `declarations` 逐字段比对。纯参数示意使用 `text` 代码块。需要多个文件或本机资源的示例仍须按对应验收步骤准备环境。
 
-本机、PR 工作流和 Arch VM-A 的 Ruby 测试统一只使用 3.4.x。PR 工作流检查 Rust 格式、Clippy、完整测试、文档示例和 Fish 补全。除默认测试外，用独立进程执行 `(umask 0077 && cargo test --locked --test import)`。README 引用片段变化也会触发文档站构建。
+在仓库根目录运行 `bash scripts/check.sh`，执行 Rust 格式检查、Clippy、测试、文档示例、Fish 补全和文档站构建。脚本用独立进程再以 `umask 0077` 执行导入测试。本地检查与 Arch VM-A 验收统一使用 Ruby 3.4.x，补全验收使用 Fish 4.9.3。
 
-补全验收使用 Fish 4.9.3。Ubuntu 24.04 所带 Fish 3.7.0 在等待 `--host` 值时仍可能列出命令选项，不能通过本套补全断言。CI 使用固定摘要的上游 Fish 发行包。
+同一入口运行发行渠道、安装资源与引导、镜像传输进度，以及安装网络和在线探测夹具。网络与在线探测使用本地替身和隔离的挂载、网络命名空间，需要宿主支持 `unshare`，普通用户还需要可用的用户命名空间。运行 `bash scripts/check.sh --skip-docs` 可跳过 VitePress 构建。
+
+LiveCD 密钥预检和与 Arch age 互操作的专项使用已核验的 age 归档。把归档放入 Arch 的 pacman 缓存，或用 `DOTM_INSTALL_AGE_PACKAGE` 指定其绝对路径，再从仓库根目录运行以下入口。
+
+```bash
+cargo test --locked --test install_generate livecd_age_ -- --ignored
+```
 
 ### 彩色报告与机器输出
 

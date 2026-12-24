@@ -3,25 +3,24 @@ set -euo pipefail
 umask 077
 
 usage() {
-    echo 'Usage: v1.sh <run-prefix: 1-9 characters> <Arch-package> <pre-packages-Arch-package> <product-commit> <paru-release-archive> [case...]' >&2
+    echo 'Usage: v1.sh <run-prefix: 1-9 characters> <Arch-package> <product-commit> <paru-release-archive> [case...]' >&2
     exit 2
 }
-(( $# >= 5 )) || usage
+(( $# >= 4 )) || usage
 prefix=$1
 [[ $prefix =~ ^[a-z0-9][a-z0-9-]{0,8}$ ]] || usage
 package=$(realpath -e -- "$2")
-previous=$(realpath -e -- "$3")
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-product=$(git -C "$root" rev-parse --verify --end-of-options "$4^{commit}")
-paru=$(realpath -e -- "$5")
-shift 5
+product=$(git -C "$root" rev-parse --verify --end-of-options "$3^{commit}")
+paru=$(realpath -e -- "$4")
+shift 4
 lab=$root/scripts/kvm/lab.sh
 suite=$root/tests/e2e
 network=${DOTM_V1_NETWORK_PREFIX:-10.215}
 all_cases=(milestone environment systemd-env pam environment-withdrawal config socket ssh batch packages accounts systemd import keys sensitive withdrawal actions)
 if (( $# == 0 )); then set -- "${all_cases[@]}"; fi
 
-[[ -f $package && -f $previous && -f $paru ]]
+[[ -f $package && -f $paru ]]
 git -C "$root" diff --exit-code "$product" -- Cargo.toml Cargo.lock src packaging
 sha=$(sha256sum "$package" | cut -d ' ' -f1)
 elf=$(tar --zstd -xOf "$package" usr/bin/dotm | sha256sum | cut -d ' ' -f1)
@@ -152,9 +151,9 @@ run_case() {
             "$lab" collect "$prefix-hostname"
             ;;
         packages)
-            sha256sum "$previous" "$paru" > "$evidence/comparison-inputs.sha256"
+            sha256sum "$paru" > "$evidence/paru.sha256"
             tar --zstd -xOf "$paru" paru | remote "$dir" admin-a 'sudo -n install -m 0755 /dev/stdin /usr/bin/paru; paru --version'
-            "$suite/packages.sh" "$dir" "$package" "$previous"
+            "$suite/packages.sh" "$dir" "$package"
             ;;
         *)
             install_dotm "$dir" "$mode"
@@ -207,7 +206,7 @@ for name in "$@"; do
     printf '%s\n' "$product" > "$evidence/product.git"
     git -C "$root" rev-parse "$product^{tree}" > "$evidence/product.tree"
     sha256sum "$package" > "$evidence/package.sha256"
-    printf '%q ' "$name" "$id" "$network.$octet.0/24" "$package" "$product" "$previous" "$paru" > "$evidence/case.args"
+    printf '%q ' "$name" "$id" "$network.$octet.0/24" "$package" "$product" "$paru" > "$evidence/case.args"
     printf '\n' >> "$evidence/case.args"
     git -C "$root" status --porcelain > "$evidence/git.before"
     set +e

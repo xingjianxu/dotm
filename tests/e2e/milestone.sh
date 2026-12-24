@@ -80,8 +80,10 @@ change_value() {
     python3 -c '
 import json, sys
 changes = json.load(sys.stdin)["hosts"][0]["changes"]
-print(next(item["change"] for item in changes if item["path"] == sys.argv[1]))
-' "$2" < "$out/$1.stdout"
+change, = (item for item in changes if item["path"] == sys.argv[1])
+value = change[sys.argv[2]]
+print(json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value)
+' "$2" "${3:-change}" < "$out/$1.stdout"
 }
 snapshot() {
     guest_admin "$1" "getent passwd alice; sha256sum '$db'; stat -c '%n %u %g %a %i %y' '$db';
@@ -182,7 +184,9 @@ inputs = entry["inputs"]
 assert set(inputs["read_files"]) == {
     "hosts/lab/host.rb", "features/demo/feature.rb", "features/demo/config.erb"
 }
-assert set(inputs["missing_paths"]) == {"hosts/lab.rb", "features/demo.rb", "ports.rb"}
+assert set(inputs["missing_paths"]) == {
+    "hosts/lab.rb", "features/demo.rb", "hosts/lab/disks.rb", "keys/dotm.pub", "ports.rb"
+}, inputs
 PYTHON
 initial_cache_stamp=$(cache_stamp "$bundle")
 step legacy-import-files 0 on_a 'bash -s' <<'A_SCRIPT'
@@ -290,7 +294,7 @@ step rename-hostname 0 guest_admin standalone 'hostnamectl set-hostname dotm-con
 step bound-renamed-plan 0 root_standalone 'dotm plan --json'
 [[ $(host_value bound-renamed-plan entry) == hosts/lab/host.rb ]]
 step bound-set-conflict 4 root_standalone 'dotm config set host dotm-control'
-grep -F 'host binding conflict' "$out/bound-set-conflict.stderr"
+grep -F '主机绑定冲突' "$out/bound-set-conflict.stderr"
 step bound-set-lab 0 root_standalone 'dotm config set host lab'
 step bound-unset 0 root_standalone 'dotm config unset host'
 step bound-preset-cleared 0 guest_admin standalone "if [[ -f '$preset' ]]; then ! grep -Eq '^host[[:space:]]*=' '$preset'; fi"
@@ -301,14 +305,19 @@ step manual-edit 0 guest_admin standalone "printf 'manual edit\n' > '$file_a'"
 edited=$(stamp standalone "$file_a")
 step content-diff 0 root_standalone 'dotm plan --json'
 [[ $(change_value content-diff "$file_a") == update ]]
-[[ $(host_value content-diff changes.1.diff.0.before) == 'manual edit' ]]
-[[ $(host_value content-diff changes.1.diff.0.after) == $'host=lab\nuser=alice\ngreeting=hello' ]]
+python3 -c '
+import json, sys
+content, = json.load(sys.stdin)
+assert content["attribute"] == "content", content
+assert content["before"] == "manual edit\n", content
+assert content["after"] == "host=lab\nuser=alice\ngreeting=hello\n", content
+' <<< "$(change_value content-diff "$file_a" diff)"
 [[ $(stamp standalone "$file_a") == "$edited" ]]
 step content-repair 0 root_standalone 'dotm apply --json'
 step mode-edit 0 guest_admin standalone "chmod 0644 '$file_a'"
 fixed_content=$(stamp standalone "$file_a")
 step mode-plan 0 root_standalone 'dotm plan --json'
-[[ $(host_value mode-plan changes.1.diff) == '[{"attribute": "mode", "before": 420, "after": 384}]' ]]
+[[ $(change_value mode-plan "$file_a" diff) == '[{"attribute": "mode", "before": 420, "after": 384}]' ]]
 step mode-only-apply 0 root_standalone 'dotm apply --json'
 [[ $(stamp standalone "$file_a") == "$fixed_content" ]]
 expect_file standalone-repaired standalone "$file_a" hello
@@ -427,7 +436,7 @@ snapshot b "$file_b" > "$out/b-before-wrong-host"
 step wrong-host-entry 0 on_a 'cp hosts/lab/host.rb hosts/wrong.rb'
 step wrong-host-build 0 on_a 'dotm build --json --host wrong'
 step b-wrong-host 4 frame valid "$(host_value wrong-host-build path)"
-grep -F 'host binding conflict' "$out/b-wrong-host.stderr"
+grep -F '主机绑定冲突' "$out/b-wrong-host.stderr"
 snapshot b "$file_b" > "$out/b-after-wrong-host"
 cmp "$out/b-before-wrong-host" "$out/b-after-wrong-host"
 printf '5. Same SHA applied to both real homes; B refused bad frames and a conflicting host\n'

@@ -447,7 +447,7 @@ main() {
     trap 'exit 143' TERM
 
     local scope=partial result=0
-    if (( ${#cases[@]} == 3 )); then
+    if (( ${#cases[@]} == 2 )); then
         scope=full
     fi
     printf 'run=%s\nscope=%s\ncases=%s\n' "$run_id" "$scope" "${cases[*]}" > "$report/environment.txt"

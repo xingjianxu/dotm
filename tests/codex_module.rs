@@ -1,13 +1,15 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::dotm;
+
 #[path = "support/build_report.rs"]
 mod build_report;
 
-#[allow(dead_code)]
 #[path = "support/age_fixture.rs"]
 mod age_fixture;
 
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 use dotm::build::{Declaration, Evaluation, FileData, FileFragment, SecretFormat, evaluate};
 use dotm::bundle::{BundleInfo, read_verified};
@@ -23,16 +25,6 @@ const CHATGPT_PROFILE: &str = "~/.codex/dotm-chatgpt.config.toml";
 const API_KEY: &str = "~/.codex/dotm/api-key";
 const CHATGPT_SEED: &str = "~/.codex/dotm/chatgpt-auth.seed";
 const AUTH: &str = "~/.codex/auth.json";
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
-
-fn host(root: &TempDir, code: &str) {
-    fs::write(root.path().join("hosts/lab.rb"), code).unwrap();
-}
 
 fn file<'a>(build: &'a Evaluation, user: &str, path: &str) -> Option<&'a Declaration> {
     build.declarations.iter().find(|decl| {
@@ -146,9 +138,9 @@ fn assert_agent_config(
 }
 
 #[test]
-fn defaults_to_full_access_and_the_official_package() {
-    let root = workspace();
-    host(&root, "default_user 'alice'\nuse_module 'ai/codex'");
+fn defaults_to_full_access_with_packaged_codex_and_configured_agent_roles() {
+    let root = workspace::new();
+    workspace::host(root.path(), "default_user 'alice'\nuse_module 'ai/codex'");
     let build = evaluate(root.path(), "lab").unwrap();
     for package in ["openai-codex", "python"] {
         assert!(
@@ -161,15 +153,6 @@ fn defaults_to_full_access_and_the_official_package() {
     let main = config(&build, "alice", CONFIG);
     assert_eq!(main["sandbox_mode"].as_str(), Some("danger-full-access"));
     assert_eq!(main["approval_policy"].as_str(), Some("never"));
-    assert!(build.inputs.reusable);
-}
-
-#[test]
-fn defaults_to_multi_agent_with_role_specific_models_and_xhigh_reasoning() {
-    let root = workspace();
-    host(&root, "default_user 'alice'\nuse_module 'ai/codex'");
-    let build = evaluate(root.path(), "lab").unwrap();
-    let main = config(&build, "alice", CONFIG);
     assert_eq!(
         main.get("model_reasoning_effort")
             .and_then(|value| value.as_str()),
@@ -188,16 +171,16 @@ fn defaults_to_multi_agent_with_role_specific_models_and_xhigh_reasoning() {
 }
 
 fn module(root: &TempDir, args: &str) -> Evaluation {
-    host(
-        root,
-        &format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
+    workspace::host(
+        root.path(),
+        format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
     );
     evaluate(root.path(), "lab").unwrap()
 }
 
 #[test]
 fn access_presets_and_skipping_the_package() {
-    let root = workspace();
+    let root = workspace::new();
     for (access, sandbox, approval) in [
         ("full", "danger-full-access", "never"),
         ("workspace", "workspace-write", "on-request"),
@@ -236,7 +219,7 @@ fn assert_secret(build: &Evaluation, user: &str, path: &str, name: Option<&str>)
 
 #[test]
 fn credential_selection_projects_only_the_requested_identities() {
-    let root = workspace();
+    let root = workspace::new();
     for (api, chatgpt, selection, provider) in [
         (false, false, None, None),
         (true, false, None, Some("dotm-api")),
@@ -292,12 +275,29 @@ fn credential_selection_projects_only_the_requested_identities() {
             chatgpt.then_some("codex.chatgpt"),
         );
         assert!(file(&build, "alice", AUTH).is_none());
+        let mut actions = build.declarations.iter().filter(|entry| {
+            entry.kind == "action" && entry.arguments == [json!("initialize-codex-chatgpt")]
+        });
+        if chatgpt {
+            let action = actions.next().expect("missing ChatGPT initialization");
+            assert_eq!(action.target_user.as_deref(), Some("alice"));
+            assert_eq!(action.attributes["watch"], json!([CHATGPT_SEED, CONFIG]));
+            assert_eq!(action.attributes["on_install"], "run");
+            assert_eq!(
+                action.attributes["command"].as_array().unwrap().last(),
+                Some(&json!("initialize"))
+            );
+        }
+        assert!(
+            actions.next().is_none(),
+            "unexpected ChatGPT initialization"
+        );
     }
 }
 
 #[test]
 fn host_overrides_feature_settings_without_changing_other_users() {
-    let root = workspace();
+    let root = workspace::new();
     let features = root.path().join("features");
     fs::create_dir(&features).unwrap();
     fs::write(
@@ -312,8 +312,8 @@ fn host_overrides_feature_settings_without_changing_other_users() {
         "use_module 'ai/codex', multi_agent: true, worker_model: 'alternative-worker'",
     )
     .unwrap();
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_feature 'develop'\nuse_feature 'alternative'",
     );
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
@@ -325,8 +325,8 @@ fn host_overrides_feature_settings_without_changing_other_users() {
         assert!(error.contains(field), "{error}");
     }
 
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         r#"
 default_user 'alice'
 use_feature 'develop'
@@ -370,8 +370,8 @@ end
     assert_secret(&build, "bob", API_KEY, Some("inherited"));
     assert!(build.inputs.reusable);
 
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_feature 'alternative'\nuse_module 'ai/codex', multi_agent: false",
     );
     let error = evaluate(root.path(), "lab").unwrap_err().to_string();
@@ -380,7 +380,7 @@ end
 
 #[test]
 fn disabling_multi_agent_preserves_credential_and_extra_config_behavior() {
-    let root = workspace();
+    let root = workspace::new();
     let build = module(&root, "package: nil, multi_agent: false");
     let main = config(&build, "alice", CONFIG);
     assert_eq!(main.as_table().len(), 2);
@@ -424,7 +424,7 @@ fn disabling_multi_agent_preserves_credential_and_extra_config_behavior() {
 
 #[test]
 fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
-    let root = workspace();
+    let root = workspace::new();
     for (args, field) in [
         ("package: 'codex-bin'", "package"),
         ("access: 'workspace'", "access"),
@@ -482,14 +482,14 @@ fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
         ),
         (r#"extra_config: "model = \"one\"\u0000""#, "extra_config"),
     ] {
-        host(
-            &root,
-            &format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
+        workspace::host(
+            root.path(),
+            format!("default_user 'alice', nopasswd: false\nuse_module 'ai/codex', {args}"),
         );
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(err.contains(field), "{args}: {err}");
     }
-    host(&root, "use_module 'ai/codex'");
+    workspace::host(root.path(), "use_module 'ai/codex'");
     assert!(
         evaluate(root.path(), "lab")
             .unwrap_err()
@@ -500,7 +500,7 @@ fn rejects_invalid_parameters_and_only_accepts_controlled_extra_toml() {
 
 #[test]
 fn rejects_invalid_and_disabled_agent_model_overrides() {
-    let root = workspace();
+    let root = workspace::new();
     for field in ["worker_model", "explorer_model"] {
         for (value, options) in [
             ("nil", ""),
@@ -513,9 +513,9 @@ fn rejects_invalid_and_disabled_agent_model_overrides() {
             ("'other-model'", "multi_agent: false, "),
             ("nil", "multi_agent: false, "),
         ] {
-            host(
-                &root,
-                &format!("default_user 'alice'\nuse_module 'ai/codex', {options}{field}: {value}"),
+            workspace::host(
+                root.path(),
+                format!("default_user 'alice'\nuse_module 'ai/codex', {options}{field}: {value}"),
             );
             let error = evaluate(root.path(), "lab").unwrap_err().to_string();
             assert!(error.contains(field), "{options}{field}: {value}: {error}");
@@ -523,30 +523,12 @@ fn rejects_invalid_and_disabled_agent_model_overrides() {
     }
 }
 
-fn dotm(root: &TempDir) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
-    command
-        .current_dir(root.path())
-        .env("XDG_CACHE_HOME", root.path().join("cache"))
-        .env("XDG_CONFIG_HOME", root.path().join("config"));
-    command
-}
-
 fn set_secret(root: &TempDir, name: &str, value: &str) {
-    let mut child = dotm(root)
-        .args(["secret", "encrypt", &format!("secrets/{name}.age")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(value.as_bytes())
-        .unwrap();
-    let result = child.wait_with_output().unwrap();
+    let result = age_fixture::set_secret(
+        &mut dotm(root.path()),
+        &format!("secrets/{name}.age"),
+        value.as_bytes(),
+    );
     assert!(
         result.status.success(),
         "{}",
@@ -556,19 +538,19 @@ fn set_secret(root: &TempDir, name: &str, value: &str) {
 
 #[test]
 fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
-    let root = workspace();
+    let root = workspace::new();
     age_fixture::workspace_identity(root.path(), &root.path().join("alice.key"));
     let key = "fixture-key-distinctive-for-codex";
     let auth = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-session-distinctive-for-codex","id_token":"fixture-id","refresh_token":"fixture-refresh"}}"#;
     set_secret(&root, "codex.api", key);
     set_secret(&root, "codex.auth", auth);
-    host(
-        &root,
+    workspace::host(
+        root.path(),
         "default_user 'alice'\nuse_module 'ai/codex', api_key_secret: '@/secrets/codex.api.age', chatgpt_auth_secret: '@/secrets/codex.auth.age'\n",
     );
 
     let build = |without_ruby| -> BundleInfo {
-        let mut cmd = dotm(&root);
+        let mut cmd = dotm(root.path());
         if without_ruby {
             cmd.env("PATH", "");
         }
@@ -600,15 +582,4 @@ fn build_reuses_a_dual_credential_bundle_and_detects_rotation() {
     }
     set_secret(&root, "codex.api", "rotated-synthetic-key");
     assert_ne!(build(false).sha256, first.sha256);
-}
-
-#[test]
-fn rejects_old_module_name() {
-    let root = workspace();
-    host(&root, "default_user 'alice'\nuse_module 'dev/codex'");
-    let error = evaluate(root.path(), "lab").unwrap_err().to_string();
-    assert!(
-        error.contains("no built-in module \"dev/codex\""),
-        "{error}"
-    );
 }

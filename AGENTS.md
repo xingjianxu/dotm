@@ -50,7 +50,7 @@ NixOS 开发机上可用 `nix profile add` 给当前账号补齐缺少的工具�
 
 ## 构建和验收
 
-- **所有任务的 Ruby 测试只使用 3.4.x。** 本机、CI 和 Arch VM-A 均遵守此规则，不追加其他 Ruby 版本的测试。产品运行时的最低版本要求按[配置包规范](docs/spec/bundle.md)维护。
+- **所有任务的 Ruby 测试只使用 3.4.x。** 本地 `scripts/check.sh` 和 Arch VM-A 验收均遵守此规则。产品运行时的最低版本要求按[配置包规范](docs/spec/bundle.md)维护。
 - 变更 CLI 时直接采用新的接口。只有用户明确要求时才保留旧命令、子命令、选项或参数写法的兼容入口。
 - 每次变更公开命令、子命令、选项、参数或取值规则时，在同一个 PR 中同步更新 [Fish 补全](completions/dotm.fish)和受影响的验收用例。运行 `fish -n completions/dotm.fish` 和 [Fish 补全验收脚本](tests/e2e/fish-completion.sh)中的相应 `complete -C` 检查。
 - 从开发工作树读取源码。Cargo 编译输出设置为 `CARGO_TARGET_DIR=/data/dotm/build/target`，Cargo 下载缓存放在 `/data/dotm/cache/`。Cargo 包落地后，从包根目录运行 `cargo fmt --check`、`cargo clippy --all-targets` 和 `cargo test`，再执行卡内的实际入口。

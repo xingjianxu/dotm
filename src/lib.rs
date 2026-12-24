@@ -13,5 +13,8 @@ pub mod target;
 pub mod transport;
 
 #[cfg(test)]
-#[path = "../tests/support/target_sensitive.rs"]
+extern crate self as dotm;
+
+#[cfg(test)]
+#[path = "target/sensitive_tests.rs"]
 mod target_sensitive_tests;

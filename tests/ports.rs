@@ -1,3 +1,6 @@
+#[path = "support/workspace.rs"]
+mod test_workspace;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -5,17 +8,13 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use dotm::build::{self, BuildErrorKind, PortEntry, PortStatus, PortValue};
-use dotm::bundle::{BundleSelector, Cache};
+use dotm::bundle::Cache;
 use dotm::config::{self, ConfigPaths};
 use dotm::state::StatePaths;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-fn put(root: &Path, path: &str, source: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, source).unwrap();
-}
+use test_workspace::put;
 
 fn fixture(host: &str, files: &[(&str, &str)]) -> TempDir {
     let workspace = TempDir::new().unwrap();
@@ -198,33 +197,6 @@ fn catalog_changes_invalidate_a_reusable_bundle_cache() {
             .iter()
             .all(|entry| entry["inputs"]["reusable"] == true)
     );
-}
-
-#[test]
-fn version_six_cache_requires_evaluation_before_reusing_a_bundle() {
-    let workspace = fixture("puts 'evaluated'\n", &[("hosts/other.rb", "")]);
-    let root = workspace.path();
-    let cache_dir = TempDir::new().unwrap();
-    let cache = Cache::at(cache_dir.path().to_owned());
-    let first = cache.build(root, "lab").unwrap();
-    let other = cache.build(root, "other").unwrap();
-    let index_path = cache_dir.path().join("index.json");
-    let mut index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-    index["version"] = json!(6);
-    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
-
-    assert!(
-        cache
-            .find_current(root, "lab", BundleSelector::Digest(&first.info.sha256))
-            .unwrap()
-            .is_none()
-    );
-    let rebuilt = cache.build(root, "lab").unwrap();
-    assert_eq!(rebuilt.logs, b"evaluated\n");
-    assert_eq!(rebuilt.info.sha256, first.info.sha256);
-    assert!(rebuilt.info.path.is_file());
-    assert!(!other.info.path.exists());
-    assert!(cache.build(root, "lab").unwrap().logs.is_empty());
 }
 
 #[test]
@@ -416,7 +388,7 @@ fn nftables_can_read_sshd_before_the_module_is_enabled() {
         put(
             workspace.path(),
             "hosts/lab.rb",
-            &format!("{firewall}\n{activation}"),
+            format!("{firewall}\n{activation}"),
         );
         let result = build::evaluate(workspace.path(), "lab").unwrap();
         assert!(result.inputs.reusable);
@@ -806,10 +778,9 @@ fn explicit_claim_accepts_the_effective_host_override() {
 }
 
 fn ports_command(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dotm"));
+    let mut command = test_workspace::dotm(root);
     command
         .arg("ports")
-        .current_dir(root)
         .env("XDG_CONFIG_HOME", root.join(".config"))
         .env("XDG_CACHE_HOME", root.join(".cache"));
     command

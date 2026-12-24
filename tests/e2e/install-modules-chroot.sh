@@ -27,6 +27,9 @@ initiator_dotm=/usr/bin/dotm
 target_dotm=$root/usr/bin/dotm
 pacman -Q dotm
 cmp -- "$initiator_dotm" "$target_dotm"
+# shellcheck source=tests/e2e/install-chroot/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/install-chroot/common.sh"
+unset DOTM_WORKSPACE
 # shellcheck source=/dev/null
 source "$installer"
 
@@ -43,36 +46,9 @@ rust_resources=$root/var/lib/dotm/install-resources
 first_id=0123456789abcdef0123456789abcdef
 reinstall_id=abcdef0123456789abcdef0123456789
 component_id=77777777777777777777777777777777
-pid=
-mounted=false
 
-stop_target() {
-    if [[ -n $pid ]]; then
-        machinectl poweroff "$machine" 2>/dev/null || kill "$pid" 2>/dev/null || true
-        wait "$pid" || true
-        pid=
-    fi
-}
-
-cleanup() {
-    stop_target
-    if [[ $mounted == true ]]; then
-        umount "$root"
-    fi
-}
-trap cleanup EXIT
+trap chroot_cleanup EXIT
 trap 'printf "C2 failed at line %s. Evidence %s\n" "$LINENO" "$work" >&2' ERR
-
-record() {
-    local expected=$1 name=$2 status=0
-    shift 2
-    "$@" > "$work/$name.json" 2> "$work/$name.err" || status=$?
-    printf '%s\t%s\t%s\n' "$name" "$expected" "$status" | tee -a "$work/exits.tsv"
-    if [[ $status != "$expected" ]]; then
-        cat "$work/$name.json" "$work/$name.err" >&2
-        return 1
-    fi
-}
 
 guest_state() {
     uname -n
@@ -97,7 +73,7 @@ pacman --root "$root" -Q dotm systemd networkmanager wpa_supplicant nftables cad
 printf 'Ruby %s\n' "$(ruby --disable-gems -rerb -e 'puts RUBY_VERSION')"
 sha256sum "$initiator_dotm" "$target_dotm" "$installer" "$rust_dist/official/dist/channel-rust-stable.toml"
 unshare --net -- nft list ruleset
-guest_state > "$work/guest-before.json"
+guest_state > "$work/guest-before.txt"
 
 chroot "$root" useradd --create-home --user-group --uid 1461 --shell /bin/bash c2alice
 printf '%s\n' 'preserved user data' > "$work/user-data"
@@ -112,8 +88,8 @@ cd "$workspace"
 install -D -o root -g root -m 0600 "$work/keys.txt" "$root/etc/dotm/.current/age.txt"
 rm "$work/keys.txt"
 wifi_marker=fixture-private-install-wifi
-record 0 seed-wifi "$initiator_dotm" age encrypt secrets/install-wifi.age <<< "$wifi_marker"
-python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" age encrypt secrets/install-login.age
+record 0 seed-wifi "$initiator_dotm" secret encrypt secrets/install-wifi.age <<< "$wifi_marker"
+python "$codex_probe" seed c2 | record 0 seed-codex "$initiator_dotm" secret encrypt secrets/install-login.age
 
 cat > "$work/manifest.rb" <<'RUBY'
 default_user "c2alice"
@@ -136,19 +112,7 @@ cp "$work/manifest.rb" hosts/lab.rb
 
 build_bundle() {
     record 0 "$1-build" "$initiator_dotm" build --json --host lab
-    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/$1-build.json")
-    [[ ${#built[@]} == 2 ]]
-}
-frame() {
-    python - "$1" "$2" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-data = Path(sys.argv[1]).read_bytes()
-frame = dict(frame_version=1, expect_sha256=sys.argv[2], bundle_size=len(data), delete_decisions=[])
-sys.stdout.buffer.write(json.dumps(frame).encode() + b"\n" + data)
-PY
+    read_build_info built "$work/$1-build.json"
 }
 
 build_bundle first
@@ -157,9 +121,8 @@ bundle=$work/first.bundle
 cp -- "${built[0]}" "$bundle"
 sha=${built[1]}
 [[ $(sha256sum "$bundle" | cut -d' ' -f1) == "$sha" ]]
-frame "$bundle" "$sha" > "$work/ordinary.frame"
-mount --bind "$root" "$root"
-mounted=true
+write_target_frame "$bundle" "$sha" > "$work/ordinary.frame"
+chroot_mount_root
 
 # A missing mirror must fail while this attempt can still be resumed.
 record 1 missing-rust install_apply "$root" "$first_id" "$bundle" "$sha"
@@ -191,7 +154,7 @@ record 0 same-install install_apply "$root" "$first_id" "$bundle" "$sha"
 grep -Fqx 'id=wifi' "$root$profile"
 grep -Fqx 'key-mgmt=wpa-psk' "$root$profile"
 grep -Fq 'policy drop;' "$root$firewall"
-diff -u "$work/guest-before.json" <(guest_state)
+diff -u "$work/guest-before.txt" <(guest_state)
 
 # Each bad input must leave the installed file and backups untouched.
 invalid() {
@@ -290,12 +253,7 @@ record 0 kept-home-component install_apply "$root" "$component_id" "$bundle" "$s
 record 0 restored-rustfmt offline_rustup run stable rustfmt --version
 [[ $(stat -c %i "$auth") == "$auth_inode" && $(stat -c %i "$manifest") == "$manifest_inode" ]]
 
-target_command() {
-    nsenter --target "$leader" --mount --pid --uts --net --root --wdns=/ "$@"
-}
-systemd-nspawn --directory="$root" --machine="$machine" --boot --private-network \
-    --capability=CAP_NET_ADMIN --link-journal=no --settings=no > "$work/target-boot.log" 2>&1 &
-pid=$!
+chroot_start_target "$work/target-boot.log" --capability=CAP_NET_ADMIN
 ready=false
 for ((i=0; i<450; i++)); do
     leader=$(machinectl show "$machine" -p Leader --value 2>/dev/null || true)
@@ -305,7 +263,7 @@ for ((i=0; i<450; i++)); do
         ready=true
         break
     fi
-    kill -0 "$pid"
+    kill -0 "$chroot_pid"
     sleep .2
 done
 [[ $ready == true ]]
@@ -324,7 +282,7 @@ record 0 ordinary-apply target_command /usr/bin/dotm __target --mode apply --jso
 cp "$work/manifest.rb" hosts/lab.rb
 sed -i 's/respond install-ready/respond runtime-ready/' hosts/lab.rb
 build_bundle runtime
-frame "${built[@]}" > "$work/ordinary-update.frame"
+write_target_frame "${built[@]}" > "$work/ordinary-update.frame"
 record 3 ordinary-update-no-sync target_command /usr/bin/dotm __target --mode apply --json < "$work/ordinary-update.frame"
 grep -Fq 'read pacman package groups failed' "$work/ordinary-update-no-sync.json" "$work/ordinary-update-no-sync.err"
 record 0 unchanged-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
@@ -337,9 +295,9 @@ install -D -m 0644 "$pacman_sync/extra.db" "$root/var/lib/pacman/sync/extra.db"
 record 0 ordinary-update target_command /usr/bin/dotm __target --mode apply --json < "$work/ordinary-update.frame"
 record 0 runtime-caddy target_command /usr/bin/curl --fail --silent --show-error http://127.0.0.1:18091
 grep -Fxq 'runtime-ready' "$work/runtime-caddy.json"
-stop_target
-guest_state > "$work/guest-after.json"
-cmp "$work/guest-before.json" "$work/guest-after.json"
+chroot_stop_target
+guest_state > "$work/guest-after.txt"
+cmp "$work/guest-before.txt" "$work/guest-after.txt"
 
 python - "$work" "$sha" <<'PY'
 import json

@@ -17,6 +17,9 @@ initiator_dotm=/usr/bin/dotm
 target_dotm=$root/usr/bin/dotm
 pacman -Q dotm
 cmp -- "$initiator_dotm" "$target_dotm"
+# shellcheck source=tests/e2e/install-chroot/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/install-chroot/common.sh"
+unset DOTM_WORKSPACE
 # shellcheck source=/dev/null
 source "$(realpath -e -- "$2")"
 first=$(realpath -e -- "$3")
@@ -36,31 +39,15 @@ config=/etc/modules-load.d/60-dotm-system.conf
 work=$(mktemp -d /var/tmp/dotm-c2-evidence.XXXXXXXX)
 printf 'Evidence %s\n' "$work"
 trap 'printf "Kernel module check failed at line %s. Evidence %s\n" "$LINENO" "$work" >&2' ERR
-mounted=false
-cleanup() {
-    if [[ $mounted == true ]]; then umount "$root"; fi
-}
-trap cleanup EXIT
+trap chroot_cleanup EXIT
 printf 'Live kernel %s, first target %s (%s), second target %s (%s)\n' \
     "$running" "$release_a" "$(< "$first/pkgbase")" "$release_b" "$(< "$second/pkgbase")"
 sha256sum "$initiator_dotm" "$target_dotm" "$first/modules.dep.bin" "$second/modules.dep.bin"
 
-record() {
-    local expected=$1 name=$2 status=0
-    shift 2
-    "$@" > "$work/$name.json" 2> "$work/$name.err" || status=$?
-    printf '%s\t%s\t%s\n' "$name" "$expected" "$status" | tee -a "$work/exits.tsv"
-    if [[ $status != "$expected" ]]; then
-        cat "$work/$name.json" "$work/$name.err" >&2
-        return 1
-    fi
-}
-
 export XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
 mkdir "$work/hosts"
 cd "$work"
-mount --bind "$root" "$root"
-mounted=true
+chroot_mount_root
 
 bundle_for() {
     local label=$1
@@ -72,8 +59,7 @@ import sys
 print('use_module "system/base", kernel_modules: ' + json.dumps(sys.argv[1:]))
 PY
     record 0 "$label-build" "$initiator_dotm" build --json --host lab
-    readarray -t built < <(python -c 'import json, sys; d=json.load(sys.stdin)["hosts"][0]; print(d["path"]); print(d["sha256"])' < "$work/$label-build.json")
-    [[ ${#built[@]} == 2 ]]
+    read_build_info built "$work/$label-build.json"
 }
 
 invalid() {
@@ -138,14 +124,7 @@ before=$(sha256sum "$root$config")
 # Apply a changed file with neither installed target tree matching the running
 # kernel. Daily apply must still ask modinfo about the actual running kernel.
 bundle_for ordinary bridge
-python - "${built[@]}" > "$work/ordinary.frame" <<'PY'
-import json
-import sys
-from pathlib import Path
-data = Path(sys.argv[1]).read_bytes()
-header = dict(frame_version=1, expect_sha256=sys.argv[2], bundle_size=len(data), delete_decisions=[])
-sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + data)
-PY
+write_target_frame "${built[@]}" > "$work/ordinary.frame"
 ordinary() {
     unshare --mount --net --propagation private -- bash -ec '
         mount -t proc -o ro,nosuid,nodev,noexec proc "$1/proc"

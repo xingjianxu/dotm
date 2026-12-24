@@ -1,17 +1,14 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
+use workspace::put;
+
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
 use serde_json::json;
-use std::fs;
-use std::path::Path;
 use tempfile::TempDir;
 
 const SYSCTL: &str = "/etc/sysctl.d/60-dotm-system.conf";
 const HEADER: &str = "# Managed by dotm (builtin/system/base)\n";
-
-fn put(root: &Path, path: &str, text: &str) {
-    let path = root.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
-}
 
 fn find<'a>(
     declarations: &'a [Declaration<FileContent>],
@@ -68,7 +65,7 @@ fn builds_system_resources_from_host_and_feature_with_deterministic_output() {
         put(
             path,
             "hosts/lab.rb",
-            &format!(
+            format!(
                 r##"default_user "someone"
 use_feature "baseline"
 use_module "system/base", hostname: "arch-lab.example", timezone: "Asia/Shanghai",
@@ -142,7 +139,7 @@ fn each_system_setting_is_opt_in_except_default_sysctl() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'system/base'{args}"),
+            format!("use_module 'system/base'{args}"),
         );
         let evaluated = evaluate(root.path(), "lab").unwrap();
         assert!(evaluated.inputs.reusable);
@@ -301,7 +298,7 @@ fn rejects_ambiguous_keys_and_invalid_system_values() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'system/base', {args}"),
+            format!("use_module 'system/base', {args}"),
         );
         let err = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(
@@ -409,7 +406,7 @@ fn rejects_unsafe_host_entries_and_invalid_baseline_settings() {
         put(
             root.path(),
             "hosts/lab.rb",
-            &format!("use_module 'system/base', {args}"),
+            format!("use_module 'system/base', {args}"),
         );
         let Err(error) = evaluate(root.path(), "lab") else {
             panic!("expected rejection for {args}");

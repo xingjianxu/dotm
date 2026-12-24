@@ -129,11 +129,11 @@ step 0 hide-target-resources remote admin-b "sudo -n mv -T -- '$resources' '$b_b
 for role in a b; do
     step 0 "plan-text-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --verbose' < "$out/bundle.frame"
     grep -Fq 'builtin/modules/fixtures/sample/module.rb:3' "$out/plan-text-$role.stdout"
-    grep -Fq 'called at hosts/lab.rb:3' "$out/plan-text-$role.stdout"
+    grep -Fq '调用自 hosts/lab.rb:3' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/base/module.rb:' "$out/plan-text-$role.stdout"
     grep -Fq 'builtin/modules/system/sudo/module.rb:' "$out/plan-text-$role.stdout"
     grep -F 'builtin/modules/fixtures/leaf/module.rb:1' "$out/plan-text-$role.stdout" |
-        grep -F 'called at hosts/lab.rb:3' >/dev/null
+        grep -F '调用自 hosts/lab.rb:3' >/dev/null
     step 0 "plan-$role" remote "admin-$role" 'cd / && sudo -n dotm __target --mode plan --json' < "$out/bundle.frame"
     [[ $(plan_digest "plan-$role") == "$initial" ]]
     jq -e '.hosts[0].changes | any(.[]; .change == "add")' "$out/plan-$role.stdout" >/dev/null
@@ -247,10 +247,12 @@ a_backup=$(remote admin-a "cd '$resources' && sudo -n bash -ec '
     cp -a --parents -- $unused_module $used_asset $evaluator $disk_runtime $install_preflight \"\$backup\"
     printf \"%s\\n\" \"\$backup\"
 '")
-step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --json --host lab'
+admin_cache=$a_backup/admin-cache
+step 0 admin-base root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm build --json --host lab"
 admin_initial=$(digest admin-base)
 admin_path=$(bundle_path admin-base)
 [[ $admin_initial == "$initial" ]]
+[[ $admin_path == "$admin_cache/dotm/bundles/$admin_initial.tar.zst" ]]
 step 0 patch-unused remote admin-a "sudo -n tee -a '$resources/$unused_module'" <<< '# unused definition change'
 step 0 unused-change build
 [[ $(digest unused-change) == "$initial" && $(stamp "$bundle") == "$original_stamp" ]]
@@ -265,11 +267,11 @@ tar --zstd -xOf "$out/used-bytes.stdout" manifest.json | jq -e '
 
 # Use an independent cache owned by the administrative caller. Test unselected
 # plan, explicit stale path and digest, and apply against the current library.
-step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm plan --json'
+step 0 refresh-plan root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm plan --json"
 [[ $(plan_digest refresh-plan) == "$updated" ]]
-step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm plan --bundle '$admin_path' --json"
+step 0 refresh-preview root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm plan --bundle \"$admin_path\" --json"
 [[ $(plan_digest refresh-preview) == "$updated" ]]
-step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm apply --bundle '$admin_initial' --json"
+step 0 refresh-apply root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm apply --bundle \"$admin_initial\" --json"
 [[ $(plan_digest refresh-apply) == "$updated" ]]
 step 0 refreshed-file remote a 'grep -Fx "changed leaf asset" "$HOME/dotm-builtin/leaf"'
 step 0 patch-evaluator remote admin-a "sudo -n tee -a '$resources/$evaluator'" <<< '# same DSL behavior, new evaluator bytes'
@@ -281,6 +283,7 @@ step 0 evaluator-restored build
 [[ $(digest evaluator-restored) == "$updated" ]]
 
 step 0 generator-host on_a 'cat > hosts/generator.rb' <<'RUBY'
+boot bootloader: :systemd_boot
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs
 end
@@ -295,7 +298,8 @@ for command in disk install; do
 done
 step 0 disk-requirements remote b "cd '$b_scripts' && bash disk.sh requirements"
 step 0 install-help remote b "cd '$b_scripts' && bash install.sh --help"
-grep -Fq 'Usage: bash SCRIPT' "$out/install-help.stdout"
+grep -Fxq '用法:' "$out/install-help.stdout"
+grep -Fq 'bash SCRIPT' "$out/install-help.stdout"
 
 for case in "disk:$disk_runtime" "installer:$install_preflight"; do
     command=${case%%:*}

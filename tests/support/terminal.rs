@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -18,6 +20,7 @@ pub struct Terminal {
     master: File,
     slave: File,
     transcript: Vec<u8>,
+    replies: Vec<String>,
 }
 
 impl Terminal {
@@ -46,6 +49,7 @@ impl Terminal {
             master: File::from(pty.master),
             slave,
             transcript: Vec::new(),
+            replies: Vec::new(),
         }
     }
 
@@ -82,6 +86,9 @@ impl Terminal {
     }
 
     pub fn send(&mut self, reply: &str) {
+        if !reply.is_empty() {
+            self.replies.push(reply.to_owned());
+        }
         writeln!(self.master, "{reply}").unwrap();
     }
 
@@ -97,13 +104,15 @@ impl Terminal {
             let count = self.master.read(&mut chunk).unwrap();
             self.transcript.extend_from_slice(&chunk[..count]);
         }
-        assert!(
-            !self
-                .transcript
-                .windows(PASSPHRASE.len())
-                .any(|window| window == PASSPHRASE.as_bytes()),
-            "the test passphrase was echoed"
-        );
+        for reply in &self.replies {
+            assert!(
+                !self
+                    .transcript
+                    .windows(reply.len())
+                    .any(|window| window == reply.as_bytes()),
+                "the test passphrase was echoed"
+            );
+        }
         output
     }
 

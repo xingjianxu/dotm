@@ -1,24 +1,15 @@
+#[path = "support/workspace.rs"]
+mod workspace;
+
 use std::fs;
-use std::path::Path;
 
 use dotm::build::{Declaration, FileContent, FileData, evaluate};
 use serde_json::json;
-use tempfile::TempDir;
 
 const JAIL: &str = "/etc/fail2ban/jail.d/50-dotm-sshd.local";
 const UNIT: &str = "/etc/systemd/system/fail2ban.service.d/50-dotm-sshd.conf";
 const PORTS: &str = "/run/fail2ban/dotm-sshd-ports.local";
 const HELPER: &str = "/etc/fail2ban/jail.d/dotm-sshd.sh";
-
-fn workspace() -> TempDir {
-    let root = TempDir::new().unwrap();
-    fs::create_dir(root.path().join("hosts")).unwrap();
-    root
-}
-
-fn host(root: &Path, content: &str) {
-    fs::write(root.join("hosts/lab.rb"), content).unwrap();
-}
 
 fn file<'a>(items: &'a [Declaration<FileContent>], path: &str) -> &'a Declaration<FileContent> {
     items
@@ -48,8 +39,8 @@ fn assert_native_unit(items: &[Declaration<FileContent>]) {
 
 #[test]
 fn omitted_jail_manages_only_the_service_and_package() {
-    let root = workspace();
-    host(
+    let root = workspace::new();
+    workspace::host(
         root.path(),
         "default_user 'alice'\nuse_module 'network/fail2ban'",
     );
@@ -82,8 +73,8 @@ fn omitted_jail_manages_only_the_service_and_package() {
 
 #[test]
 fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
-    let root = workspace();
-    host(
+    let root = workspace::new();
+    workspace::host(
         root.path(),
         "use_module 'network/fail2ban', sshd: {enabled: true}",
     );
@@ -111,7 +102,7 @@ fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
             .contains(&json!("%s"))
     );
 
-    host(
+    workspace::host(
         root.path(),
         "use_module 'network/sshd', ports: [22, 2222]\nuse_module 'network/fail2ban', sshd: {enabled: true}",
     );
@@ -119,7 +110,7 @@ fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
     assert!(rendered(file(&evaluation.declarations, JAIL)).contains("port = 22,2222\n"));
     assert_native_unit(&evaluation.declarations);
 
-    host(
+    workspace::host(
         root.path(),
         "port :sshd, [22, 2222]\nuse_module 'network/fail2ban', sshd: {enabled: true}",
     );
@@ -127,7 +118,7 @@ fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
     assert!(rendered(file(&evaluation.declarations, JAIL)).contains("port = 22,2222\n"));
     assert_native_unit(&evaluation.declarations);
 
-    host(
+    workspace::host(
         root.path(),
         "use_module 'network/fail2ban', package: nil, sshd: {enabled: false}",
     );
@@ -148,13 +139,13 @@ fn omitted_ports_use_the_host_sshd_port_table_without_dropin_or_helper() {
 
 #[test]
 fn host_overrides_only_selected_jail_fields() {
-    let root = workspace();
+    let root = workspace::new();
     fs::create_dir(root.path().join("features")).unwrap();
     fs::write(
         root.path().join("features/remote.rb"),
         "use_module 'network/fail2ban', sshd: {enabled: true, ports: 22, ignore_ips: ['192.0.2.1', '2001:db8::1/64', '::ffff:192.0.2.1', '::ffff:198.51.100.5/120'], max_retry: 4}",
     ).unwrap();
-    host(
+    workspace::host(
         root.path(),
         r#"use_feature 'remote'
 use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
@@ -178,7 +169,7 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
     assert!(config.ends_with("# site policy\nbantime.increment = true\nbantime.maxtime = 1200\n"));
     assert_native_unit(&output.declarations);
 
-    host(
+    workspace::host(
         root.path(),
         "use_feature 'remote'\nuse_module 'network/fail2ban', sshd: {ports: nil, enabled: nil}",
     );
@@ -189,7 +180,7 @@ use_module 'network/fail2ban', package: nil, sshd: {ports: [2222, 2200, 2222]},
 
 #[test]
 fn rejects_invalid_jail_fields_and_unsafe_escape_hatch() {
-    let root = workspace();
+    let root = workspace::new();
     for (arguments, key) in [
         ("sshd: true", "sshd"),
         ("sshd: {enabled: :yes}", "enabled"),
@@ -212,9 +203,9 @@ fn rejects_invalid_jail_fields_and_unsafe_escape_hatch() {
         ("extra_config: 'bantime.maxtime = %(name)s'", "extra_config"),
         ("package: 'other'", "package"),
     ] {
-        host(
+        workspace::host(
             root.path(),
-            &format!("use_module 'network/fail2ban', {arguments}"),
+            format!("use_module 'network/fail2ban', {arguments}"),
         );
         let error = evaluate(root.path(), "lab").unwrap_err().to_string();
         assert!(error.contains(key), "{arguments}: {error}");

@@ -204,11 +204,11 @@ test ! -e "$db-journal"
 
 printf 'host = "lab"\n' >"$scratch/etc/dotm/.current/config.toml"
 # Both disposable keys are generated through the normal management CLI.
-"$dotm_exe" key init --identity "$scratch/initiator-key.txt" >/dev/null
+"$dotm_exe" secret key init --identity "$scratch/initiator-key.txt" >/dev/null
 mkdir -p "$scratch/target-workspace/hosts"
 (
     cd "$scratch/target-workspace"
-    "$dotm_exe" key init --identity "$scratch/target-key.txt" >/dev/null
+    "$dotm_exe" secret key init --identity "$scratch/target-key.txt" >/dev/null
 )
 mv "$scratch/target-key.txt" "$scratch/etc/dotm/.current/age.txt"
 capture key-conflict "$dotm_exe" doctor --json
