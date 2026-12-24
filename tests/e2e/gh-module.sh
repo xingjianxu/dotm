@@ -26,7 +26,7 @@ record() {
 
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-gh.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
-target_only() { remote b "! command -v ruby && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
+target_only() { remote b "test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 apply_a() { on_a 'dotm apply --json'; }
 apply_b() { on_a 'dotm apply --host lab --json'; }
 

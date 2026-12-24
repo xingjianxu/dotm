@@ -54,7 +54,7 @@ PY
 }
 
 record 0 versions-a remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm base-devel && paru --version && ruby -v && uname -r'
-record 0 versions-b remote admin-b 'sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r && ! command -v ruby && ! command -v paru && ! findmnt -rn -t 9p,virtiofs'
+record 0 versions-b remote admin-b 'sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r && ! command -v paru && ! findmnt -rn -t 9p,virtiofs'
 diff <(head -1 "$out/versions-a.stdout") <(head -1 "$out/versions-b.stdout")
 
 for guest in a b; do
@@ -106,7 +106,7 @@ record 0 remote-skip-plan on_a 'dotm plan --host lab --json'
 packages remote-skip-plan complete ''
 record 0 remote-skip-apply on_a 'dotm apply --host lab --json'
 packages remote-skip-apply succeeded ''
-record 0 target-only remote b "test ! -e '$workspace' && ! command -v agy && ! command -v paru && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs"
+record 0 target-only remote b "test ! -e '$workspace' && ! command -v agy && ! command -v paru && ! findmnt -rn -t 9p,virtiofs"
 
 for guest in a b; do
     record 0 "home-after-$guest" snapshot "$guest"

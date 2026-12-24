@@ -44,7 +44,7 @@ wait_for() {
 }
 read_b() { [[ $(admin b "cat '$base/step'") == "$1" ]]; }
 new_b_success() { [[ $(last b) != "$1" ]]; }
-role_b() { remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'; }
+role_b() { remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'; }
 release_gates() {
     admin a "touch '$base/serial.release' '$base/parallel.release'" || true
     admin b "systemctl start dotm.socket" || true

@@ -32,7 +32,7 @@ dotm_for() {
 }
 
 record 0 role-a remote a 'pacman -Q dotm systemd && ruby --disable-gems -rerb -e "abort RUBY_VERSION unless RUBY_VERSION.start_with?(%q(3.4.)); puts RUBY_VERSION" && sha256sum /usr/bin/dotm'
-record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs && sha256sum /usr/bin/dotm'
+record 0 role-b remote b 'pacman -Q dotm systemd && ! findmnt -rn -t 9p,virtiofs && sha256sum /usr/bin/dotm'
 [[ $(tail -1 "$out/role-a.stdout") == "$(tail -1 "$out/role-b.stdout")" ]]
 record 0 bind-a root a 'dotm config set host lab'
 for node in a b; do

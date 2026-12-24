@@ -32,7 +32,7 @@ step() {
 }
 
 build='sha256sum /usr/bin/dotm && pacman -Q dotm && dotm --version'
-role='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e .git && test ! -e hosts && test ! -e hosts.rb'
+role='! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e .git && test ! -e hosts && test ! -e hosts.rb'
 step 0 build-a on_a "$build"
 step 0 build-b on_b "$build"
 cmp "$out/build-a.stdout" "$out/build-b.stdout"

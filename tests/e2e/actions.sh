@@ -35,7 +35,6 @@ system_log="$base/system.log"
 user_log_a="/home/alice/$user_rel/user.log"
 user_log_b="/srv/home/alice/$user_rel/user.log"
 [[ $(remote a 'sha256sum /usr/bin/dotm') == "$(remote b 'sha256sum /usr/bin/dotm')" ]]
-remote b 'if command -v ruby; then exit 1; fi'
 remote admin-a 'sudo -n /usr/bin/dotm config set host lab'
 on_a 'mkdir hosts'
 
@@ -265,7 +264,6 @@ result 0 retry-deleted apply_a
 [[ $(remote admin-a "wc -l < '$system_log'") == 9 ]]
 [[ $(sql a 'SELECT COUNT(*) FROM deletion_events') == 1 ]]
 [[ $(sql a 'SELECT COUNT(*) FROM pending_actions') == 0 ]]
-remote b 'if command -v ruby; then exit 1; fi'
 
 python3 - "$out" "$files" "$base" <<'PY'
 import json

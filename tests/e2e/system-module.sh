@@ -31,7 +31,7 @@ workspace=$(remote admin-a 'mktemp -d /var/tmp/dotm-system.XXXXXXXX')
 on_a() { remote admin-a "cd '$workspace' && $1"; }
 dropin=/etc/sysctl.d/60-dotm-system.conf
 override=/etc/sysctl.d/90-dotm-system-test.conf
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 
 record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm && pacman -Q dotm systemd tzdata && uname -r && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm systemd tzdata && uname -r"

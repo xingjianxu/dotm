@@ -66,7 +66,7 @@ plan_digest() { jq -er '.hosts[0].bundle_sha256' "$out/$1.stdout"; }
 stamp() { on_a "stat -c '%i:%y' '$1'"; }
 build() { on_a "XDG_CACHE_HOME=\$PWD/cache ${1:-dotm} build --json --host ${2:-lab}"; }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 
 step 0 version-a remote a 'set -e; pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "abort unless RUBY_VERSION.start_with?(%q[3.4.]); puts RUBY_VERSION"; uname -r'

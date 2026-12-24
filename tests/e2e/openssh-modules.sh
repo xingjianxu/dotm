@@ -28,7 +28,7 @@ record() {
 }
 
 record 0 initiator remote a 'pacman -Q dotm openssh; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 target-before remote b "$target_only && pacman -Q dotm openssh && sha256sum /usr/bin/dotm"
 diff <(sed -n 3p "$out/initiator.stdout") <(sed -n 3p "$out/target-before.stdout")
 record 0 presets remote admin-a 'sudo -n dotm config set host client'

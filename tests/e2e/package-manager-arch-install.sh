@@ -41,7 +41,7 @@ diff <(head -n 3 "$out/a-version.stdout") <(head -n 3 "$out/b-version.stdout")
 
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-package-manager-install.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
-target_only() { remote b "! command -v ruby && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
+target_only() { remote b "test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 without_paru() {
     remote b '! pacman -Q paru 2>/dev/null && ! pacman -Q archlinuxcn-keyring 2>/dev/null &&
         ! command -v paru &&

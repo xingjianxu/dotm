@@ -479,7 +479,8 @@ verify() {
     [[ $(< /home/i1-retained) == retained-from-first-attempt ]]
     [[ $(< /var/tmp/dotm-i1-initialized) == init && $(< /var/tmp/dotm-i1-retries) == retry ]]
     [[ ! -e /var/tmp/dotm-i1-skipped ]]
-    [[ -z $(command -v ruby) && -d /etc/dotm/hosts && ! -e /root/hosts ]]
+    pacman -Q jq ruby ruby-erb
+    [[ -d /etc/dotm/hosts && ! -e /root/hosts ]]
     [[ -z $(find /etc/systemd/system /usr/lib/systemd/system -iname '*dotm*install*' -print -quit) ]]
     snapper --no-dbus list-configs | tee /run/dotm-i1-snapper.txt
     grep -Eq '^root[[:space:]|]+/[[:space:]]*$' /run/dotm-i1-snapper.txt

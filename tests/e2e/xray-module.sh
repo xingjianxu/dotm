@@ -56,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm base-devel && paru --version && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record b-version remote b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm"
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")

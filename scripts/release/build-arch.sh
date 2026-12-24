@@ -125,7 +125,7 @@ verify_resources() (
 )
 
 smoke() {
-    local package=$1 manifest=$2 installed state=/var/lib/dotm/state/state.db pkgver version git_sha digest
+    local package=$1 manifest=$2 installed state=/var/lib/dotm/state/state.db pkgver version git_sha digest pkginfo dependency
     [[ $EUID == 0 ]] || die 'run the package smoke check as root in an isolated Arch guest or container'
     if pacman -Q dotm >/dev/null 2>&1 || getent group dotm >/dev/null ||
         [[ -e /var/lib/dotm || -e /run/dotm || -e /usr/share/dotm || -L /usr/share/dotm ]]; then
@@ -137,7 +137,13 @@ smoke() {
     version=$(jq -er '.version | split(".r")[0]' "$manifest")
     git_sha=$(jq -er '.git_sha' "$manifest")
     [[ "$git_sha" =~ ^[a-f0-9]{40}$ ]] || die 'manifest Git SHA must be a full commit ID'
+    pkginfo=$(bsdtar -xOf "$package" .PKGINFO)
+    for dependency in jq ruby ruby-erb; do
+        grep -Fxq -- "depend = $dependency" <<<"$pkginfo" ||
+            die "package lacks required dependency: $dependency"
+    done
     pacman -U --noconfirm -- "$package"
+    pacman -Q jq ruby ruby-erb
     installed=$(pacman -Q dotm)
     [[ "$installed" == "dotm $pkgver" && $(/usr/bin/dotm --version) == "dotm $version ($git_sha)" ]] ||
         die 'installed package or executable version differs from the manifest'

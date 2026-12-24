@@ -27,7 +27,7 @@ workspace=$(remote a 'mktemp -d /var/tmp/dotm-neovim.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 write_host() { printf '%s\n' "$1" | on_a 'cat > hosts/lab.rb'; }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 packaged_editors() {
     remote "$1" 'bash -s' <<'GUEST'

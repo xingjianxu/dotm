@@ -29,7 +29,7 @@ elf=$(remote a 'sha256sum /usr/bin/dotm')
 [[ $elf == "$(remote b 'sha256sum /usr/bin/dotm')" ]]
 printf '%s\n' "$elf" > "$out/elf.sha256"
 record 0 role-a remote a 'pacman -Q dotm systemd; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 record 0 bind-a root a '/usr/bin/dotm config set host lab'
 for node in a b; do
     record 0 "fixture-$node" remote "admin-$node" 'sudo -n bash -s' <<'BASH'
@@ -302,5 +302,5 @@ file '/etc/systemd/system/dotm22-system.service.d/60-dotm-environment.env', cont
 RUBY
 record 4 rejected-values-path-collision on_a 'dotm plan --host lab --json'
 rg -Fq 'generated systemd environment file conflicts with a declaration' "$out/rejected-values-path-collision.stdout"
-record 0 role-b-final remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-b-final remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Verified real system and user service environments, reloads, and preflight rejection on Arch A/B.\n'

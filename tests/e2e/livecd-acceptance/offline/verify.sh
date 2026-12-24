@@ -20,7 +20,8 @@ verify() (
     check_version / "$here"
     check_repository /etc/dotm HEAD
     (cd / && dotm config | grep -F /etc/dotm | grep -F '系统工作区')
-    [[ -z $(command -v ruby) && ! -e /root/hosts ]]
+    pacman -Q jq ruby ruby-erb
+    [[ ! -e /root/hosts ]]
     [[ ! -e /var/lib/dotm/install-resources && ! -e "$here/fixture-pass" ]]
     [[ -z $(find /etc/systemd/system /usr/lib/systemd/system -iname '*dotm*install*' -print -quit) ]]
     [[ $(stat -c '%u:%g:%a' /etc/dotm/.current/age.txt) == 0:0:600 ]]

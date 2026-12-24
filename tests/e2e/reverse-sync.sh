@@ -46,7 +46,7 @@ single_entry() {
 }
 state() { remote "admin-$1" 'sudo -n sha256sum /var/lib/dotm/state/state.db'; }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 
 record 0 version-a remote a 'set -e; pacman -Q dotm; dotm --version; uname -r; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "abort unless RUBY_VERSION.start_with?(%q[3.4.]); puts RUBY_VERSION"'

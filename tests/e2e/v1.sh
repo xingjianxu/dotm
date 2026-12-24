@@ -222,7 +222,7 @@ for name in "$@"; do
             snapshot_role "$dir" b > "$evidence/b-after"
             grep -Fx "$elf  /usr/bin/dotm" "$evidence/b-after"
             remote "$dir" admin-b 'sudo -n bash -s' <<'GUEST'
-! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs &&
+! command -v git && ! findmnt -rn -t 9p,virtiofs &&
     test -z "$(find /home /srv/home /var/tmp -type d -name .git -print -quit)"
 GUEST
         fi

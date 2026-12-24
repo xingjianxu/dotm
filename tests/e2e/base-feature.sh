@@ -27,7 +27,7 @@ record() {
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-base.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 dotm_target() {
     local role=$1 command=$2 host=

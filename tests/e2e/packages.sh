@@ -62,7 +62,7 @@ scp -q -F "$config" "$previous" a:issue14-old-dotm.pkg.tar.zst
 result 0 install-new-a admin_a 'pacman -U --noconfirm /home/labadmin/issue14-dotm.pkg.tar.zst'
 result 0 install-old-b remote admin-b 'sudo -n pacman -U --noconfirm ~/issue14-old-dotm.pkg.tar.zst'
 remote a 'paru --version; makepkg --version | head -2; pacman -Q base-devel' >> "$out/environment-a"
-remote b '! command -v ruby && ! command -v paru' > "$out/pure-b-before"
+remote b '! command -v paru' > "$out/pure-b-before"
 remote admin-a 'id dotm-aur-build >/dev/null 2>&1 || sudo -n useradd --create-home --home-dir /srv/dotm-aur-build --shell /bin/bash dotm-aur-build'
 write_machine <<'TOML'
 host = "lab"
@@ -234,7 +234,7 @@ result 0 remote-install on_a '/usr/bin/dotm apply --host lab --json'
 package_plan remote-install 'xorg-font-util xorg-fonts-encodings' ''
 result 0 remote-repeat on_a '/usr/bin/dotm apply --host lab --json'
 package_plan remote-repeat '' ''
-remote b '! command -v ruby && ! command -v paru && pacman -Q xorg-fonts-encodings xorg-font-util' > "$out/pure-b-after"
+remote b '! command -v paru && pacman -Q xorg-fonts-encodings xorg-font-util' > "$out/pure-b-after"
 on_a 'printf "# withdrawn\n" > hosts/lab.rb'
 result 0 withdrawn on_a '/usr/bin/dotm apply --json'
 package_plan withdrawn '' ''

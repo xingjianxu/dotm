@@ -36,7 +36,7 @@ record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm git && un
 record 0 b-version remote b '! command -v git && sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r'
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")
 target_only() {
-    remote b "! command -v ruby && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 record 0 b-target-before target_only
 

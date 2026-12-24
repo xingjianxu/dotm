@@ -32,7 +32,7 @@ on_a() { remote a "cd '$workspace' && $1"; }
 dropin=/etc/systemd/timesyncd.conf.d/60-dotm-timesyncd.conf
 service=systemd-timesyncd.service
 fixture=/run/dotm-timesyncd-fixture
-target_only='! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+target_only='! command -v git && ! findmnt -rn -t 9p,virtiofs'
 prepared=()
 
 cleanup() {

@@ -120,7 +120,7 @@ printf '==> Building and smoke-testing Arch package in %s (%s)\n' "$runtime" "$a
     "$arch_image" \
     bash -euo pipefail -c '
         printf "Server = %s\n" "$PACMAN_MIRROR" > /etc/pacman.d/mirrorlist
-        pacman -Syu --needed --noconfirm git rust jq sqlite sudo
+        pacman -Syu --needed --noconfirm git rust jq ruby ruby-erb sqlite sudo
         useradd -m -s /bin/bash dotm-build
         cp -a /src /work
         chown -R dotm-build:dotm-build /work /cargo-cache
@@ -128,6 +128,7 @@ printf '==> Building and smoke-testing Arch package in %s (%s)\n' "$runtime" "$a
         test "$checked_out_sha" = "$EXPECTED_SHA"
         package=$(runuser -u dotm-build -- env CARGO_HOME=/cargo-cache HOME=/home/dotm-build \
             /work/scripts/release/build-arch.sh build "$SOURCE_REF" /tmp/artifacts)
+        pacman -R --noconfirm ruby ruby-erb
         /work/scripts/release/build-arch.sh smoke "$package" /tmp/artifacts/manifest.json
         install -m 0644 "$package" /tmp/artifacts/manifest.json /out/
     '

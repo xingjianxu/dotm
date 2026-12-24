@@ -28,6 +28,8 @@ if [[ $role == a ]]; then
     fi
     pacman -Q git base-devel ruby ruby-erb
     ruby --disable-gems -rerb -e 'abort "Tests require Ruby 3.4.x, found #{RUBY_VERSION}" unless RUBY_VERSION.start_with?("3.4."); puts ERB.new("ruby_erb=<%= RUBY_VERSION %>").result'
+elif pacman -Qq dotm >/dev/null 2>&1; then
+    pacman -Q jq ruby ruby-erb
 else
     if command -v ruby; then
         echo "Ruby found on target" >&2

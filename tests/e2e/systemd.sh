@@ -33,7 +33,7 @@ installed_a=$(remote a 'sha256sum /usr/bin/dotm')
 printf '%s\n' "$installed_a" > "$out/elf.sha256"
 printf 'Evidence %s\n' "$out"
 record 0 version-a remote a 'pacman -Q dotm systemd; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 root a '/usr/bin/dotm config set host lab'
 for node in a b; do
     record 0 "fixture-$node" remote "admin-$node" 'sudo -n bash -s' <<'BASH'
@@ -304,5 +304,5 @@ PYTHON
 '
     root "$node" 'rm /run/dotm-systemd16/verify-environment'
 done
-record 0 role-after-b remote b '! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+record 0 role-after-b remote b '! command -v git && ! findmnt -rn -t 9p,virtiofs'
 printf 'Both direct QEMU/KVM guests remain running.\n'

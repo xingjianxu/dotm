@@ -41,7 +41,7 @@ expect() {
 }
 sha256sum "$0" > "$out/fixture.sha256"
 expect 0 version-a remote a 'set -e; uname -r; pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-expect 0 version-b remote b 'set -e; uname -r; pacman -Q dotm; sha256sum /usr/bin/dotm; ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+expect 0 version-b remote b 'set -e; uname -r; pacman -Q dotm; sha256sum /usr/bin/dotm; ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 diff <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-a.stdout") <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-b.stdout")
 repo=$(remote a 'mktemp -d /var/tmp/dotm-import.XXXXXXXX')
 printf '%s\n' "$repo" > "$out/workspace"
@@ -398,5 +398,5 @@ for role in ("a", "b"):
     binding = (out / f"{role}-deployed.stdout").read_text().splitlines()[-1]
     assert binding == f"{report['host']}|{report['bundle_sha256']}", binding
 PY
-expect 0 b-final-role remote b "! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$repo'"
+expect 0 b-final-role remote b "! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$repo'"
 printf 'Import acceptance passed. Both QEMU guests remain active.\n'

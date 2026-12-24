@@ -28,7 +28,7 @@ record() {
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-fail2ban.XXXXXXXX')
 on_a() { remote a "cd '$workspace' && $1"; }
 apply() { on_a 'dotm apply --host lab --json'; }
-target_only() { remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
+target_only() { remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 record 0 target-before target_only
 record 0 a-version remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm && ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
 record 0 b-version remote b 'sha256sum /usr/bin/dotm && pacman -Q dotm openssh && uname -r'

@@ -33,7 +33,7 @@ probe() {
         cd /home/$account; exec runuser -u $account -- timeout 90 python - $1'" \
         < "$(dirname "$0")/pi/probe.py"
 }
-target_only() { remote b "test ! -e '$workspace' && ! command -v ruby && ! findmnt -rn -t 9p,virtiofs"; }
+target_only() { remote b "test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"; }
 
 record 0 versions-a remote a 'sha256sum /usr/bin/dotm && pacman -Q dotm ruby'
 record 0 versions-b remote b 'sha256sum /usr/bin/dotm && pacman -Q dotm && uname -r'

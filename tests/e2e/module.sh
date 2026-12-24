@@ -45,7 +45,7 @@ PYTHON
 
 printf 'Evidence directory %s\n' "$out"
 step 0 version-a remote a 'pacman -Q dotm; sha256sum /usr/bin/dotm; ruby --disable-gems -rerb -e "puts RUBY_VERSION"'
-step 0 version-b remote b 'set -e; pacman -Q dotm; sha256sum /usr/bin/dotm; ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs'
+step 0 version-b remote b 'set -e; pacman -Q dotm; sha256sum /usr/bin/dotm; ! command -v git && ! findmnt -rn -t 9p,virtiofs'
 diff <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-a.stdout") <(awk '/\/usr\/bin\/dotm/{print $1}' "$out/version-b.stdout")
 step 0 old-dotm remote b 'cd /var/tmp && bsdtar -xOf - usr/bin/dotm > issue65-old-dotm && chmod 700 issue65-old-dotm' < "$previous"
 step 0 old-builder remote a 'cd /var/tmp && bsdtar -xOf - usr/bin/dotm > issue65-old-dotm && chmod 700 issue65-old-dotm' < "$previous"

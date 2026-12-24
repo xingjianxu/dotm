@@ -48,7 +48,7 @@ as_member() {
 }
 workspace() { on_a "$repo" "$1"; }
 role_b() {
-    remote b "set -e; uname -r; ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$1'"
+    remote b "set -e; uname -r; ! command -v git && ! findmnt -rn -t 9p,virtiofs && test ! -e '$1'"
 }
 sql() { admin "$1" "sqlite3 -readonly -batch '$db' '$2'"; }
 snapshot() {

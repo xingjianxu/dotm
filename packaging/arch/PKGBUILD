@@ -1,16 +1,13 @@
 # Run makepkg from this directory inside a dotm source checkout.
 pkgname=dotm
 pkgver=${DOTM_ARCH_PKGVER:-0.1.0}
-pkgrel=4
+pkgrel=5
 pkgdesc='Build and apply host configuration bundles'
 arch=('x86_64')
 url='https://github.com/xingjianxu/dotm'
-depends=('glibc' 'libgcc' 'systemd' 'shadow' 'sudo' 'gzip')
+depends=('glibc' 'libgcc' 'systemd' 'shadow' 'sudo' 'gzip' 'jq' 'ruby' 'ruby-erb')
 makedepends=('git' 'rust')
-optdepends=('ruby: evaluate configuration on the initiating machine'
-            'ruby-erb: render templates on the initiating machine'
-            'curl: download the official Arch package with dotm update'
-            'jq: read the release index with dotm update')
+optdepends=('curl: download the official Arch package with dotm update')
 # rustc's linker cannot read GCC LTO objects from bundled SQLite and zstd.
 options=('!debug' '!lto')
 

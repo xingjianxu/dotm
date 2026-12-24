@@ -38,7 +38,7 @@ validation_error() {
     ' "$out/$label.stdout" >/dev/null
 }
 
-target_only='! command -v ruby && ! findmnt -rn -t 9p,virtiofs'
+target_only='! findmnt -rn -t 9p,virtiofs'
 record 0 a-version remote admin-a 'sha256sum /usr/bin/dotm; pacman -Q dotm pacman; paru --version; ruby -v; uname -r'
 record 0 b-version remote admin-b "$target_only && sha256sum /usr/bin/dotm && pacman -Q dotm pacman && paru --version && uname -r"
 diff <(head -n 1 "$out/a-version.stdout") <(head -n 1 "$out/b-version.stdout")

@@ -24,7 +24,7 @@ record() {
 repo=$(remote a 'mktemp -d /var/tmp/dotm-mount-tmpfiles.XXXXXXXX')
 on_a() { remote a "cd '$repo' && $1"; }
 record 0 role-a remote a 'pacman -Q dotm systemd; ruby --disable-gems -rerb -e "puts RUBY_VERSION"; sha256sum /usr/bin/dotm'
-record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v ruby && ! command -v git && ! findmnt -rn -t 9p,virtiofs && sha256sum /usr/bin/dotm'
+record 0 role-b remote b 'pacman -Q dotm systemd && ! command -v git && ! findmnt -rn -t 9p,virtiofs && sha256sum /usr/bin/dotm'
 [[ $(tail -1 "$out/role-a.stdout") == "$(tail -1 "$out/role-b.stdout")" ]]
 record 0 bind-a root a 'dotm config set host lab'
 

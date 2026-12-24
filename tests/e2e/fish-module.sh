@@ -33,7 +33,7 @@ dotm_target() {
     fi
 }
 target_only() {
-    remote b "! command -v ruby && ! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
+    remote b "! command -v git && test ! -e '$workspace' && ! findmnt -rn -t 9p,virtiofs"
 }
 snapshot() {
     remote "$1" 'cd ~/.config/fish && find . -type f ! -name fish_variables -print0 |
