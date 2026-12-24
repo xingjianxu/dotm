@@ -247,10 +247,12 @@ a_backup=$(remote admin-a "cd '$resources' && sudo -n bash -ec '
     cp -a --parents -- $unused_module $used_asset $evaluator $disk_runtime $install_preflight \"\$backup\"
     printf \"%s\\n\" \"\$backup\"
 '")
-step 0 admin-base root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm build --json --host lab'
+admin_cache=$a_backup/admin-cache
+step 0 admin-base root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm build --json --host lab"
 admin_initial=$(digest admin-base)
 admin_path=$(bundle_path admin-base)
 [[ $admin_initial == "$initial" ]]
+[[ $admin_path == "$admin_cache/dotm/bundles/$admin_initial.tar.zst" ]]
 step 0 patch-unused remote admin-a "sudo -n tee -a '$resources/$unused_module'" <<< '# unused definition change'
 step 0 unused-change build
 [[ $(digest unused-change) == "$initial" && $(stamp "$bundle") == "$original_stamp" ]]
@@ -265,11 +267,11 @@ tar --zstd -xOf "$out/used-bytes.stdout" manifest.json | jq -e '
 
 # Use an independent cache owned by the administrative caller. Test unselected
 # plan, explicit stale path and digest, and apply against the current library.
-step 0 refresh-plan root_a 'XDG_CACHE_HOME=$PWD/admin-cache dotm plan --json'
+step 0 refresh-plan root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm plan --json"
 [[ $(plan_digest refresh-plan) == "$updated" ]]
-step 0 refresh-preview root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm plan --bundle '$admin_path' --json"
+step 0 refresh-preview root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm plan --bundle \"$admin_path\" --json"
 [[ $(plan_digest refresh-preview) == "$updated" ]]
-step 0 refresh-apply root_a "XDG_CACHE_HOME=\$PWD/admin-cache dotm apply --bundle '$admin_initial' --json"
+step 0 refresh-apply root_a "XDG_CACHE_HOME=\"$admin_cache\" dotm apply --bundle \"$admin_initial\" --json"
 [[ $(plan_digest refresh-apply) == "$updated" ]]
 step 0 refreshed-file remote a 'grep -Fx "changed leaf asset" "$HOME/dotm-builtin/leaf"'
 step 0 patch-evaluator remote admin-a "sudo -n tee -a '$resources/$evaluator'" <<< '# same DSL behavior, new evaluator bytes'

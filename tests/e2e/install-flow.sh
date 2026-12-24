@@ -134,10 +134,14 @@ RUBY
 )
 
 prepare_capacity() (
-    local dotm output workspace mount=$3
+    local dotm output workspace mount=$3 partition_size=64MiB
     dotm=$(realpath -e -- "$1")
     output=$(realpath -m -- "$2")
     [[ $mount == /usr || $mount == /var ]]
+    # Keep the /var partition below its fixed space budget.
+    if [[ $mount == /var ]]; then
+        partition_size=32MiB
+    fi
     require_arch_builder
     mkdir -- "$output"
     workspace=$(mktemp -d /var/tmp/dotm-i1-capacity.XXXXXXXX)
@@ -152,7 +156,7 @@ disks do
       partition :esp, type: :esp, size: '1GiB', label: 'ESP' do
         filesystem :vfat, mountpoint: '/boot'
       end
-      partition :small, size: '64MiB' do
+      partition :small, size: '$partition_size' do
         filesystem :ext4, mountpoint: '$mount'
       end
       partition :root, size: :remaining do
