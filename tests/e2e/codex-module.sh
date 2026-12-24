@@ -12,6 +12,7 @@ printf 'Evidence directory %s\n' "$out"
 trap 'echo "Stopped at line $LINENO. Evidence in $out" >&2' ERR
 remote() { timeout 150 ssh -T -F "$config" "$@"; }
 source "$(dirname "$0")/age-fixture.sh"
+source "$(dirname "$0")/original-fixture.sh"
 record() {
     local expected=$1 label=$2 status=0
     shift 2
@@ -138,6 +139,16 @@ jq -e --arg file "/home/$first/.codex/dotm/api-key" '.hosts[0].changes[] |
   any(.diff[]; .attribute == "content" and .before == "redacted" and .after == "redacted")' \
     "$out/initial-plan.stdout" > /dev/null
 record 0 initial-apply apply
+codex_dir=/home/$first/.codex
+instructions_original=$(fixture_original_payload "$out/initial-apply.stdout" "$codex_dir/AGENTS.md")
+worker_original=$(fixture_original_payload "$out/initial-apply.stdout" "$codex_dir/agents/worker.toml")
+config_original=$(fixture_original_payload "$out/initial-apply.stdout" "$codex_dir/config.toml")
+api_original=$(fixture_original_payload "$out/initial-apply.stdout" "$codex_dir/dotm/api-key")
+record 0 instruction-original remote admin-b "sudo -n cmp '$instructions_original' -" < <(echo 'Previous guidance')
+record 0 worker-original remote admin-b "sudo -n cmp '$worker_original' -" < <(echo 'name = "old-worker"')
+record 0 config-original remote admin-b "sudo -n cmp '$config_original' -" < <(echo 'model = "previous"')
+record 0 api-original remote admin-b "sudo -n stat -c '%a:%U' '$api_original'"
+grep -Fxq '600:root' "$out/api-original.stdout"
 jq -e '.hosts[0].bundle_sha256 == $build' --arg build "$(jq -er '.hosts[0].sha256' "$out/build.stdout")" "$out/initial-apply.stdout" > /dev/null
 record 0 codex-package remote b 'pacman -Q openai-codex python && codex --version'
 record 0 full-access check_settings "$first" danger-full-access never dotm-api
@@ -153,13 +164,9 @@ for file in config.toml dotm-{api,chatgpt}.config.toml dotm/{api-key,chatgpt-aut
 done
 [[ $(stat -c %a:%U dotm) == 700:"$(id -un)" ]]
 [[ $(stat -c %a:%U agents) == 700:"$(id -un)" ]]
-cmp AGENTS.md.bak <(echo 'Previous guidance')
-cmp agents/worker.toml.bak <(echo 'name = "old-worker"')
 [[ ! dotm/chatgpt-auth.seed -ef auth.json ]]
 cmp dotm/chatgpt-auth.seed auth.json
 grep -Fq 'model_reasoning_effort = "low"' config.toml
-[[ $(stat -c %a:%U dotm/api-key.bak) == 600:"$(id -un)" ]]
-cmp config.toml.bak <(echo 'model = "previous"')
 GUEST
 record 0 distinct-user as_user "$second" bash -c "test ! -e ~/.codex/dotm/api-key && ! test -r /home/$first/.codex/auth.json"
 record 0 default-api request "$first" default api one
@@ -170,7 +177,8 @@ nothing_changed "$out/repeat.stdout"
 
 # Override just the content so that the module's real pre-write validator runs.
 role_state() {
-    as_user "$first" bash -c 'cd ~/.codex/agents && sha256sum worker.toml{,.bak} && stat -c "%i" worker.toml && test ! -e worker.toml.bak.1'
+    as_user "$first" bash -c 'cd ~/.codex/agents && sha256sum worker.toml && stat -c "%i" worker.toml'
+    remote admin-b "sudo -n sha256sum '$worker_original'"
 }
 record 0 before-reject-role role_state
 on_a 'cat >> hosts/lab.rb' <<RUBY
@@ -213,7 +221,8 @@ cmp "$out/refreshed-auth.stdout" "$out/after-refresh.stdout"
 record 0 refreshed-default request "$first" default chatgpt two
 
 snapshot() {
-    as_user "$first" bash -c 'cd ~/.codex && sha256sum auth.json config.toml{,.bak} dotm/api-key{,.bak} dotm/chatgpt-auth.seed'
+    as_user "$first" bash -c 'cd ~/.codex && sha256sum auth.json config.toml dotm/api-key dotm/chatgpt-auth.seed'
+    remote admin-b "sudo -n sha256sum '$config_original' '$api_original'"
 }
 record 0 private-before snapshot
 printf 'fixture-codex-invalid api\n' | on_a "dotm secret encrypt secrets/api-key.age"
@@ -300,12 +309,12 @@ test -f dotm/chatgpt-auth.initialized
 test ! -e AGENTS.md
 for role in worker tester explorer reviewer; do test ! -e "agents/$role.toml"; done
 cmp agents/saved.txt <(echo '# user file')
-mv AGENTS.md.bak AGENTS.md
-mv agents/worker.toml.bak agents/worker.toml
-cmp AGENTS.md <(echo 'Previous guidance')
-cmp agents/worker.toml <(echo 'name = "old-worker"')
-mv config.toml.bak config.toml
-cmp config.toml <(echo 'model = "previous"')
+GUEST
+record 0 restore-plain-originals remote admin-b "sudo -n bash -s -- '$first' '$codex_dir' '$instructions_original' '$worker_original' '$config_original'" <<'GUEST'
+set -euo pipefail
+install -o "$1" -g "$1" -m 0600 "$3" "$2/AGENTS.md"
+install -o "$1" -g "$1" -m 0600 "$4" "$2/agents/worker.toml"
+install -o "$1" -g "$1" -m 0600 "$5" "$2/config.toml"
 GUEST
 record 0 decrypt-backup restore_age_fixture b "$first" .codex/dotm/api-key
 record 0 verify-backup as_user "$first" bash -s <<'GUEST'

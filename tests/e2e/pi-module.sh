@@ -88,17 +88,22 @@ jq -e '.hosts[0].changes[] | select(.path | endswith("/models.json")) |
       .attribute == "content" and .before == "redacted" and .after == "redacted")' \
     "$out/preview.stdout" > /dev/null
 record 0 initial apply
+settings=$(fixture_original_payload "$out/initial.stdout" "/home/$account/.pi/agent/settings.json")
+models=$(fixture_original_payload "$out/initial.stdout" "/home/$account/.pi/agent/models.json")
+record 0 original-settings remote admin-b "sudo -n cmp '$settings' -" < <(echo '{"theme":"light"}')
+record 0 original-models remote admin-b "sudo -n stat -c '%a:%U' '$models'"
+grep -Fxq '600:root' "$out/original-models.stdout"
 jq -e --arg sha "$(jq -er '.hosts[0].sha256' "$out/build.stdout")" \
     '.hosts[0].bundle_sha256 == $sha' "$out/initial.stdout" > /dev/null
 record 0 installed remote b 'pacman -Q pi-coding-agent-bin python && pi --version'
 record 0 files as_user 'bash -s' <<'GUEST'
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 cd ~/.pi/agent
 [[ $(stat -c %a:%U .) == 700:"$(id -un)" ]]
-for file in models.json models.json.bak settings.json; do
+for file in models.json settings.json; do
     [[ $(stat -c %a:%U "$file") == 600:"$(id -un)" ]]
 done
-cmp settings.json.bak <(echo '{"theme":"light"}')
 GUEST
 record 0 probe-initial probe initial
 record 0 repeat apply
@@ -144,11 +149,10 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + payload)
 PY
 record 0 withdraw remote admin-b 'sudo -n dotm __target --mode apply --json' < "$out/withdrawn.frame"
 record 0 decrypt-backup restore_age_fixture b "$account" .pi/agent/models.json
+record 0 restore-settings remote admin-b "sudo -n bash -ec 'test ! -e /home/$account/.pi/agent/settings.json; install -o $account -g $account -m 0600 $settings /home/$account/.pi/agent/settings.json'"
 record 0 restore as_user 'bash -s' <<'GUEST'
 set -euo pipefail
 cd ~/.pi/agent
-[[ ! -e settings.json ]]
-mv settings.json.bak settings.json
 [[ $(stat -c %a models.json) == 600 ]]
 cmp models.json <(echo '{"providers":{"openai":{"apiKey":"fixture-pi-retired"}}}')
 cmp settings.json <(echo '{"theme":"light"}')

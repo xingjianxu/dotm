@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -160,6 +161,7 @@ RUBY
 record 0 host-build on_a 'dotm build --host lab'
 preview host-plan
 apply host-apply
+payload=$(fixture_original_payload "$out/host-apply.stdout" /etc/nftables.conf)
 record 0 b-new-ssh remote a 'ssh -T -o ControlMaster=no -o ControlPath=none lab true'
 record 0 host-active root_b 'systemctl is-enabled nftables.service && systemctl is-active nftables.service && nft list table inet nft_test_external'
 record 0 package-loader root_b 'test "$(systemctl show -p FragmentPath --value nftables.service)" = /usr/lib/systemd/system/nftables.service && test ! -e /etc/systemd/system/dotm-nftables.service'
@@ -183,7 +185,7 @@ PY
 }
 check_idempotent idempotent
 
-snapshot='sha256sum /etc/nftables.conf* && nft -s list ruleset && systemctl show -p ActiveEnterTimestampMonotonic nftables.service'
+snapshot="sha256sum /etc/nftables.conf '$payload' && nft -s list ruleset && systemctl show -p ActiveEnterTimestampMonotonic nftables.service"
 record 0 original-snapshot root_b "$snapshot"
 write_host <<'RUBY'
 use_module "network/nftables", role: :host,
@@ -448,15 +450,15 @@ header = dict(frame_version=1, expect_sha256=digest, bundle_size=len(bundle), de
 sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
 record 0 withdrawal-apply root_b '/usr/bin/dotm __target --mode apply --json' < "$out/withdrawal.frame"
-record 0 restore-backup root_b 'bash -s' <<'GUEST'
+record 0 restore-backup root_b "bash -s -- '$payload'" <<'GUEST'
 set -euo pipefail
 test ! -e /etc/nftables.conf
 test ! -e /etc/systemd/system/nftables.service.d/50-dotm-config.conf
 test "$(sysctl -n net.ipv4.ip_forward)" = 0
 cd /var/tmp/dotm-nft-test
-cmp prior.nft /etc/nftables.conf.bak
-nft -c -f /etc/nftables.conf.bak
-cp -p /etc/nftables.conf.bak /etc/nftables.conf
+cmp prior.nft "$1"
+nft -c -f "$1"
+cp -p "$1" /etc/nftables.conf
 sha256sum -c vendor.sha
 nft list chain inet nft_test_external sentinel
 GUEST

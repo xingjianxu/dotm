@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -390,14 +391,20 @@ for guest in a b; do
     cmp "$out/$guest-vendor-attributes.stdout" "$out/$guest-config.stdout"
     record "$guest-service" verify_service "$guest"
     record "$guest-baseline" root_guest "$guest" "sqlite3 -json /var/lib/dotm/state/state.db 'SELECT * FROM package_config_baselines'"
-    record "$guest-backup" root_guest "$guest" "bash -s -- '$xray_package'" <<'GUEST'
+    report=$out/client-apply.stdout
+    [[ $guest == a ]] || report=$out/lab-apply.stdout
+    payload=
+    if [[ $xray_package == xray-bin ]]; then
+        payload=$(fixture_original_payload "$report" /etc/xray/config.json)
+    fi
+    record "$guest-backup" root_guest "$guest" "bash -s -- '$xray_package' '$payload'" <<'GUEST'
 set -euo pipefail
 shopt -s nullglob
 backups=(/etc/xray/config.json.bak*)
 if [[ $1 == xray-bin ]]; then
-    [[ ${#backups[@]} == 1 && ${backups[0]} == /etc/xray/config.json.bak ]]
-    head -n 1 "${backups[0]}" | grep -Fxq 'age-encryption.org/v1'
-    dotm secret decrypt "${backups[0]}" | sha256sum | cut -d' ' -f1
+    [[ -f $2 && ${#backups[@]} == 0 ]]
+    head -n 1 "$2" | grep -Fxq 'age-encryption.org/v1'
+    dotm secret decrypt "$2" | sha256sum | cut -d' ' -f1
 else
     [[ ${#backups[@]} == 0 ]]
 fi

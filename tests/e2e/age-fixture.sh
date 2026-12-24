@@ -23,7 +23,19 @@ account=$1
 home=$(getent passwd "$account" | cut -d: -f6)
 path=$home/$2
 test ! -e "$path"
-dotm secret decrypt "$path.bak" -o "$path"
+payload=$(python3 - "$path" <<'PY_ORIGINAL'
+import sqlite3
+import sys
+
+with sqlite3.connect("file:/var/lib/dotm/state/state.db?mode=ro", uri=True) as connection:
+    owner, original = connection.execute(
+        "SELECT owner, id FROM file_originals WHERE path = ? AND kind = 'file' "
+        "AND status IN ('active', 'archived') ORDER BY rowid DESC LIMIT 1", (sys.argv[1],)
+    ).fetchone()
+print(f"/var/lib/dotm/originals/{owner}/{original}/payload")
+PY_ORIGINAL
+)
+dotm secret decrypt "$payload" -o "$path"
 chown "$account:$(id -gn "$account")" "$path"
 GUEST
 }

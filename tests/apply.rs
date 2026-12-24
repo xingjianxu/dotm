@@ -360,6 +360,39 @@ fn restores_a_dangling_symlink_and_rejects_changed_confirmation() {
 }
 
 #[test]
+fn a_restore_triggers_only_a_watch_that_is_still_declared() {
+    use dotm::target::withdrawal::Decision;
+
+    let fixture = Fixture::new();
+    let path = fixture.path("config");
+    let log = fixture.path("calls");
+    let user = nix::unistd::User::from_uid(geteuid())
+        .unwrap()
+        .unwrap()
+        .name;
+    fs::write(&path, b"original").unwrap();
+    let command = format!("cat '{}' >> '{}'", path.display(), log.display());
+    let current_watch = format!(
+        "for_user({user:?}) {{ action 'read', watch: {path:?}, command: ['/bin/sh', '-ec', {command:?}] }}"
+    );
+    let removed_watch = format!(
+        "for_user({user:?}) {{ action 'removed', watch: {path:?}, command: ['/bin/true'] }}"
+    );
+    let take_over = fixture.package(format!(
+        "file {path:?}, content: 'managed'\n{current_watch}\n{removed_watch}"
+    ));
+    assert_eq!(fixture.prepare(&take_over).execute().exit_code, 0);
+    assert_eq!(fs::read(&log).unwrap(), b"managed");
+    let withdrawal = fixture.package(current_watch);
+    let result = withdraw(&fixture, &withdrawal, Decision::Restore);
+    assert_eq!(result.exit_code, 0, "{:?}", result.plan);
+    assert_eq!(result.plan.actions.len(), 1);
+    assert_eq!(fs::read(&log).unwrap(), b"managedoriginal");
+    assert_eq!(fixture.prepare(&withdrawal).execute().exit_code, 0);
+    assert_eq!(fs::read(&log).unwrap(), b"managedoriginal");
+}
+
+#[test]
 fn corrupt_original_cannot_replace_the_live_file_and_keep_archives_it() {
     use dotm::target::withdrawal::{Decision, Resolution};
     let fixture = Fixture::new();

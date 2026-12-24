@@ -68,6 +68,7 @@ grep -Eq '^3\.4\.[0-9]+$' "$out/a-version.stdout"
 diff -u <(sed -n '3p' "$out/a-version.stdout") <(sed -n '3p' "$out/b-version.stdout")
 record 0 b-clean root_guest b 'bash -s' <<'GUEST'
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 test -r /sys/kernel/btf/vmlinux
 test ! -e /etc/dotm/.current/age.txt
 test ! -e /etc/dae/config.dae
@@ -273,6 +274,7 @@ printf proxy | cmp - "$out/baseline-socks.stdout"
 record 0 first-build on_a 'dotm build --json --host lab'
 record 0 clean-plan on_a 'dotm plan --host lab --json'
 record 0 first-apply on_a 'dotm apply --host lab --json'
+payload=$(fixture_original_payload "$out/first-apply.stdout" "$config")
 record 0 b-package root_guest b "bash -s -- '$config' '$vendor'" <<'GUEST'
 set -euo pipefail
 config=$1 vendor=$2
@@ -359,8 +361,8 @@ GUEST
 record 0 running-initial service 45s
 record 0 initial-direct probe "$probe_ip"
 printf direct | cmp - "$out/initial-direct.stdout"
-record 0 b-backup root_guest b "bash -ec 'head -n1 \"$config.bak\" | grep -Fx age-encryption.org/v1;
-    dotm secret decrypt \"$config.bak\" | sha256sum; stat -c \"%a\" \"$config.bak\" | grep -Fx 600'"
+record 0 b-backup root_guest b "bash -ec 'head -n1 \"$payload\" | grep -Fx age-encryption.org/v1;
+    dotm secret decrypt \"$payload\" | sha256sum; stat -c \"%a\" \"$payload\" | grep -Fx 600'"
 [[ $(awk -v config="$config" '$2 == config {print $1}' "$out/b-package.stdout") == \
     "$(awk '$2 == "-" {print $1}' "$out/b-backup.stdout")" ]]
 
@@ -396,7 +398,7 @@ PY
 target_snapshot() {
     root_guest b "bash -ec 'systemctl show -P MainPID dae.service
       stat -c \"%i %a %U %G\" \"$config\"
-      sha256sum \"$config\" \"$config\".bak* \"$vendor\"'"
+      sha256sum \"$config\" \"$payload\" \"$vendor\"'"
 }
 record 0 before-invalid target_snapshot
 verify_rejected() {
@@ -507,7 +509,9 @@ install_check=$(cat <<'GUEST'
     install_apply "$root" 37dade00000000000000000000000235 "$work/install.bundle" "$digest"
     test -L "$root/etc/systemd/system/multi-user.target.wants/dae.service"
     test "$(stat -c '%u:%g:%a' "$root/etc/dae/config.dae")" = "$prior"
-    grep -aFxq 'age-encryption.org/v1' "$root/etc/dae/config.dae.bak"
+    original_id=$(sqlite3 -readonly "$root/var/lib/dotm/state/state.db" "SELECT id FROM file_originals WHERE path='/etc/dae/config.dae' AND status='active'")
+    test -n "$original_id"
+    grep -aFxq 'age-encryption.org/v1' "$root/var/lib/dotm/originals/0/$original_id/payload"
 GUEST
 )
 record 0 install-apply root_guest b "unshare --mount --propagation private -- bash -ec $(printf '%q' "$install_check")" < "$out/install-helper.tar"
@@ -734,7 +738,7 @@ record 0 restore root_guest b "bash -ec '
     test -f \"$geo_state/geoip.dat\" && test -f \"$geo_state/geosite.dat\"
     test \"\$(systemctl show -P ActiveState dae.service)\" = inactive
     test \"\$(systemctl show -P UnitFileState dae.service)\" = disabled
-    dotm secret decrypt \"$config.bak\" -o \"$config\"
+    dotm secret decrypt \"$payload\" -o \"$config\"
     chmod \"$original_mode\" \"$config\"
     test \"\$(stat -c \"%U:%G %a\" \"$config\")\" = \"root:root $original_mode\"
     sha256sum \"$config\" \"$vendor\"

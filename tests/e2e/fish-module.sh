@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -108,6 +109,9 @@ record 0 valid-build on_a 'dotm build --json --host lab'
 digest=$(jq -er '.hosts[0].sha256' "$out/valid-build.stdout")
 for role in a b; do
     record 0 "$role-first" dotm_target "$role" apply
+    role_home=$(remote "$role" 'printf "%s" "$HOME"')
+    payload=$(fixture_original_payload "$out/$role-first.stdout" "$role_home/.config/fish/conf.d/50-dotm.fish")
+    record 0 "$role-original" remote "admin-$role" "sudo -n cmp '$payload' -" < <(printf '%s\n' 'set -g DOTM_ORIGINAL yes')
     jq -e --arg digest "$digest" '.hosts[0].bundle_sha256 == $digest' "$out/$role-first.stdout" >/dev/null
     record 0 "$role-effective" remote "$role" 'bash -s' <<'GUEST'
 set -euo pipefail
@@ -121,7 +125,6 @@ for file in conf.d/50-dotm.fish functions/fish_fixture_{inline,tool,drop}.fish c
     [[ $(stat -c '%a:%U' "$file") == 600:runner ]]
     head -1 "$file" | grep -Fx '# Managed by dotm (builtin/shell/fish)'
 done
-cmp conf.d/50-dotm.fish.bak <(printf '%s\n' 'set -g DOTM_ORIGINAL yes')
 export TERM=xterm PATH="/usr/bin:$HOME/path-two"
 fish -c '
     test "$DotmCase" = upper; and test "$dotmcase" = lower; and not set -q Gone
@@ -246,13 +249,15 @@ done
 on_a 'echo "# Fish module withdrawn" > hosts/lab.rb'
 withdraw entire conf.d/50-dotm.fish functions/fish_fixture_{inline,tool}.fish functions/take.fish completions/fish_fixture_tool.fish
 for role in a b; do
-    record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
+    role_home=$(remote "$role" 'printf "%s" "$HOME"')
+    payload=$(fixture_original_payload "$out/$role-first.stdout" "$role_home/.config/fish/conf.d/50-dotm.fish")
+    record 0 "$role-restore-original" remote "admin-$role" "sudo -n bash -ec 'test ! -e \"$role_home/.config/fish/conf.d/50-dotm.fish\"; install -o runner -g runner -m 0600 \"$payload\" \"$role_home/.config/fish/conf.d/50-dotm.fish\"'"
+    record 0 "$role-restore" remote "$role" 'bash -s'  <<'GUEST'
 set -euo pipefail
 cd ~/.config/fish
-for file in conf.d/50-dotm.fish completions/fish_fixture_tool.fish functions/fish_fixture_{inline,tool}.fish functions/take.fish; do
+for file in completions/fish_fixture_tool.fish functions/fish_fixture_{inline,tool}.fish functions/take.fish; do
     test ! -e "$file"
 done
-mv conf.d/50-dotm.fish.bak conf.d/50-dotm.fish
 fish -c 'not functions -q fish_fixture_tool; and not set -q DOTM_EXTRA; and test "$DOTM_ORIGINAL:$DOTM_LOCAL:$DOTM_NEIGHBOR" = yes:yes:yes'
 pacman -Q fish
 GUEST

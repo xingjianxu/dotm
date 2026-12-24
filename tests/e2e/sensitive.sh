@@ -228,7 +228,8 @@ dd if=/dev/zero of="$base/limited/blocked" bs=1024 count=960 status=none
 chmod 600 "$base/limited/blocked"
 group=$(getent group dotm | cut -d: -f3)
 cp -a "$store" "$base/originals-before"
-mount -t tmpfs -o "size=512k,mode=1770,gid=$group" tmpfs "$store"
+used=$(du -sb "$base/originals-before" | cut -f1)
+mount -t tmpfs -o "size=$((used + 512 * 1024)),mode=1770,gid=$group" tmpfs "$store"
 cp -a "$base/originals-before/." "$store/"
 BASH
 on_a 'cat >> hosts/lab.rb' <<RUBY
@@ -266,10 +267,15 @@ python3 - "$out/pending-redact.stdout" "$base/unrecorded" <<'PY_CHECKPOINT'
 import json, sys
 result = json.load(open(sys.argv[1]))['hosts'][0]
 change = next(item for item in result['changes'] if item['path'] == sys.argv[2])
-assert change['backup_path'] is None, change
 assert next(diff for diff in change['diff'] if diff['attribute'] == 'content')['before'] == 'redacted', change
 PY_CHECKPOINT
 record 0 pending-redact-apply on_a 'dotm apply --host lab --json'
+python3 - "$out/pending-redact-apply.stdout" "$base/unrecorded" <<'PY_RECOVERED'
+import json, sys
+host, = json.load(open(sys.argv[1]))["hosts"]
+entry = next(change for change in host["changes"] if change["path"] == sys.argv[2])
+assert "actual_backup_path" not in entry, entry
+PY_RECOVERED
 record 0 pending-original-state on_b "sudo -n sqlite3 /var/lib/dotm/state/state.db \"SELECT kind FROM file_originals WHERE path='$base/unrecorded' AND status='active'\""
 grep -Fxq missing "$out/pending-original-state.stdout"
 record 0 target-after on_b "$role && sha256sum /usr/bin/dotm"

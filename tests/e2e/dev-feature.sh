@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run on fresh Arch overlays with the same dotm package installed on both guests.
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 if [[ $# != 1 || ! -f $1/current/ssh_config ]]; then
@@ -106,7 +107,8 @@ echo 'const v: number = 42; console.log(v);' > probe.ts
 tsc --target es2022 probe.ts
 [[ $(node probe.js) == 42 ]]
 GUEST
-    record 1 "$role-backup" remote "$role" 'grep -aqF dev-fixture- ~/.config/gh/hosts.yml.bak'
+    payload=$(fixture_original_payload "$out/$role-install.stdout" /home/runner/.config/gh/hosts.yml)
+    record 1 "$role-backup" remote "admin-$role" "sudo -n grep -aqF dev-fixture- '$payload'"
     record 1 "$role-state" remote "admin-$role" 'sudo -n grep -aqF dev-fixture- /var/lib/dotm/state/state.db'
     record 0 "$role-repeat" run_dotm "$role" apply
     jq -e '.hosts[0] | .actions == [] and all(.changes[]; .change == "unchanged")' \
@@ -115,10 +117,11 @@ done
 
 # A malformed Git section reaches Git's offline validation, leaving the old file intact.
 on_a 'sed -i "s/fetch]/fetch/" hosts/lab.rb'
-record 0 b-original remote b 'sha256sum ~/.gitconfig ~/.gitconfig.bak'
+git_backup=$(fixture_original_payload "$out/b-install.stdout" /home/runner/.gitconfig)
+record 0 b-original remote admin-b "sudo -n sha256sum /home/runner/.gitconfig '$git_backup'"
 record 1 b-invalid run_dotm b apply
 grep -Eq 'validat|bad config' "$out"/b-invalid.{stdout,stderr}
-record 0 b-preserved remote b 'test ! -e ~/.gitconfig.bak.1 && sha256sum ~/.gitconfig ~/.gitconfig.bak'
+record 0 b-preserved remote admin-b "sudo -n sha256sum /home/runner/.gitconfig '$git_backup'"
 cmp "$out/b-original.stdout" "$out/b-preserved.stdout"
 
 on_a 'mv withdrawn hosts/lab.rb'
@@ -147,11 +150,12 @@ sys.stdout.buffer.write(json.dumps(header).encode() + b"\n" + bundle)
 PY
     record 0 "$role-withdraw" remote "admin-$role" 'sudo -n dotm __target --mode apply --json' < "$out/$role.frame"
     record 0 "$role-decrypt-backup" restore_age_fixture "$role" runner .config/gh/hosts.yml
-    record 0 "$role-restore" remote "$role" 'bash -s' <<'GUEST'
+    git_backup=$(fixture_original_payload "$out/$role-install.stdout" /home/runner/.gitconfig)
+    record 0 "$role-copy-original" remote "admin-$role" "sudo -n bash -ec 'test ! -e /home/runner/.gitconfig; install -o runner -g runner -m 0600 $git_backup /home/runner/.gitconfig'"
+    record 0 "$role-restore" remote "$role" 'bash -s'  <<'GUEST'
 set -euo pipefail
-[[ ! -e ~/.gitconfig && ! -e ~/.config/gh/config.yml ]]
+[[ ! -e ~/.config/gh/config.yml ]]
 [[ ! -e ~/.cargo/config.toml && ! -e ~/.config/dotm/rust-toolchains.json ]]
-mv ~/.gitconfig.bak ~/.gitconfig
 [[ $(git config --global user.name) == Previous ]]
 [[ $(gh auth token --hostname github.com) == dev-fixture-old ]]
 pacman -Q git github-cli rustup typescript cmake ninja just jq shellcheck shfmt uv

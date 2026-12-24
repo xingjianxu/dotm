@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "$0")/original-fixture.sh"
 umask 077
 
 [[ $# == 1 && -f $1/current/ssh_config ]] || {
@@ -89,6 +90,7 @@ jq -e --arg identity "$alice_a/.ssh/id_rsa" '
     and any(.diff[]; .attribute == "content" and .after == "redacted"))
 ' "$out/client-plan.stdout" >/dev/null
 record 0 client-apply on_a 'dotm apply --json'
+client_original=$(fixture_original_payload "$out/client-apply.stdout" "$alice_a/.ssh/id_rsa")
 record 0 client-no-user-config root_a "test ! -e '$alice_a/.ssh/config'"
 record 0 client-modes root_a "stat -c '%a %U %n' '$alice_a/.ssh' '$alice_a/.ssh/id_rsa' '$client_config'"
 grep -Fx "700 alice $alice_a/.ssh" "$out/client-modes.stdout"
@@ -100,7 +102,7 @@ for local_user in alice runner; do
     grep -Fx 'serveraliveinterval 60' "$out/client-effective-config-$local_user.stdout"
     grep -Fx 'identityfile ~/.ssh/id_rsa' "$out/client-effective-config-$local_user.stdout"
 done
-record 0 client-backup root_a "set -o pipefail; dotm secret decrypt '$alice_a/.ssh/id_rsa.bak' | sha256sum | cut -d' ' -f1"
+record 0 client-backup root_a "set -o pipefail; dotm secret decrypt '$client_original' | sha256sum | cut -d' ' -f1"
 [[ $(cat "$out/client-backup.stdout") == "$(sha256sum "$keys/old-client" | cut -d' ' -f1)" ]]
 record 0 client-idempotent on_a 'dotm apply --json'
 jq -e '.hosts[0].changes | length > 0 and all(.[]; .change == "unchanged")' "$out/client-idempotent.stdout" >/dev/null
@@ -142,7 +144,8 @@ record 0 public-declaration write_server 2222 'ClientAliveInterval 60'
 record 0 public-apply on_a 'dotm apply --host lab --json'
 record 0 public-login login box
 grep -Fx alice "$out/public-login.stdout"
-record 0 backup root_b 'sha256sum /etc/ssh/sshd_config.bak | cut -d" " -f1'
+server_original=$(fixture_original_payload "$out/public-apply.stdout" /etc/ssh/sshd_config)
+record 0 backup root_b "sha256sum '$server_original' | cut -d' ' -f1"
 cmp "$out/stock-config.stdout" "$out/backup.stdout"
 record 0 key-modes root_b "stat -c '%a %U %n' '$alice_b/.ssh' '$alice_b/.ssh/authorized_keys' '$runner_b/.ssh/authorized_keys'"
 grep -Fx "700 alice $alice_b/.ssh" "$out/key-modes.stdout"
@@ -218,4 +221,4 @@ jq -ce --arg identity "$alice_a/.ssh/id_rsa" --arg config "$client_config" --arg
 cat "$out/withdraw-client.frame-header" "$out/withdraw-client-bundle.stdout" |
     record 0 withdraw-client-apply root_a 'dotm __target --mode apply --json'
 record 0 withdrawn-client-files root_a "test ! -e '$client_config' && test ! -e '$alice_a/.ssh/id_rsa' &&
-    test -d '$alice_a/.ssh' && test -f '$alice_a/.ssh/id_rsa.bak'"
+    test -d '$alice_a/.ssh' && test -f '$client_original'"
