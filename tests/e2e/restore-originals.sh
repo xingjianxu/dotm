@@ -12,6 +12,8 @@ printf 'Evidence directory %s\n' "$out"
 remote() { ssh -T -F "$config" "$@"; }
 workspace=$(remote a 'mktemp -d /var/tmp/dotm-originals.XXXXXXXX')
 target=/etc/dotm-originals-fixture-${workspace##*.}
+watch_log=/var/tmp/dotm-originals-watch-${workspace##*.}
+watch="action 'verify restored file', watch: '$target', command: ['/usr/bin/cp', '$target', '$watch_log']"
 [[ $(remote a 'sha256sum /usr/bin/dotm') == "$(remote b 'sha256sum /usr/bin/dotm')" ]]
 for guest in a b; do
     remote "admin-$guest" "sudo -n dotm config set host lab &&
@@ -24,6 +26,7 @@ remote a "cd '$workspace' && mkdir hosts && cat > hosts/lab.rb" <<RUBY
 file '$target', mode: 0o600
 file '$target.link', content: 'converted to a file'
 file '$target.archive', content: 'managed archive'
+$watch
 RUBY
 run_both() {
     local phase=$1 invocation=$2
@@ -34,10 +37,10 @@ run_both plan 'plan --json'
 run_both takeover 'apply --no-confirm --json'
 remote a "cd '$workspace' && printf \"file '%s', content: 'second version'\\n\" '$target' >> hosts/lab.rb"
 run_both update 'apply --no-confirm --json'
-remote a "cd '$workspace' && printf '# withdraw\n' > hosts/lab.rb"
+printf '%s\n' "$watch" | remote a "cd '$workspace' && cat > hosts/lab.rb"
 run_both pending 'apply --no-confirm --json'
 
-python3 - "$config" "$workspace" "$out" "$target" <<'PY'
+python3 - "$config" "$workspace" "$out" "$target" "$watch_log" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -47,7 +50,7 @@ import subprocess
 import sys
 import time
 
-config, workspace, output, target = sys.argv[1:]
+config, workspace, output, target, watch_log = sys.argv[1:]
 out = Path(output)
 for guest in ("a", "b"):
     def report(phase):
@@ -105,9 +108,10 @@ for guest in ("a", "b"):
     assert "已恢复原件" in output_bytes.decode(), output_bytes
     subprocess.run(
         ["ssh", "-T", "-F", config, f"admin-{guest}", "sudo -n bash -s", "--",
-         target, payload, archive],
+         target, payload, archive, watch_log],
         input=b"""set -euo pipefail
 test "$(cat "$1")" = 'prior config'
+test "$(cat "$4")" = 'prior config'
 test "$(stat -c '%U:%G %a' "$1")" = 'root:root 640'
 test "$(readlink "$1.link")" = missing-before
 test "$(cat "$1.archive")" = 'managed archive'

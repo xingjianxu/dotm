@@ -381,7 +381,12 @@ fn a_restore_triggers_only_a_watch_that_is_still_declared() {
     let take_over = fixture.package(format!(
         "file {path:?}, content: 'managed'\n{current_watch}\n{removed_watch}"
     ));
-    assert_eq!(fixture.prepare(&take_over).execute().exit_code, 0);
+    let prepared = fixture.prepare(&take_over);
+    if prepared.needs_privilege() && !geteuid().is_root() {
+        return;
+    }
+    let applied = prepared.execute();
+    assert_eq!(applied.exit_code, 0, "{:?}", applied.plan);
     assert_eq!(fs::read(&log).unwrap(), b"managed");
     let withdrawal = fixture.package(current_watch);
     let result = withdraw(&fixture, &withdrawal, Decision::Restore);

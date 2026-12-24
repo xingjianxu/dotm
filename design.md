@@ -4,7 +4,7 @@
 
 第一版支持 Arch Linux，以 `pacman` 管理官方仓库软件包，以 `paru` 管理 AUR 软件包，以 `systemd` 管理服务和定时器。下面的规则同时适用于本机和远程执行。首个开发里程碑及其验收条件见[首个里程碑验收](docs/testing/acceptance.md#first-milestone)。KVM 测试拓扑、脚本归档及 `/data/dotm` 目录约定见[KVM 测试环境](docs/testing/kvm.md#kvm)。
 
-从[任务路线图](docs/roadmap.md)查找各项能力的 GitHub Issue 和直接前置。参与开发前阅读 [AGENTS.md](AGENTS.md)。
+从 [GitHub Issues](https://github.com/xingjianxu/dotm/issues) 查找各项能力的任务正文和直接前置。参与开发前阅读 [AGENTS.md](AGENTS.md)。
 
 ## 设计章节索引
 
