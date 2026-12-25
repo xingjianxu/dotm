@@ -5,8 +5,8 @@
 ## 用法
 
 ```text
-dotm apply [-H <NAME> ... | --all] [--confirm | --no-confirm] [--json] [--color auto|always|never]
-           [--icons auto|unicode|emoji|ascii|never] [--verbose]
+dotm apply [-H <NAME> ... | --all] [--confirm | --no-confirm] [--remount always|never] [--json]
+           [--color auto|always|never] [--icons auto|unicode|emoji|ascii|never] [--verbose]
            [--bundle <SHA256-OR-PATH> [--strict-bundle]]
 ```
 
@@ -28,6 +28,7 @@ dotm apply [-H <NAME> ... | --all] [--confirm | --no-confirm] [--json] [--color 
 | `--icons <MODE>` | `auto`（默认）、`unicode`、`emoji`、`ascii`、`never` | 控制文本报告的标题图标。 |
 | `--confirm` | 开关 | 先预览本轮目标，等待一次确认后应用。与 `--no-confirm` 和 `--json` 互斥。 |
 | `--no-confirm` | 开关 | 本次覆盖用户级 `confirm = true`，可与 `--json` 同用。 |
+| `--remount <MODE>` | `always`、`never`（可选） | 已挂载受管文件系统的挂载选项变更时预先指定是否执行 remount。省略时在交互终端询问；无交互终端或 `--json` 默认跳过。 |
 | `--verbose` | 开关 | 在文本报告中展开未变更资源、差异详情和声明来源。 |
 | `--bundle <SHA256-OR-PATH>` | 摘要或路径 | 优先复用指定配置包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 开关 | 必须与 `--bundle <SHA256-OR-PATH>` 同用。指定包缺失或不再匹配时返回 `4` 并停止该主机部署。 |
@@ -37,6 +38,16 @@ dotm apply [-H <NAME> ... | --all] [--confirm | --no-confirm] [--json] [--color 
 传入 `--confirm`，或使用 `dotm config set confirm true`，可在应用前查看完整预览。多主机只请求一次确认。任一主机预检失败时整批停止，全部主机无待处理项时直接返回 `0`。拒绝或取消也返回 `0`。预览确认后使用同一批包，目标仍在锁内重新检查状态，撤回候选继续单独询问。
 
 确认模式缺少可交互终端时返回 `3`。默认开启确认的机器上，自动化调用须显式使用 `dotm apply --no-confirm --json`，否则返回 `2`。
+
+## 重新挂载选项变更 {#remount}
+
+当 `disks` 声明仅修改了已挂载受管文件系统的挂载选项时，dotm 会列出受影响的挂载点和选项差异：
+
+- 省略 `--remount` 且处于交互终端时，逐主机询问是否在新配置写入并重载完成后执行 remount。选择跳过时仍会保存 `/etc/fstab`，并报告待重新挂载的挂载点。
+- 无交互终端（含 `--json`）且省略 `--remount` 时跳过 remount 并报告待生效挂载点。
+- `--remount=always` 跳过询问直接执行 remount 并核对实际挂载状态；失败时在结果中报告具体挂载点与错误并返回 `1`。
+- `--remount=never` 跳过询问与 remount，仅保存持久配置并报告待生效挂载点。
+- 首次挂载继续走原有激活流程；设备来源、文件系统类型或 Btrfs 子卷发生变化时不自动 remount，仅提示单独处理。
 
 ## 输出与退出码
 
@@ -58,6 +69,12 @@ dotm apply -H lab,workstation --confirm
 
 # 批量部署多台主机并输出 JSON
 dotm apply -H lab,workstation --no-confirm --json
+
+# 自动重新挂载选项发生变更的已挂载文件系统
+dotm apply --remount=always
+
+# 仅更新 /etc/fstab，跳过重新挂载询问
+dotm apply --remount=never --json
 
 # 严格使用预先构建的配置包
 sha=$(dotm build -H lab --json | jq -er ".hosts[0].sha256")

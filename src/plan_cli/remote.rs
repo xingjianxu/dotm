@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use dotm::bundle::{BundleError, BundleSelector, Cache, LocatedBundle};
-use dotm::target::Plan;
 use dotm::target::withdrawal::{Candidate, Decisions};
+use dotm::target::{Plan, RemountCandidate, RemountMode, RemountPolicy};
 use dotm::transport::{self, ssh};
 
 #[cfg(test)]
@@ -58,6 +58,7 @@ pub(super) fn run(
     Deployment {
         apply,
         confirm,
+        remount,
         terminal,
     }: Deployment<'_>,
     stdout: &mut impl Write,
@@ -115,33 +116,23 @@ pub(super) fn run(
                 connection: Connection::Normal,
             });
             let hosts = check_connections(hosts.collect(), jobs, apply && !confirm)?;
+            let context = RunContext {
+                workspace: (&root, &cache),
+                options: &options,
+                jobs,
+                remount_mode: remount,
+            };
             if confirm {
                 let operator = terminal.expect("confirmation requires an interactive terminal");
-                match run_confirmed(
-                    hosts,
-                    jobs,
-                    (&root, &cache),
-                    &options,
-                    operator,
-                    (stdout, stderr),
-                    ui,
-                )? {
+                match run_confirmed(hosts, &context, operator, (stdout, stderr), ui)? {
                     ConfirmedBatch::Applied(results) => results,
                     ConfirmedBatch::Stopped(code) => return Ok(code),
                 }
             } else {
-                run_hosts(
-                    hosts,
-                    jobs,
-                    (&root, &cache),
-                    &options,
-                    apply,
-                    terminal,
-                    |preview| {
-                        render::host(stdout, ui, &preview, Phase::Preview)?;
-                        stdout.flush()
-                    },
-                )?
+                run_hosts(hosts, &context, apply, terminal, |preview| {
+                    render::host(stdout, ui, &preview, Phase::Preview)?;
+                    stdout.flush()
+                })?
             }
         }
         Err(error) => selected
@@ -212,6 +203,7 @@ struct PlannedHost {
     package: LocatedBundle,
     report: Value,
     candidates: Vec<Candidate>,
+    remounts: Vec<RemountCandidate>,
 }
 
 struct HostRun<'a> {
@@ -234,6 +226,7 @@ enum Exchange<'a> {
     ConfirmationPlan,
     Apply {
         decisions: Option<&'a Decisions>,
+        remount: Option<&'a RemountPolicy>,
         show_plan: bool,
     },
     WithdrawalPreview,
@@ -259,15 +252,26 @@ fn check_connections(
     )
 }
 
+struct RunContext<'a> {
+    workspace: (&'a Path, &'a Cache),
+    options: &'a Options<'a>,
+    jobs: usize,
+    remount_mode: Option<RemountMode>,
+}
+
 fn run_confirmed<'a>(
     hosts: Vec<HostRun<'a>>,
-    jobs: usize,
-    workspace: (&Path, &Cache),
-    options: &Options<'_>,
+    context: &RunContext<'_>,
     terminal: &mut Terminal,
     (stdout, stderr): (&mut impl Write, &mut impl Write),
     ui: Output,
 ) -> io::Result<ConfirmedBatch<'a>> {
+    let RunContext {
+        workspace,
+        options,
+        jobs,
+        remount_mode,
+    } = *context;
     let checked = run_jobs(
         hosts,
         jobs,
@@ -315,17 +319,25 @@ fn run_confirmed<'a>(
     for (host, preview) in ready {
         let decisions =
             terminal.confirm(host.name, &preview.package.info.sha256, &preview.candidates)?;
-        approved.push((host, preview.package, decisions));
+        let remount = match remount_mode {
+            Some(mode) => Some(RemountPolicy::from(mode)),
+            None if !preview.remounts.is_empty() => {
+                Some(terminal.confirm_remount(host.name, &preview.remounts)?)
+            }
+            None => None,
+        };
+        approved.push((host, preview.package, decisions, remount));
     }
     let results = run_jobs(
         approved,
         jobs,
-        |(host, _, _)| host.needs_prompt(),
-        |(mut host, package, decisions), events| {
+        |(host, _, _, _)| host.needs_prompt(),
+        |(mut host, package, decisions, remount), events| {
             let result = host.request_bundle(
                 &package,
                 Exchange::Apply {
                     decisions: Some(&decisions),
+                    remount: remount.as_ref(),
                     show_plan: true,
                 },
                 |preview| {
@@ -346,13 +358,17 @@ fn run_confirmed<'a>(
 
 fn run_hosts<'a>(
     hosts: Vec<HostRun<'a>>,
-    jobs: usize,
-    workspace: (&Path, &Cache),
-    options: &Options<'_>,
+    context: &RunContext<'_>,
     apply: bool,
     terminal: Option<&mut Terminal>,
     display: impl FnMut(Value) -> io::Result<()>,
 ) -> io::Result<HostResults<'a>> {
+    let RunContext {
+        workspace,
+        options,
+        jobs,
+        remount_mode,
+    } = *context;
     let show_plan = apply && !options.json;
     let ready = if let Some(terminal) = terminal {
         let checked = run_jobs(
@@ -368,11 +384,20 @@ fn run_hosts<'a>(
         checked
             .into_iter()
             .map(|(host, preview)| {
-                let confirmed = preview.and_then(|(sha256, candidates)| {
-                    terminal
+                let confirmed = preview.and_then(|(sha256, candidates, remounts)| {
+                    let decisions = terminal
                         .confirm(host.name, &sha256, &candidates)
-                        .map(Some)
-                        .map_err(|error| Err((1, error.to_string())))
+                        .map_err(|error| Err((1, error.to_string())))?;
+                    let remount = match remount_mode {
+                        Some(mode) => Some(RemountPolicy::from(mode)),
+                        None if !remounts.is_empty() => Some(
+                            terminal
+                                .confirm_remount(host.name, &remounts)
+                                .map_err(|error| Err((1, error.to_string())))?,
+                        ),
+                        None => None,
+                    };
+                    Ok(Some((decisions, remount)))
                 });
                 (host, confirmed)
             })
@@ -380,6 +405,7 @@ fn run_hosts<'a>(
     } else {
         hosts.into_iter().map(|host| (host, Ok(None))).collect()
     };
+    let default_remount = remount_mode.map(RemountPolicy::from);
     run_jobs(
         ready,
         jobs,
@@ -387,18 +413,24 @@ fn run_hosts<'a>(
         |(mut host, ready), events| {
             let result = match ready {
                 Err(result) => result,
-                Ok(approval) => host.request(
-                    workspace,
-                    options,
-                    apply,
-                    approval.as_ref(),
-                    show_plan,
-                    |plan| {
-                        events
-                            .send(Event::Preview(plan))
-                            .map_err(|_| io::ErrorKind::BrokenPipe.into())
-                    },
-                ),
+                Ok(approval) => {
+                    let (decisions, remount) = match &approval {
+                        Some((decisions, remount)) => (Some(decisions), remount.as_ref()),
+                        None => (None, default_remount.as_ref()),
+                    };
+                    host.request(
+                        workspace,
+                        options,
+                        apply,
+                        (decisions, remount),
+                        show_plan,
+                        |plan| {
+                            events
+                                .send(Event::Preview(plan))
+                                .map_err(|_| io::ErrorKind::BrokenPipe.into())
+                        },
+                    )
+                }
             };
             (host, result)
         },
@@ -525,7 +557,7 @@ impl HostRun<'_> {
         &mut self,
         workspace: (&Path, &Cache),
         options: &Options<'_>,
-    ) -> Result<(String, Vec<Candidate>), HostResult> {
+    ) -> Result<(String, Vec<Candidate>, Vec<RemountCandidate>), HostResult> {
         let ssh = self.connect("apply").map_err(Err)?;
         let package = self
             .package(workspace, options.selector, options.strict_bundle)
@@ -544,7 +576,8 @@ impl HostRun<'_> {
         }
         let candidates = serde_json::from_value(result.1["delete_candidates"].clone())
             .map_err(|error| Err((1, format!("invalid SSH withdrawal preflight: {error}"))))?;
-        Ok((package.info.sha256, candidates))
+        let remounts = remount_candidates(&result.1)?;
+        Ok((package.info.sha256, candidates, remounts))
     }
 
     fn preview_for_confirmation(
@@ -563,10 +596,12 @@ impl HostRun<'_> {
         }
         let candidates = serde_json::from_value(result.1["delete_candidates"].clone())
             .map_err(|error| Err((1, format!("SSH 目标返回无效的删除候选: {error}"))))?;
+        let remounts = remount_candidates(&result.1)?;
         Ok(PlannedHost {
             package,
             report: result.1,
             candidates,
+            remounts,
         })
     }
 
@@ -596,7 +631,7 @@ impl HostRun<'_> {
         workspace: (&Path, &Cache),
         options: &Options<'_>,
         apply: bool,
-        approval: Option<&Decisions>,
+        (approval, remount): (Option<&Decisions>, Option<&RemountPolicy>),
         show_plan: bool,
         display: impl FnOnce(Value) -> io::Result<()>,
     ) -> HostResult {
@@ -614,6 +649,7 @@ impl HostRun<'_> {
         let request = if apply {
             Exchange::Apply {
                 decisions: approval,
+                remount,
                 show_plan,
             }
         } else {
@@ -630,6 +666,15 @@ impl HostRun<'_> {
     }
 }
 
+fn remount_candidates(report: &Value) -> Result<Vec<RemountCandidate>, HostResult> {
+    let value = &report["disks"]["remounts"];
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value(value.clone())
+        .map_err(|error| Err((1, format!("SSH 目标返回无效的 remount 候选: {error}"))))
+}
+
 fn exchange(
     mut ssh: Command,
     host: &str,
@@ -640,13 +685,14 @@ fn exchange(
 ) -> Result<(u8, Value, bool), (u8, String)> {
     let withdrawal_preview = matches!(request, Exchange::WithdrawalPreview);
     let confirmation = matches!(request, Exchange::ConfirmationPlan);
-    let (command, decisions, show_apply_plan) = match request {
+    let (command, decisions, remount, show_apply_plan) = match request {
         Exchange::Apply {
             decisions,
+            remount,
             show_plan,
-        } => ("apply", decisions, show_plan),
+        } => ("apply", decisions, remount, show_plan),
         Exchange::Plan | Exchange::ConfirmationPlan | Exchange::WithdrawalPreview => {
-            ("plan", None, false)
+            ("plan", None, None, false)
         }
     };
     let mut child = ssh
@@ -664,12 +710,13 @@ fn exchange(
             if withdrawal_preview {
                 transport::send_withdrawal_preview(input, &package.bytes, &package.info.sha256)
             } else {
-                transport::send_with_decisions(
+                transport::send_with_options(
                     input,
                     &package.bytes,
                     &package.info.sha256,
                     show_apply_plan,
                     decisions,
+                    remount,
                 )
             }
         });

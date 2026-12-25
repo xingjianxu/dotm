@@ -17,6 +17,7 @@ use crate::target::systemd::Manager;
 use super::{Entry, EntryKind, FSTAB, fstab, invalid};
 
 const FINDMNT: &str = "/usr/bin/findmnt";
+const MOUNT: &str = "/usr/bin/mount";
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Activation {
@@ -39,6 +40,8 @@ struct Mounted {
     uuid: Option<String>,
     fstype: String,
     fsroot: String,
+    #[serde(default)]
+    options: String,
 }
 
 pub(super) struct LiveMounts {
@@ -54,7 +57,7 @@ impl LiveMounts {
                 "--kernel",
                 "--list",
                 "--output",
-                "TARGET,UUID,FSTYPE,FSROOT",
+                "TARGET,UUID,FSTYPE,FSROOT,OPTIONS",
             ])
             .output()?;
         if !output.status.success() {
@@ -72,37 +75,74 @@ impl LiveMounts {
         })
     }
 
+    fn mounted_entry(&self, entry: &Entry) -> io::Result<Option<&Mounted>> {
+        let mut exact = self
+            .mounts
+            .iter()
+            .filter(|mount| mount.target == entry.target);
+        let Some(current) = exact.next() else {
+            return Ok(None);
+        };
+        let root = entry
+            .subvol
+            .as_ref()
+            .map_or_else(|| "/".to_owned(), |subvol| format!("/{subvol}"));
+        if exact.next().is_some()
+            || current.fstype != entry.device.fs
+            || current.fsroot != root
+            || !current
+                .uuid
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&entry.device.uuid))
+        {
+            return Err(invalid(format!(
+                "{} is already mounted from a different filesystem or subvolume",
+                entry.target
+            )));
+        }
+        Ok(Some(current))
+    }
+
     pub(super) fn mounted(&self, entry: &Entry) -> io::Result<bool> {
         match entry.managed.kind {
             EntryKind::Swap => Ok(self.swaps.contains(Path::new(&entry.device.path))),
-            EntryKind::Mount => {
-                let mut exact = self
-                    .mounts
-                    .iter()
-                    .filter(|mount| mount.target == entry.target);
-                let Some(current) = exact.next() else {
-                    return Ok(false);
-                };
-                let root = entry
-                    .subvol
-                    .as_ref()
-                    .map_or_else(|| "/".to_owned(), |subvol| format!("/{subvol}"));
-                if exact.next().is_some()
-                    || current.fstype != entry.device.fs
-                    || current.fsroot != root
-                    || !current
-                        .uuid
-                        .as_deref()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&entry.device.uuid))
-                {
-                    return Err(invalid(format!(
-                        "{} is already mounted from a different filesystem or subvolume",
-                        entry.target
-                    )));
-                }
-                Ok(true)
-            }
+            EntryKind::Mount => Ok(self.mounted_entry(entry)?.is_some()),
         }
+    }
+
+    pub(super) fn remount(
+        &self,
+        entry: &Entry,
+        before: &[String],
+        after: &[String],
+    ) -> io::Result<()> {
+        if self.mounted_entry(entry)?.is_none() {
+            return Err(invalid("mount point is no longer mounted"));
+        }
+        let options_arg = remount_options_arg(&entry.device.fs, before, after);
+        let output = mount_command()
+            .args([
+                "--options-source=fstab",
+                "-o",
+                &options_arg,
+                "--target",
+                &entry.target,
+            ])
+            .output()?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let detail = detail.trim();
+            return Err(io::Error::other(if detail.is_empty() {
+                format!("mount exited with {}", output.status)
+            } else {
+                detail.to_owned()
+            }));
+        }
+        let refreshed = Self::read()?;
+        let Some(active) = refreshed.mounted_entry(entry)? else {
+            return Err(invalid("mount point is not mounted after remount"));
+        };
+        verify_remount_options(&active.options, &entry.device.fs, before, after)
     }
 
     pub(super) fn validate_ancestors(
@@ -522,6 +562,136 @@ fn findmnt() -> Command {
     command
 }
 
+fn mount_command() -> Command {
+    let mut command = Command::new(MOUNT);
+    command
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin")
+        .stdin(Stdio::null());
+    command
+}
+
+fn remount_options_arg(fs: &str, before: &[String], after: &[String]) -> String {
+    let before_set: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+    let after_set: BTreeSet<&str> = after.iter().map(String::as_str).collect();
+    let mut args = vec!["remount"];
+
+    let has_after_atime = after_set
+        .iter()
+        .any(|option| matches!(*option, "noatime" | "relatime" | "strictatime" | "atime"));
+    let has_after_compress = after_set
+        .iter()
+        .any(|option| option.starts_with("compress=") || option.starts_with("compress-force="));
+
+    for option in before_set.difference(&after_set) {
+        match *option {
+            "ro" if !after_set.contains("rw") => args.push("rw"),
+            "noatime" if !has_after_atime => args.push("relatime"),
+            "nodev" => args.push("dev"),
+            "nosuid" => args.push("suid"),
+            "noexec" => args.push("exec"),
+            _ if fs == "btrfs"
+                && !has_after_compress
+                && (option.starts_with("compress=") || option.starts_with("compress-force=")) =>
+            {
+                args.push("compress=none");
+            }
+            _ => {}
+        }
+    }
+
+    args.dedup();
+    args.join(",")
+}
+
+fn verify_remount_options(
+    live_options: &str,
+    fs: &str,
+    before: &[String],
+    after: &[String],
+) -> io::Result<()> {
+    let live: BTreeSet<&str> = live_options
+        .split(',')
+        .filter(|option| !option.is_empty())
+        .collect();
+    let before_set: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+    let after_set: BTreeSet<&str> = after.iter().map(String::as_str).collect();
+
+    for option in after_set.difference(&before_set) {
+        if is_userspace_option(option) || *option == "strictatime" {
+            continue;
+        }
+        if !option_active(&live, fs, option) {
+            return Err(invalid(format!(
+                "expected mount option {option} is not active after remount (active: {live_options})"
+            )));
+        }
+    }
+
+    let has_after_compress = after_set
+        .iter()
+        .any(|option| option.starts_with("compress=") || option.starts_with("compress-force="));
+    for option in before_set.difference(&after_set) {
+        let should_clear = matches!(*option, "nodev" | "nosuid" | "noexec" | "ro" | "noatime")
+            || (!has_after_compress
+                && (option.starts_with("compress=") || option.starts_with("compress-force=")));
+        if should_clear && option_active(&live, fs, option) {
+            return Err(invalid(format!(
+                "removed mount option {option} is still active after remount (active: {live_options})"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn is_userspace_option(option: &str) -> bool {
+    matches!(
+        option,
+        "" | "defaults"
+            | "auto"
+            | "noauto"
+            | "nofail"
+            | "user"
+            | "nouser"
+            | "users"
+            | "owner"
+            | "group"
+    ) || option.starts_with("x-")
+        || option.starts_with("comment=")
+        || option.starts_with("subvol=")
+        || option.starts_with("subvolid=")
+}
+
+fn option_active(live: &BTreeSet<&str>, fs: &str, option: &str) -> bool {
+    if fs == "vfat"
+        && let Some(mask) = option.strip_prefix("umask=")
+    {
+        return live.contains(format!("fmask={mask}").as_str())
+            && live.contains(format!("dmask={mask}").as_str());
+    }
+    if fs == "btrfs" {
+        if matches!(option, "compress=none" | "compress=no") {
+            return !live
+                .iter()
+                .any(|item| item.starts_with("compress=") || item.starts_with("compress-force="));
+        }
+        if let Some(value) = option
+            .strip_prefix("compress=")
+            .or_else(|| option.strip_prefix("compress-force="))
+            && !value.contains(':')
+        {
+            let prefix = format!("{option}:");
+            return live.contains(option) || live.iter().any(|item| item.starts_with(&prefix));
+        }
+    }
+    if option == "discard" {
+        return live.contains("discard") || live.iter().any(|item| item.starts_with("discard="));
+    }
+    live.contains(option)
+}
+
 fn only_pending_targets(stdout: &str, stderr: &str, pending: &BTreeSet<&str>) -> bool {
     let summary = stderr.trim();
     let Some((errors, _warnings)) = summary
@@ -599,6 +769,7 @@ mod tests {
                 uuid: Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into()),
                 fstype: "btrfs".into(),
                 fsroot: "/".into(),
+                options: String::new(),
             }],
             swaps: BTreeSet::new(),
         };
@@ -634,6 +805,7 @@ mod tests {
                 uuid: Some("cccccccc-cccc-cccc-cccc-cccccccccccc".into()),
                 fstype: "btrfs".into(),
                 fsroot: "/@data".into(),
+                options: String::new(),
             });
             assert!(mounts.validate_ancestors(&entries, &[]).is_ok());
         }
@@ -692,6 +864,7 @@ mod tests {
             uuid: None,
             fstype: "tmpfs".into(),
             fsroot: "/".into(),
+            options: String::new(),
         });
         assert!(
             mounts
@@ -732,6 +905,7 @@ mod tests {
             uuid: None,
             fstype: "tmpfs".into(),
             fsroot: "/".into(),
+            options: String::new(),
         });
         assert!(
             mounts
@@ -746,6 +920,7 @@ mod tests {
             uuid: Some(child.device.uuid.clone()),
             fstype: "btrfs".into(),
             fsroot: "/@data".into(),
+            options: String::new(),
         });
         assert!(
             mounts
@@ -797,6 +972,111 @@ mod tests {
         assert_eq!(
             std::fs::read(root.path().join("media/keep")).unwrap(),
             b"local file"
+        );
+    }
+
+    #[test]
+    fn builds_explicit_negation_options_for_removed_flags() {
+        let s = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            remount_options_arg("btrfs", &[], &s(&["compress=zstd:3"])),
+            "remount"
+        );
+        assert_eq!(
+            remount_options_arg(
+                "btrfs",
+                &s(&[
+                    "compress=zstd:3",
+                    "noatime",
+                    "nodev",
+                    "nosuid",
+                    "noexec",
+                    "ro"
+                ]),
+                &[],
+            ),
+            "remount,compress=none,relatime,dev,exec,suid,rw"
+        );
+        assert_eq!(
+            remount_options_arg(
+                "btrfs",
+                &s(&["compress=zstd:3", "noatime"]),
+                &s(&["compress=zstd:1", "strictatime"]),
+            ),
+            "remount"
+        );
+    }
+
+    #[test]
+    fn verifies_kernel_options_after_remount() {
+        let s = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        assert!(
+            verify_remount_options(
+                "rw,relatime,compress=zstd:3,ssd,space_cache=v2,subvol=/@home",
+                "btrfs",
+                &[],
+                &s(&["compress=zstd:3"]),
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,compress=zstd:3,subvol=/@home",
+                "btrfs",
+                &[],
+                &s(&["compress=zstd"]),
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,ssd,subvol=/@home",
+                "btrfs",
+                &s(&["compress=zstd:3"]),
+                &s(&["compress=none"]),
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,ssd,subvol=/@home",
+                "btrfs",
+                &[],
+                &s(&["compress=zstd:3"]),
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("compress=zstd:3")
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,nodev,subvol=/@data",
+                "btrfs",
+                &s(&["nodev"]),
+                &[],
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("nodev")
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,fmask=0077,dmask=0077",
+                "vfat",
+                &[],
+                &s(&["umask=0077"]),
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_remount_options(
+                "rw,relatime,nodev",
+                "ext4",
+                &s(&["noatime"]),
+                &s(&["nodev", "x-systemd.automount"]),
+            )
+            .is_ok()
         );
     }
 

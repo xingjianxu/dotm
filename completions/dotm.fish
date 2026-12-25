@@ -206,7 +206,7 @@ function __dotm_seen
         else if not set -q positional_mode[1]; and test "$word" != -; and string match -q -- '-*' "$word"
             if test "$words[2]" = sync; and test "$words[3]" = pull; and test "$word" = --secret
                 contains -- "$word" $argv; and return 0
-            else if contains -- "$word" -C --workspace -H --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --icons --mirror --device --ssh --compression --shell --aur-user -m --message --kind --scope --filter
+            else if contains -- "$word" -C --workspace -H --host --bundle --user --as --secret --exclude --from-file -i --identity -o --output --arch-root --arch-packages --color --icons --mirror --device --ssh --compression --shell --aur-user -m --message --kind --scope --filter --remount
                 set option "$word"
             else
                 contains -- "$word" $argv; and return 0
@@ -474,6 +474,7 @@ __dotm_path_option '__dotm_options; and __dotm_command plan apply; and not __dot
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply build check networks ports sync; and not __dotm_seen --json --confirm' -l json -d 'Print JSON'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm --json' -l confirm -d 'Preview and ask before applying'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --confirm --no-confirm' -l no-confirm -d 'Disable the configured confirmation prompt'
+complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command apply; and not __dotm_seen --remount' -l remount -x -a 'always never' -d 'Preset whether to remount filesystems whose options changed'
 complete -c __dotm_completion_context -n '__dotm_options; and __dotm_command plan apply; and not __dotm_seen --verbose' -l verbose -d 'Show unchanged items and declaration sources'
 
 complete -c __dotm_completion_context -n '__dotm_at sync' -a diff -d 'Compare target files'

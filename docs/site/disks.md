@@ -113,7 +113,7 @@ end
 
 在配置工作区运行 `dotm plan --host lab` 查看 fstab 变化和待启动的挂载，确认后运行 `dotm apply --host lab`。目标端通过 `dotm.socket` 读取需要特权的实盘信息。挂载点首次自动挂载时须为空目录或尚未创建。嵌套挂载先应用父盘，再在已挂载的父文件系统中检查和应用子挂载。配置里为同一路径另写 mount/automount 或同时管理整个 `/etc/fstab` 会报错。
 
-修改已挂载条目的选项后，按预览提示选择手动 remount 或重启。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
+修改已挂载受管文件系统的挂载选项时，交互终端会列出受影响挂载点与选项差异并询问是否重新挂载。确认后在新配置写入并重载完成后执行 remount 并核对实际挂载状态；选择跳过、无交互终端未传开关，或传入 `--remount=never` 时保留持久配置并提示待重新挂载的挂载点。自动化场景可用 `--remount=always` 或 `--remount=never` 跳过询问。设备来源、文件系统类型或 Btrfs 子卷变更时需要单独处理。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
 
 ## 在本机分区和格式化 {#local-provision}
 

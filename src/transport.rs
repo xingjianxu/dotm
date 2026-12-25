@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, Read, Write};
 
+use crate::target::RemountPolicy;
 use crate::target::withdrawal::{Confirmation, Decisions};
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,8 @@ struct Header<'a, T> {
     delete_decisions: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     install_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remount: Option<RemountPolicy>,
 }
 
 pub struct Request {
@@ -36,6 +39,7 @@ pub struct Request {
     pub frame: Frame,
     pub decisions: Decisions,
     pub install_id: Option<String>,
+    pub remount: Option<RemountPolicy>,
 }
 
 pub fn receive(input: impl BufRead, allowed: &[Frame]) -> Result<Request, BundleError> {
@@ -106,13 +110,16 @@ fn receive_with_limits(
             "expect_sha256 must be 64 lowercase hexadecimal characters",
         ));
     }
+    if install && header.remount.is_some() {
+        return Err(invalid("installation mode does not accept remount policy"));
+    }
     if matches!(
         frame,
         Frame::LocalWithdrawalPreflight | Frame::WithdrawalPreview
-    ) && !header.delete_decisions.is_empty()
+    ) && (!header.delete_decisions.is_empty() || header.remount.is_some())
     {
         return Err(invalid(
-            "withdrawal preflight does not accept deletion decisions",
+            "withdrawal preflight does not accept deletion decisions or remount policy",
         ));
     }
     let decisions =
@@ -133,6 +140,7 @@ fn receive_with_limits(
         frame,
         decisions,
         install_id: header.install_id,
+        remount: header.remount,
     })
 }
 
@@ -163,6 +171,17 @@ pub fn send_with_decisions(
     show_apply_plan: bool,
     decisions: Option<&Decisions>,
 ) -> std::io::Result<()> {
+    send_with_options(output, bytes, sha256, show_apply_plan, decisions, None)
+}
+
+pub fn send_with_options(
+    output: impl Write,
+    bytes: &[u8],
+    sha256: &str,
+    show_apply_plan: bool,
+    decisions: Option<&Decisions>,
+    remount: Option<&RemountPolicy>,
+) -> std::io::Result<()> {
     if decisions.is_some_and(|decisions| decisions.bundle_sha256() != sha256) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -180,6 +199,7 @@ pub fn send_with_decisions(
         sha256,
         frame_version,
         decisions.map_or(&[], Decisions::entries),
+        remount,
     )
 }
 
@@ -188,7 +208,14 @@ pub fn send_withdrawal_preflight(
     bytes: &[u8],
     sha256: &str,
 ) -> std::io::Result<()> {
-    send_frame(output, bytes, sha256, Frame::LocalWithdrawalPreflight, &[])
+    send_frame(
+        output,
+        bytes,
+        sha256,
+        Frame::LocalWithdrawalPreflight,
+        &[],
+        None,
+    )
 }
 
 pub fn send_withdrawal_preview(
@@ -196,7 +223,7 @@ pub fn send_withdrawal_preview(
     bytes: &[u8],
     sha256: &str,
 ) -> std::io::Result<()> {
-    send_frame(output, bytes, sha256, Frame::WithdrawalPreview, &[])
+    send_frame(output, bytes, sha256, Frame::WithdrawalPreview, &[], None)
 }
 
 fn send_frame(
@@ -205,6 +232,7 @@ fn send_frame(
     sha256: &str,
     frame: Frame,
     decisions: &[Confirmation],
+    remount: Option<&RemountPolicy>,
 ) -> std::io::Result<()> {
     serde_json::to_writer(
         &mut output,
@@ -214,6 +242,7 @@ fn send_frame(
             bundle_size: bytes.len() as u64,
             delete_decisions: decisions,
             install_id: None,
+            remount: remount.cloned(),
         },
     )?;
     output.write_all(b"\n")?;
@@ -252,5 +281,46 @@ mod tests {
             Err(BundleError::Invalid(message)) if message.contains("bundle_size exceeds maximum allowed size")
         ));
         assert_eq!(input, b"abc");
+    }
+
+    #[test]
+    fn rejects_remount_policy_in_preflight_and_install_frames() {
+        let mut input = Vec::new();
+        serde_json::to_writer(
+            &mut input,
+            &Header {
+                frame_version: Frame::WithdrawalPreview as u32,
+                expect_sha256: bundle::sha256(b"").into(),
+                bundle_size: 0,
+                delete_decisions: &[] as &[Confirmation],
+                install_id: None,
+                remount: Some(RemountPolicy::Always),
+            },
+        )
+        .unwrap();
+        input.push(b'\n');
+        assert!(matches!(
+            receive_with_limits(input.as_slice(), &[Frame::WithdrawalPreview], 512, 0, false),
+            Err(BundleError::Invalid(message)) if message.contains("remount policy")
+        ));
+
+        let mut install_input = Vec::new();
+        serde_json::to_writer(
+            &mut install_input,
+            &Header {
+                frame_version: Frame::Standard as u32,
+                expect_sha256: bundle::sha256(b"").into(),
+                bundle_size: 0,
+                delete_decisions: &[] as &[Confirmation],
+                install_id: Some("0123456789abcdef0123456789abcdef".into()),
+                remount: Some(RemountPolicy::Always),
+            },
+        )
+        .unwrap();
+        install_input.push(b'\n');
+        assert!(matches!(
+            receive_with_limits(install_input.as_slice(), &[Frame::Standard], 512, 0, true),
+            Err(BundleError::Invalid(message)) if message.contains("remount policy")
+        ));
     }
 }

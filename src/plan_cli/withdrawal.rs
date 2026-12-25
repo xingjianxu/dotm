@@ -9,6 +9,7 @@ use nix::sys::signalfd::{SfdFlags, SignalFd};
 use serde_json::Value;
 
 use dotm::target::withdrawal::{Candidate, Decision, Decisions};
+use dotm::target::{RemountCandidate, RemountPolicy};
 
 pub(super) struct Terminal(BufReader<File>);
 
@@ -116,6 +117,56 @@ impl Terminal {
             }
         }
         Decisions::for_bundle(sha256, decisions).map_err(io::Error::other)
+    }
+
+    pub(super) fn confirm_remount(
+        &mut self,
+        host: &str,
+        candidates: &[RemountCandidate],
+    ) -> io::Result<RemountPolicy> {
+        if candidates.is_empty() {
+            return Ok(RemountPolicy::Never);
+        }
+        writeln!(
+            self.0.get_mut(),
+            "{host}: 以下已挂载文件系统的挂载选项将变更："
+        )?;
+        for candidate in candidates {
+            writeln!(
+                self.0.get_mut(),
+                "  {}: {} → {}",
+                candidate.mountpoint,
+                format_options(&candidate.before),
+                format_options(&candidate.after),
+            )?;
+        }
+        write!(self.0.get_mut(), "写入 /etc/fstab 后是否重新挂载？[y/N] ")?;
+        self.0.get_mut().flush()?;
+        let mut response = String::new();
+        if self.0.read_line(&mut response)? == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "重新挂载确认在作出决定前已结束",
+            ));
+        }
+        if approves(&response) {
+            Ok(RemountPolicy::Approved {
+                mountpoints: candidates
+                    .iter()
+                    .map(|candidate| candidate.mountpoint.clone())
+                    .collect(),
+            })
+        } else {
+            Ok(RemountPolicy::Never)
+        }
+    }
+}
+
+pub(super) fn format_options(options: &[String]) -> String {
+    if options.is_empty() {
+        "defaults".to_owned()
+    } else {
+        options.join(", ")
     }
 }
 

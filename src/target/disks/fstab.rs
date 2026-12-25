@@ -6,12 +6,25 @@ use super::{Entry, EntryKind, ManagedEntry, invalid};
 const BEGIN: &str = "# BEGIN dotm managed disks";
 const END: &str = "# END dotm managed disks";
 
+pub(super) struct OptionChange {
+    pub(super) entry_key: String,
+    pub(super) mountpoint: String,
+    pub(super) before: Vec<String>,
+    pub(super) after: Vec<String>,
+}
+
+pub(super) struct IdentityChange {
+    pub(super) mountpoint: String,
+    pub(super) reasons: Vec<&'static str>,
+}
+
 pub(super) struct Merge {
     pub(super) contents: String,
     pub(super) entries: Vec<ManagedEntry>,
     pub(super) removed: Vec<String>,
     pub(super) released: Vec<String>,
-    pub(super) option_changes: Vec<String>,
+    pub(super) option_changes: Vec<OptionChange>,
+    pub(super) identity_changes: Vec<IdentityChange>,
     pub(super) sources: Vec<String>,
     pub(super) external_mountpoints: Vec<String>,
 }
@@ -109,6 +122,28 @@ impl Row {
             && self.options_equivalent(entry)
     }
 
+    fn subvol(&self) -> Option<&str> {
+        self.options.iter().find_map(|option| {
+            option
+                .strip_prefix("subvol=")
+                .map(|value| value.trim_start_matches('/'))
+        })
+    }
+
+    fn identity_changes(&self, entry: &Entry) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if !self.matches_source(entry) {
+            reasons.push("device source");
+        }
+        if self.fs != entry.device.fs {
+            reasons.push("filesystem type");
+        }
+        if self.subvol() != entry.subvol.as_deref().map(|s| s.trim_start_matches('/')) {
+            reasons.push("btrfs subvolume");
+        }
+        reasons
+    }
+
     fn options_equivalent(&self, entry: &Entry) -> bool {
         normalize_options(&self.options, &self.fs, &self.target)
             == normalize_options(
@@ -197,6 +232,7 @@ pub(super) fn merge(
     let mut removed = Vec::new();
     let mut released = Vec::new();
     let mut option_changes = Vec::new();
+    let mut identity_changes = Vec::new();
 
     for line in lines {
         if line.region == Region::Begin {
@@ -242,8 +278,25 @@ pub(super) fn merge(
             if adopting {
                 insertion.get_or_insert(external.len());
             }
-            if !row.options_equivalent(entry) {
-                option_changes.push(entry.target.clone());
+            if entry.managed.kind == EntryKind::Mount {
+                let reasons = row.identity_changes(entry);
+                if !reasons.is_empty() {
+                    identity_changes.push(IdentityChange {
+                        mountpoint: entry.target.clone(),
+                        reasons,
+                    });
+                } else if !row.options_equivalent(entry) {
+                    option_changes.push(OptionChange {
+                        entry_key: entry.managed.entry_key.clone(),
+                        mountpoint: entry.target.clone(),
+                        before: normalized_mount_options(&row.options, &row.fs, &row.target),
+                        after: normalized_mount_options(
+                            &entry.options,
+                            &entry.device.fs,
+                            &entry.target,
+                        ),
+                    });
+                }
             }
             let (source, raw) = if equivalent {
                 (row.source.clone(), line.raw.to_owned())
@@ -337,6 +390,7 @@ pub(super) fn merge(
         removed,
         released,
         option_changes,
+        identity_changes,
         sources,
         external_mountpoints,
     })
@@ -519,6 +573,13 @@ fn normalize_options(options: &[String], fs: &str, target: &str) -> BTreeSet<Str
             }
             _ => Some(option.clone()),
         })
+        .collect()
+}
+
+fn normalized_mount_options(options: &[String], fs: &str, target: &str) -> Vec<String> {
+    normalize_options(options, fs, target)
+        .into_iter()
+        .filter(|option| !option.starts_with("subvol=") && !option.starts_with("subvolid="))
         .collect()
 }
 
@@ -728,5 +789,68 @@ mod tests {
         let root = entry("/", "ext4", true).managed;
         assert!(merge(raw, Some(&[entry("/data", "xfs", false)]), &[root]).is_err());
         assert!(merge(raw, None, &[]).is_err());
+    }
+
+    #[test]
+    fn reports_option_and_identity_changes_separately_for_managed_mounts() {
+        let raw = "# BEGIN dotm managed disks\nUUID=cccccccc-cccc-cccc-cccc-cccccccccccc\t/data\tbtrfs\tdefaults,subvol=@data\t0\t0\n# END dotm managed disks\n";
+        let mut updated = entry("/data", "btrfs", false);
+        updated.subvol = Some("@data".into());
+        updated.options = vec!["compress=zstd:3".into()];
+        let plan = merge(raw, Some(&[updated.clone()]), &[updated.managed.clone()]).unwrap();
+        assert!(plan.identity_changes.is_empty());
+        assert_eq!(plan.option_changes.len(), 1);
+        assert_eq!(plan.option_changes[0].mountpoint, "/data");
+        assert!(plan.option_changes[0].before.is_empty());
+        assert_eq!(plan.option_changes[0].after, ["compress=zstd:3"]);
+
+        let mut moved_subvol = entry("/data", "btrfs", false);
+        moved_subvol.subvol = Some("@data2".into());
+        let plan = merge(
+            raw,
+            Some(&[moved_subvol.clone()]),
+            &[moved_subvol.managed.clone()],
+        )
+        .unwrap();
+        assert!(plan.option_changes.is_empty());
+        assert_eq!(plan.identity_changes.len(), 1);
+        assert_eq!(plan.identity_changes[0].reasons, ["btrfs subvolume"]);
+
+        let mut changed_source = entry("/data", "btrfs", false);
+        changed_source.subvol = Some("@data".into());
+        changed_source.device.uuid = "dddddddd-dddd-dddd-dddd-dddddddddddd".into();
+        changed_source.device.partuuid = None;
+        changed_source.device.path = "/dev/sdc1".into();
+        let plan = merge(
+            raw,
+            Some(&[changed_source.clone()]),
+            &[changed_source.managed.clone()],
+        )
+        .unwrap();
+        assert!(plan.option_changes.is_empty());
+        assert_eq!(plan.identity_changes[0].reasons, ["device source"]);
+
+        let mut changed_fs = entry("/data", "xfs", false);
+        let plan = merge(
+            raw,
+            Some(&[changed_fs.clone()]),
+            &[changed_fs.managed.clone()],
+        )
+        .unwrap();
+        assert!(plan.option_changes.is_empty());
+        assert_eq!(
+            plan.identity_changes[0].reasons,
+            ["filesystem type", "btrfs subvolume"]
+        );
+        changed_fs.device.fs = "btrfs".into();
+        changed_fs.subvol = Some("@data".into());
+        let plan = merge(
+            raw,
+            Some(&[changed_fs.clone()]),
+            &[changed_fs.managed.clone()],
+        )
+        .unwrap();
+        assert!(plan.option_changes.is_empty());
+        assert!(plan.identity_changes.is_empty());
     }
 }

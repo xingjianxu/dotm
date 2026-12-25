@@ -333,14 +333,18 @@ impl PreparedApply<'_> {
     }
 
     pub fn execute(self) -> ApplyOutcome {
-        self.execute_decisions(None)
+        self.execute_with_options(None, None)
     }
 
     pub fn execute_with_decisions(self, decisions: &Decisions) -> ApplyOutcome {
-        self.execute_decisions(Some(decisions))
+        self.execute_with_options(Some(decisions), None)
     }
 
-    fn execute_decisions(mut self, decisions: Option<&Decisions>) -> ApplyOutcome {
+    pub fn execute_with_options(
+        mut self,
+        decisions: Option<&Decisions>,
+        remount: Option<&target::RemountPolicy>,
+    ) -> ApplyOutcome {
         let mut exit_code = self.exit_code();
         if decisions.is_some_and(|decisions| decisions.bundle_sha256() != self.bundle.sha256()) {
             self.plan.errors.push(Issue::message(
@@ -356,7 +360,13 @@ impl PreparedApply<'_> {
         let mut backups = BTreeMap::new();
         let mut withdrawals = BTreeMap::new();
         if exit_code == 0
-            && let Err(issue) = self.run(decisions, &mut results, &mut backups, &mut withdrawals)
+            && let Err(issue) = self.run(
+                decisions,
+                remount,
+                &mut results,
+                &mut backups,
+                &mut withdrawals,
+            )
         {
             self.plan.errors.push(issue);
             exit_code = 1;
@@ -380,6 +390,7 @@ impl PreparedApply<'_> {
     fn run(
         &mut self,
         decisions: Option<&Decisions>,
+        remount: Option<&target::RemountPolicy>,
         results: &mut BTreeMap<PathBuf, ResourceResult>,
         backups: &mut BTreeMap<PathBuf, PathBuf>,
         withdrawals: &mut BTreeMap<PathBuf, Resolution>,
@@ -937,9 +948,9 @@ impl PreparedApply<'_> {
             ResourceStage::RetiredUnitValues,
         )?;
         if !installing {
-            if let Some(disks) = &self.plan.disks {
+            if let Some(disks) = &mut self.plan.disks {
                 disks
-                    .activate()
+                    .activate(remount)
                     .map_err(|error| record_failure(&mut store, run, None, disks_issue(error)))?;
             }
             for unit in &mut self.plan.systemd_units {

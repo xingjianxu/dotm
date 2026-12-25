@@ -14,8 +14,8 @@ use dotm::config::{self, ConfigPaths};
 use dotm::state::{ReadBindingError, StatePaths};
 use dotm::target::withdrawal::{Candidate, Decisions, Resolution};
 use dotm::target::{
-    self, AccountPlan, Change, DeferredResource, Difference, Issue, PackagePlan, Plan,
-    ResourceKind, ResourcePlan, Source,
+    self, AccountPlan, Change, DeferredResource, Difference, Issue, PackagePlan, Plan, RemountMode,
+    RemountPolicy, ResourceKind, ResourcePlan, Source,
 };
 use dotm::transport::{self, Frame};
 
@@ -61,6 +61,21 @@ fn bundle_path(path: PathBuf) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum RemountOption {
+    Always,
+    Never,
+}
+
+impl From<RemountOption> for RemountMode {
+    fn from(option: RemountOption) -> Self {
+        match option {
+            RemountOption::Always => Self::Always,
+            RemountOption::Never => Self::Never,
+        }
+    }
+}
+
 #[derive(Args)]
 pub(super) struct ApplyArgs {
     #[command(flatten)]
@@ -71,6 +86,9 @@ pub(super) struct ApplyArgs {
     /// 跳过配置指定的整体确认
     #[arg(long)]
     no_confirm: bool,
+    /// 在挂载选项变更时预设是否重新挂载
+    #[arg(long, value_enum, value_name = "MODE")]
+    remount: Option<RemountOption>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -107,6 +125,7 @@ struct Options<'a> {
 struct Deployment<'a> {
     apply: bool,
     confirm: bool,
+    remount: Option<RemountMode>,
     terminal: Option<&'a mut Terminal>,
 }
 
@@ -348,6 +367,7 @@ pub(super) fn install() -> io::Result<u8> {
                         &mut outcome,
                         prepared.with_action_executable(env::current_exe()?),
                         None,
+                        None,
                     ),
                     Err(error) => outcome.failure(error.code, error.issue),
                 }
@@ -371,6 +391,7 @@ pub(super) fn run_plan(options: &PlanArgs, ctx: &RuntimeContext) -> io::Result<u
         Deployment {
             apply: false,
             confirm: false,
+            remount: None,
             terminal: None,
         },
         ctx,
@@ -402,6 +423,7 @@ pub(super) fn run_apply(options: &ApplyArgs, ctx: &RuntimeContext) -> io::Result
         Deployment {
             apply: true,
             confirm,
+            remount: options.remount.map(RemountMode::from),
             terminal: terminal.as_mut(),
         },
         ctx,
@@ -422,7 +444,10 @@ impl ApplyArgs {
 
 pub(super) fn usage_error(apply: bool, json: bool) -> io::Result<u8> {
     let (command, confirm) = if apply {
-        ("apply", " [--confirm | --no-confirm]")
+        (
+            "apply",
+            " [--confirm | --no-confirm] [--remount always|never]",
+        )
     } else {
         ("plan", "")
     };
@@ -628,6 +653,7 @@ pub(super) fn run_target(options: &TargetArgs, ctx: &RuntimeContext) -> io::Resu
                         &state,
                         &request.bundle,
                         Some(&request.decisions),
+                        request.remount.as_ref(),
                         |outcome, plan| {
                             if request.frame == Frame::ApplyPlan {
                                 remote::write_apply_preview(&mut stdout, outcome, plan)?;
@@ -729,6 +755,7 @@ fn run_workspace(
             Deployment {
                 apply,
                 confirm,
+                remount,
                 mut terminal,
             },
         state,
@@ -765,7 +792,7 @@ fn run_workspace(
         ) {
             Ok(Some(mut privileged)) => {
                 let Some(probe) = privileged.binding(stderr)? else {
-                    return finish_socket(privileged, None, None, outcome, stdout, stderr);
+                    return finish_socket(privileged, None, None, None, outcome, stdout, stderr);
                 };
                 binding = Ok(probe.binding);
                 target = Some(privileged);
@@ -790,7 +817,7 @@ fn run_workspace(
     )?;
     let Some(package) = package else {
         if let Some(target) = target {
-            target.finish(None, None, &mut io::sink(), stderr)?;
+            target.finish(None, None, None, &mut io::sink(), stderr)?;
         }
         return Ok(None);
     };
@@ -833,10 +860,11 @@ fn run_workspace(
         }
     }
     if let Some(target) = target {
-        return run_via_socket(target, &package, terminal, outcome, stdout, stderr);
+        return run_via_socket(target, &package, terminal, remount, outcome, stdout, stderr);
     }
     if apply {
         let mut decisions = None;
+        let mut remount_policy = remount.map(RemountPolicy::from);
         if let Some(terminal) = &mut terminal {
             let mut preflight = Outcome::default();
             preview(&mut preflight, state, &package.verified, &machine);
@@ -846,6 +874,11 @@ fn run_workspace(
                     &package.info.sha256,
                     &preflight.plan.delete_candidates,
                 )?);
+                let remounts = preflight.plan.remount_candidates();
+                if remount_policy.is_none() && !remounts.is_empty() {
+                    remount_policy =
+                        Some(terminal.confirm_remount(&package.verified.manifest.host, remounts)?);
+                }
             }
         }
         apply_package(
@@ -853,6 +886,7 @@ fn run_workspace(
             state,
             &package.verified,
             decisions.as_ref(),
+            remount_policy.as_ref(),
             |outcome, plan| {
                 if !options.json {
                     write_preview(stdout, output, outcome, plan)?;
@@ -878,7 +912,7 @@ fn local_confirmation(
 ) -> io::Result<Option<u8>> {
     let (mut report, code) = if let Some(target) = target {
         let mut response = Vec::new();
-        let (code, _) = target.finish(Some(package), None, &mut response, stderr)?;
+        let (code, _) = target.finish(Some(package), None, None, &mut response, stderr)?;
         if response.is_empty() && code != 0 {
             output::write_error(stderr, Color::Auto, "守护进程在返回预检报告前已停止")?;
             return Ok(Some(code));
@@ -950,39 +984,47 @@ fn run_via_socket(
     mut target: socket::Target,
     package: &LocatedBundle,
     terminal: Option<&mut Terminal>,
+    remount_mode: Option<RemountMode>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
     if let Some(terminal) = terminal {
-        let decisions = match target.confirm(package, terminal, stderr) {
-            Ok(decisions) => decisions,
+        let confirmation = match target.confirm(package, terminal, remount_mode, stderr) {
+            Ok(confirmation) => confirmation,
             Err(error) => {
-                let _ = target.finish(None, None, &mut io::sink(), stderr);
+                let _ = target.finish(None, None, None, &mut io::sink(), stderr);
                 return Err(error);
             }
         };
-        return finish_socket(
-            target,
-            decisions.as_ref().map(|_| package),
-            decisions.as_ref(),
-            outcome,
-            stdout,
-            stderr,
-        );
+        let (package, decisions, remount) = match &confirmation {
+            Some((decisions, remount)) => (Some(package), Some(decisions), remount.as_ref()),
+            None => (None, None, None),
+        };
+        return finish_socket(target, package, decisions, remount, outcome, stdout, stderr);
     }
-    finish_socket(target, Some(package), None, outcome, stdout, stderr)
+    let remount = remount_mode.map(RemountPolicy::from);
+    finish_socket(
+        target,
+        Some(package),
+        None,
+        remount.as_ref(),
+        outcome,
+        stdout,
+        stderr,
+    )
 }
 
 fn finish_socket(
     target: socket::Target,
     package: Option<&LocatedBundle>,
     decisions: Option<&Decisions>,
+    remount: Option<&RemountPolicy>,
     outcome: &mut Outcome,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> io::Result<Option<u8>> {
-    let (code, reported) = target.finish(package, decisions, stdout, stderr)?;
+    let (code, reported) = target.finish(package, decisions, remount, stdout, stderr)?;
     if !reported && code != 0 {
         outcome.failure(code, "守护进程在返回目标端结果前已停止");
         Ok(None)
@@ -1162,6 +1204,7 @@ fn apply_package(
     state: &StatePaths,
     bundle: &VerifiedBundle,
     decisions: Option<&Decisions>,
+    remount: Option<&RemountPolicy>,
     display: impl FnOnce(&Outcome, &Plan) -> io::Result<()>,
 ) -> io::Result<()> {
     let prepared = match apply::prepare_with_decisions(
@@ -1186,7 +1229,7 @@ fn apply_package(
     if ready {
         display(outcome, prepared.plan())?;
     }
-    finish_apply(outcome, prepared, decisions);
+    finish_apply(outcome, prepared, decisions, remount);
     if needs_privilege {
         outcome.socket_access_hint();
     }
@@ -1197,6 +1240,7 @@ fn finish_apply(
     outcome: &mut Outcome,
     prepared: apply::PreparedApply<'_>,
     decisions: Option<&Decisions>,
+    remount: Option<&RemountPolicy>,
 ) {
     outcome.will_bind = prepared.will_bind;
     let ready = prepared.exit_code() == 0;
@@ -1213,10 +1257,7 @@ fn finish_apply(
             }
         }
     }
-    let result = match decisions {
-        Some(decisions) => prepared.execute_with_decisions(decisions),
-        None => prepared.execute(),
-    };
+    let result = prepared.execute_with_options(decisions, remount);
     outcome.plan = result.plan;
     outcome.exit_code = result.exit_code;
     outcome.report_results = ready;
@@ -1438,6 +1479,7 @@ mod confirmation_tests {
             },
             confirm: false,
             no_confirm: false,
+            remount: None,
         };
         assert!(!args.confirmation(false).unwrap());
         assert!(args.confirmation(true).unwrap());
