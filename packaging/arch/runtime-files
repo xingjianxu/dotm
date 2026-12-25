@@ -6,6 +6,7 @@ src/build/evaluation.rb
 src/build/modules.rb
 src/build/networks/address.rb
 src/build/networks/backends/dae.rb
+src/build/networks/backends/ddns_go.rb
 src/build/networks/backends/dnsmasq.rb
 src/build/networks/backends/easytier.rb
 src/build/networks/backends/networkmanager.rb

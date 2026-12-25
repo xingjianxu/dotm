@@ -163,7 +163,7 @@ module Dotm
     end
 
     class Registry
-      attr_reader :networks, :pppoes, :easytiers, :proxies, :custom_backends, :endpoints, :dns, :router_site, :firewall
+      attr_reader :networks, :pppoes, :easytiers, :proxies, :custom_backends, :endpoints, :dns, :ddns_updates, :router_site, :firewall
 
       def initialize(evaluation)
         @evaluation = evaluation
@@ -174,6 +174,7 @@ module Dotm
         @custom_backends = []
         @endpoints = {}
         @dns = DnsConfig.new
+        @ddns_updates = []
         @firewall = nil
         @frozen_reads = {}
         @declared = false

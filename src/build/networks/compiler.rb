@@ -34,6 +34,10 @@ module Dotm
           Backends::Dnsmasq.new(@registry, @evaluation).compile!
           @generated_modules << {module: "network/dnsmasq", reason: "DHCP/RA/DNS server", site: loc(@registry.router_site || @registry.dns.upstream_site || @registry.networks.values.find { |n| n.dhcp || n.ra }&.site)}
         end
+        @ddns_updates = Backends::DdnsGo.new(@registry, @evaluation).compile!
+        @ddns_updates.each do |update|
+          @generated_modules << {module: Backends::DdnsGo::MODULE, reason: "ddns #{update.fetch(:name)}", site: update.fetch(:site)}
+        end
         Backends::Sysctl.new(@registry, @evaluation).compile!
         if @registry.router_mode? || @registry.proxies.values.any? { |p| p.module_path.nil? && !p.lan.empty? }
           @generated_modules << {module: "system/base", reason: "IPv4/IPv6 forwarding, send_redirects and accept_ra sysctls", site: loc(@registry.router_site || @registry.proxies.values.first&.site || @registry.pppoes.values.first&.site || @registry.networks.values.first&.site)}
@@ -52,7 +56,7 @@ module Dotm
       end
 
       def snapshot
-        {
+        snapshot = {
           declared: true,
           router: @registry.router_mode?,
           networks: snapshot_networks,
@@ -65,6 +69,8 @@ module Dotm
           generated_modules: @generated_modules || [],
           properties: snapshot_properties
         }
+        snapshot[:ddns] = @ddns_updates unless @ddns_updates.nil? || @ddns_updates.empty?
+        snapshot
       end
 
       private

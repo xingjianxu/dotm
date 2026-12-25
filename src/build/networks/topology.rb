@@ -11,6 +11,7 @@ module Dotm
     AllowInputRule = Data.define(:name, :protocol, :ports, :interface, :source, :site)
     PortForwardRule = Data.define(:name, :from, :protocol, :port, :to_address, :to_port, :destination, :site)
     CustomBackend = Data.define(:module_path, :options, :block, :site)
+    DdnsUpdate = Data.define(:name, :options, :site)
 
     class EasyTier
       attr_reader :name, :sites, :peers, :listeners, :remote_subnets, :proxy_networks

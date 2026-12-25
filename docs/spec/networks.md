@@ -2,7 +2,7 @@
 
 ## 定位与分层
 
-`networks` 是与 `disks`、`boot` 同级的高级声明式网络 DSL。它通过 Network Compiler 将拓扑、地址、服务与策略统一解析、校验并编译为现有内置模块调用（`network/networkmanager`、`network/pppoe`、`network/easytier`、`network/dnsmasq`、`system/base`、`network/nftables`、`network/dae` 及可扩展自定义后端），保持 `高级 DSL → Module/Feature → Resource` 单向分层。
+`networks` 是与 `disks`、`boot` 同级的高级声明式网络 DSL。它通过 Network Compiler 将拓扑、地址、服务与策略统一解析、校验并编译为现有内置模块调用（`network/networkmanager`、`network/pppoe`、`network/easytier`、`network/dnsmasq`、`network/ddns-go`、`system/base`、`network/nftables`、`network/dae` 及可扩展自定义后端），保持 `高级 DSL → Module/Feature → Resource` 单向分层。
 
 - 允许在主机入口、`include_file` 和 `feature` 中多次声明并跨文件合并。
 - **禁止**在 `module` 入口内调用 `networks`。
@@ -11,7 +11,7 @@
 
 ## 核心网络类型与地址模型
 
-首期支持 6 种核心网络类型：`ethernet`、`lan`、`wan`、`pppoe`、`easytier`、`endpoint`；以及 `router`、`dns`、`firewall`、`proxy` 与自定义 `backend`。`bridge`、`bond`、`vlan`、`wifi`、`wireguard` 等继续通过 `use_module "network/networkmanager"` 兼容使用。
+首期支持 6 种核心网络类型：`ethernet`、`lan`、`wan`、`pppoe`、`easytier`、`endpoint`；以及 `router`、`dns`、`ddns`、`firewall`、`proxy` 与自定义 `backend`。`bridge`、`bond`、`vlan`、`wifi`、`wireguard` 等继续通过 `use_module "network/networkmanager"` 兼容使用。
 
 - `Address` 基于 `IPAddr` 实现且不可变，提供 `address`、`cidr`、`prefix`、`subnet`、`network`、`netmask`、`broadcast`（仅 IPv4）、`family`、`host(offset)`、`contains?` 与 `overlaps?`。
 - `networks do ... end` 内部的逻辑引用（`over:`、`via:`、`delegate`、`upstream`、`masquerade`、`forward`、`internet_via`、`proxy`）在 `resolve!` 统一解析，与书写顺序无关。
@@ -25,6 +25,13 @@
 - 路由器模式 + PPPoE + IPv6 启用时，sysctl 后端统一采用 `system/base` 规范键格式（全局键点号如 `net.ipv4.ip_forward`、`net.ipv4.conf.all.send_redirects`、`net.ipv6.conf.all.forwarding`；接口键斜杠如 `net/ipv4/conf/<iface>/send_redirects`、`net/ipv6/conf/<ifname>/accept_ra`、`net/ipv6/conf/<iface>/forwarding`）。
 - PPPoE 承载口未声明地址时默认 `method: :disabled`；启用 `ra` 的 LAN 口保留 NetworkManager IPv6 链路本地能力。
 - 单台主机最多声明一个 `pppoe` 和一个 `easytier`。
+
+## 动态 DNS {#ddns}
+
+- `ddns :名称, token_secret:, ipv4:, ipv6:, ttl:` 在 `networks` 内声明一条 Cloudflare 更新。名称采用网络 DSL 的小写 Symbol 规则。至少启用一个地址族，`ttl:` 默认为 `:auto`。域名、HTTPS 查询端点、TTL 和重复记录沿用 [`network/ddns-go` 模块规则](network/ddns-go.md#参数与逃生舱)。
+- 地址族配置必填 `domains:`，可以选择 `interface:` 或 `urls:`。两项都省略时使用该地址族的默认公网查询。`interface:` 接受本机网卡名或逻辑网络 Symbol。逻辑引用在读完所有声明后解析，带 PPPoE 的 WAN 或直接引用 PPPoE 都使用拨号接口。远端 `endpoint`、未知网络和无本地接口的网络引用会报错。
+- 相对 `.age` 路径按密文声明来源解析，`@/` 路径从工作区根目录解析。每条声明编译为生成的模块调用。主机可通过 `use_module "network/ddns-go", updates: …` 按同名 Symbol 替换整条配置或以 `nil` 撤回单项。撤回所有更新时，按 [DDNS 模块撤回规程](network/ddns-go.md#安全边界备份与撤回)停用服务。
+- 存在声明时，`dotm networks --explain` 与 JSON 快照的 `ddns` 字段展示声明位置及各地址族的取址方式。接口取址展示解析后的网卡及所引用的逻辑名。这些信息反映 DSL 的推导，主机覆盖后的配置以构建产物为准。
 
 ## 防火墙、`internet_via` 与代理
 
