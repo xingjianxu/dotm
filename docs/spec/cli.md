@@ -94,6 +94,7 @@ dotm ports get sshd --host lab
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
 | `apply --confirm`、`apply --no-confirm` | 请求在应用前审阅并确认本轮变更，或覆盖用户级确认偏好。两者互斥。 |
+| `apply --remount always\|never` | 在已挂载受管文件系统的挂载选项变更时预先指定是否执行重新挂载。省略时，交互终端会列出受影响挂载点及选项差异并询问确认；无交互终端或 `--json` 默认跳过并报告待生效挂载点。 |
 | `init [--host <名称>] [--json]`、`init --new [路径] [--host <名称>] [--json]` | 生成本地工作区，默认当前目录。已有主机入口时拒绝覆盖。 |
 | `init <URL> [路径] [--host <名称>] [--aur-user <账号>] [-i <私钥路径>] [--json]` | 以调用者权限克隆远程 Git 配置仓库到本地预定位置（默认 `/etc/dotm`）。目标为 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`，拒绝覆盖其他已有内容（返回 `4`），并经 `root` 或 `dotm.socket` 将仓库权限对齐为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。非默认路径克隆后自动将绝对路径写入用户级 `repo` 配置。可选 `--host` / `--aur-user` 写入 `/etc/dotm/.current/config.toml`；可选 `--identity` 在调用者侧解锁并核对仓库 `keys/dotm.pub`（缺少公钥时返回 `2`、不匹配时返回 `4`），以 `root:root 0600` 写入 `/etc/dotm/.current/age.txt`。 |
 | `repo [status] [--fetch] [--json]` | 显示配置仓库来源、分支或游离 HEAD、上游、领先与落后的提交数，以及工作区变更和进行中的 Git 操作。默认只读本地 Git 信息。`--fetch` 获取当前分支配置的上游，更新 `FETCH_HEAD` 和匹配的跟踪引用。 |
@@ -142,7 +143,7 @@ dotm ports get sshd --host lab
 
 `-H`、`--host` 和 `config set host` 的候选名称来自选中的工作区，包含 `-C` 或 `--workspace` 显式指定的位置。主机名查询仅读取本地设置和文件元数据。`import` 的第一个位置参数补全本机文件与目录，包括带冒号的名称。第二个位置参数补全本机目录和 `.rb` 路径，`--user` 补全本机账号。`import --secret` 补全工作区相对密文路径。`plan`、`apply`、`sync diff` 和 `sync pull` 的 `--host` 候选遵循 SSH 别名规则。`sync diff` 和 `sync pull` 最多补全一个主机，指定远端后停止补全本机路径。`sync pull` 的 `--secret` 是开关，不接收密文路径。`env --` 和 `env exec --` 后由 Fish 按所选程序的补全规则提供候选。`env export --shell` 补全 `fish` 和 `sh`。
 
-Fish 在各层补全全局选项及颜色、图标模式。`apply` 补全互斥的 `--confirm` 和 `--no-confirm`。多主机命令可在逗号后续补主机名。指定主机后不再提示 `--all`，已选择 `--all` 时不再提示主机选项。
+Fish 在各层补全全局选项及颜色、图标模式。`apply` 补全互斥的 `--confirm` 和 `--no-confirm`，以及 `--remount`（取值 `always`、`never`）。多主机命令可在逗号后续补主机名。指定主机后不再提示 `--all`，已选择 `--all` 时不再提示主机选项。
 
 `dotm ports` 补全子命令 `get`。单端口查询的主机选项与 `--json` 各补全一次，输入端口名时不运行 Ruby。`config get`、`config set` 和 `config unset` 补全设置键。
 

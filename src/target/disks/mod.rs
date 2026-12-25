@@ -64,12 +64,72 @@ struct Entry {
     device: Device,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemountMode {
+    Always,
+    Never,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum RemountPolicy {
+    Always,
+    Never,
+    Approved { mountpoints: Vec<String> },
+}
+
+impl RemountPolicy {
+    pub fn allows(&self, mountpoint: &str) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Approved { mountpoints } => mountpoints.iter().any(|path| path == mountpoint),
+        }
+    }
+}
+
+impl From<RemountMode> for RemountPolicy {
+    fn from(mode: RemountMode) -> Self {
+        match mode {
+            RemountMode::Always => Self::Always,
+            RemountMode::Never => Self::Never,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct RemountCandidate {
+    pub entry_key: String,
+    pub mountpoint: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemountStatus {
+    Remounted,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct RemountResult {
+    pub mountpoint: String,
+    pub status: RemountStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct DisksPlan {
     pub(crate) original: Option<Vec<u8>>,
     pub(crate) contents: Vec<u8>,
     pub(crate) entries: Vec<ManagedEntry>,
     pub(crate) starts: Vec<Activation>,
+    pub(crate) remounts: Vec<RemountCandidate>,
+    pub(crate) remount_results: Vec<RemountResult>,
     pub(crate) notices: Vec<String>,
     pub(crate) kept: Vec<String>,
     pub(crate) removed: Vec<String>,
@@ -87,6 +147,10 @@ pub(crate) struct DisksPlan {
 pub struct DiskReport<'a> {
     withdrawing: bool,
     activations: &'a [Activation],
+    #[serde(skip_serializing_if = "<[RemountCandidate]>::is_empty")]
+    remounts: &'a [RemountCandidate],
+    #[serde(skip_serializing_if = "<[RemountResult]>::is_empty")]
+    remount_results: &'a [RemountResult],
     notices: &'a [String],
     kept: &'a [String],
     removed: &'a [String],
@@ -97,6 +161,8 @@ impl DisksPlan {
         DiskReport {
             withdrawing: self.withdrawing,
             activations: &self.starts,
+            remounts: &self.remounts,
+            remount_results: &self.remount_results,
             notices: &self.notices,
             kept: &self.kept,
             removed: &self.removed,
@@ -118,7 +184,7 @@ impl DisksPlan {
         mount::validate(path, &starts)
     }
 
-    pub(crate) fn activate(&self) -> io::Result<()> {
+    pub(crate) fn activate(&mut self, remount: Option<&RemountPolicy>) -> io::Result<()> {
         if read_fstab()?.as_deref() != Some(&self.contents) {
             return Err(invalid("/etc/fstab changed before disk activation"));
         }
@@ -132,6 +198,54 @@ impl DisksPlan {
             return Err(invalid(format!(
                 "{} became inactive during apply; rerun dotm apply",
                 action.entry_key
+            )));
+        }
+        self.apply_remounts(remount)
+    }
+
+    fn apply_remounts(&mut self, policy: Option<&RemountPolicy>) -> io::Result<()> {
+        self.remount_results.clear();
+        if self.remounts.is_empty() {
+            return Ok(());
+        }
+        let live = LiveMounts::read()?;
+        let mut failures = Vec::new();
+        for candidate in &self.remounts {
+            if !policy.is_some_and(|policy| policy.allows(&candidate.mountpoint)) {
+                self.remount_results.push(RemountResult {
+                    mountpoint: candidate.mountpoint.clone(),
+                    status: RemountStatus::Skipped,
+                    error: None,
+                });
+                continue;
+            }
+            let result = self
+                .expected
+                .iter()
+                .find(|entry| entry.managed.entry_key == candidate.entry_key)
+                .ok_or_else(|| invalid("remount entry is missing from disk plan"))
+                .and_then(|entry| live.remount(entry, &candidate.before, &candidate.after));
+            match result {
+                Ok(()) => self.remount_results.push(RemountResult {
+                    mountpoint: candidate.mountpoint.clone(),
+                    status: RemountStatus::Remounted,
+                    error: None,
+                }),
+                Err(error) => {
+                    let message = error.to_string();
+                    failures.push(format!("{}: {message}", candidate.mountpoint));
+                    self.remount_results.push(RemountResult {
+                        mountpoint: candidate.mountpoint.clone(),
+                        status: RemountStatus::Failed,
+                        error: Some(message),
+                    });
+                }
+            }
+        }
+        if !failures.is_empty() {
+            return Err(io::Error::other(format!(
+                "remount failed: {}",
+                failures.join("; ")
             )));
         }
         Ok(())
@@ -193,14 +307,31 @@ pub(crate) fn plan(
         &merged.external_mountpoints,
         &planned_native_units,
     )?;
-    let mut notices = merged
-        .option_changes
-        .into_iter()
-        .filter(|path| mounted.iter().any(|mount| mount == path))
-        .map(|path| {
-            format!("{path} is already mounted; changed options take effect on remount or reboot")
-        })
-        .collect::<Vec<_>>();
+    let mut remounts = Vec::new();
+    let mut notices = Vec::new();
+    for change in merged.option_changes {
+        if mounted.iter().any(|mount| mount == &change.mountpoint) {
+            notices.push(format!(
+                "{} is already mounted; changed options take effect on remount or reboot",
+                change.mountpoint
+            ));
+            remounts.push(RemountCandidate {
+                entry_key: change.entry_key,
+                mountpoint: change.mountpoint,
+                before: change.before,
+                after: change.after,
+            });
+        }
+    }
+    for change in merged.identity_changes {
+        if mounted.iter().any(|mount| mount == &change.mountpoint) {
+            notices.push(format!(
+                "{} changed {}; handle separately instead of remounting",
+                change.mountpoint,
+                change.reasons.join(", ")
+            ));
+        }
+    }
     notices.extend(merged.removed.iter().map(|key| {
         format!("{key} will be removed from /etc/fstab; an active mount or swap remains until manually deactivated or rebooted")
     }));
@@ -209,6 +340,8 @@ pub(crate) fn plan(
         contents: merged.contents.into_bytes(),
         entries: merged.entries,
         starts,
+        remounts,
+        remount_results: Vec::new(),
         notices,
         kept: merged.released,
         removed: merged.removed,

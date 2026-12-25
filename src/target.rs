@@ -48,6 +48,7 @@ pub use accounts::{
 pub use boot::native_boot_conflicts;
 pub use disks::{
     DiskProvisionBinding, DiskProvisionPartition, DiskReport, FSTAB as DISKS_FSTAB_PATH,
+    RemountCandidate, RemountMode, RemountPolicy, RemountResult, RemountStatus,
 };
 pub use login_shells::{LoginShellOperation, LoginShellPlan};
 pub use packages::PackagePlan;
@@ -338,6 +339,12 @@ pub struct Plan {
 impl Plan {
     pub fn disk_report(&self) -> Option<DiskReport<'_>> {
         self.disks.as_ref().map(disks::DisksPlan::report)
+    }
+
+    pub fn remount_candidates(&self) -> &[RemountCandidate] {
+        self.disks
+            .as_ref()
+            .map_or(&[], |disks| disks.remounts.as_slice())
     }
 
     pub fn preview_packages(

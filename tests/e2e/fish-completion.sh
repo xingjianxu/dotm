@@ -214,12 +214,17 @@ expect_candidates 'dotm ports get --host lab --' --json
 expect_candidates 'dotm ports get --json --' --host
 expect_candidates 'dotm ports get --host --json --' --json
 expect_candidates 'dotm ports get --host lab --json --'
-expect_candidates 'dotm apply --host lab --' --bundle --color --confirm --host --icons --json --no-confirm --verbose
+expect_candidates 'dotm apply --host lab --' --bundle --color --confirm --host --icons --json --no-confirm --remount --verbose
 reject_candidate 'dotm plan --' --confirm
+reject_candidate 'dotm plan --' --remount
+expect_candidates 'dotm apply --remount ' always never
+expect_candidates 'dotm apply --remount=al' --remount=always
+reject_candidate 'dotm apply --remount always --' --remount
 reject_candidate 'dotm apply --confirm --' --no-confirm
 reject_candidate 'dotm apply --confirm --' --json
 reject_candidate 'dotm apply --json --' --confirm
 require_candidate 'dotm apply --json --' --no-confirm
+require_candidate 'dotm apply --json --' --remount
 reject_candidate 'dotm __' __target
 for command in build plan apply ports; do
     expect_candidates "dotm $command --color " always auto never

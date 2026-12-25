@@ -76,7 +76,7 @@ dotm installer image write <镜像路径> --ssh <目标> --device <整盘路径>
 dotm build [-H <名称> ... | --all] [--json]
 dotm plan  [-H <名称> ... | --all] [--json] [--verbose]
            [--bundle <SHA-256或路径> [--strict-bundle]]
-dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--json] [--verbose]
+dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--remount always|never] [--json] [--verbose]
            [--bundle <SHA-256或路径> [--strict-bundle]]
 ```
 
@@ -99,6 +99,7 @@ dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--json] [--verb
 | `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
 | `--confirm`、`--no-confirm` | 请求应用前确认，或覆盖用户级确认偏好。详见 [dotm apply](./cli/apply.md#confirm)。 |
+| `--remount always\|never` | 在已挂载受管文件系统的挂载选项变更时预先指定是否重新挂载；省略时在交互终端询问，无交互终端或 `--json` 默认跳过并报告待生效挂载点。详见 [dotm apply](./cli/apply.md#remount)。 |
 
 ### 颜色、图标与输出模式 {#report-output}
 

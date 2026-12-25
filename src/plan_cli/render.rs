@@ -643,15 +643,79 @@ fn disks(disk: &Value, phase: Phase, succeeded: bool) -> Vec<Row> {
         }
         rows.push(row);
     }
+    let remount_results = items(&disk["remount_results"]);
+    let mut handled_remounts = BTreeSet::new();
+    if phase == Phase::Applied {
+        for result in remount_results {
+            let Some(mountpoint) = result["mountpoint"].as_str() else {
+                continue;
+            };
+            handled_remounts.insert(mountpoint);
+            let label = clean(mountpoint);
+            let mut row = match result["status"].as_str() {
+                Some("remounted") => Row::new(Mark::Success, format!("已重新挂载 {label}")),
+                Some("skipped") => {
+                    let mut row = Row::new(Mark::Warning, format!("待重新挂载 {label}"));
+                    row.details
+                        .push("已保存 /etc/fstab，运行中的挂载仍使用旧选项".into());
+                    row
+                }
+                Some("failed") => {
+                    let mut row = Row::new(Mark::Failure, format!("重新挂载失败 {label}"));
+                    if let Some(error) = result["error"].as_str() {
+                        row.details.push(clean(error));
+                    }
+                    row
+                }
+                _ => continue,
+            };
+            if let Some(candidate) = items(&disk["remounts"])
+                .iter()
+                .find(|item| item["mountpoint"].as_str() == Some(mountpoint))
+            {
+                let before = format_option_list(&candidate["before"]);
+                let after = format_option_list(&candidate["after"]);
+                row.details.push(format!("{before} → {after}"));
+            }
+            rows.push(row);
+        }
+    } else {
+        for candidate in items(&disk["remounts"]) {
+            let Some(mountpoint) = candidate["mountpoint"].as_str() else {
+                continue;
+            };
+            handled_remounts.insert(mountpoint);
+            let mut row = Row::new(Mark::Update, format!("重新挂载 {}", clean(mountpoint)));
+            let before = format_option_list(&candidate["before"]);
+            let after = format_option_list(&candidate["after"]);
+            row.details.push(format!("{before} → {after}"));
+            rows.push(row);
+        }
+    }
     for (key, label) in [("kept", "保留系统盘条目"), ("removed", "移除受管条目")] {
         for entry in items(&disk[key]).iter().filter_map(Value::as_str) {
             rows.push(Row::new(Mark::Update, format!("{label} {}", clean(entry))));
         }
     }
     for notice in items(&disk["notices"]).iter().filter_map(Value::as_str) {
+        if let Some(mountpoint) = notice
+            .strip_suffix(" is already mounted; changed options take effect on remount or reboot")
+            && handled_remounts.contains(mountpoint)
+        {
+            continue;
+        }
         rows.push(Row::new(Mark::Warning, clean(notice)));
     }
     rows
+}
+
+fn format_option_list(value: &Value) -> String {
+    let options: Vec<_> = items(value).iter().filter_map(Value::as_str).collect();
+    if options.is_empty() {
+        "defaults".to_owned()
+    } else {
+        clean(&options.join(", "))
+    }
 }
 
 fn resource_difference(attribute: &str, before: &Value, after: &Value, verbose: bool) -> String {
@@ -1322,6 +1386,54 @@ mod tests {
                 "- UUID=123 /data ext4 defaults 0 2",
                 "+ UUID=123 /data ext4 noatime 0 2",
             ],
+        );
+    }
+
+    #[test]
+    fn disks_renders_remount_preview_and_results_without_duplicate_notice() {
+        let report = serde_json::json!({
+            "remounts": [{
+                "entry_key": "/data",
+                "mountpoint": "/data",
+                "before": [],
+                "after": ["compress=zstd:3"],
+            }],
+            "notices": [
+                "/data is already mounted; changed options take effect on remount or reboot"
+            ],
+        });
+        let preview = disks(&report, Phase::Preview, true);
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].title, "重新挂载 /data");
+        assert_eq!(preview[0].details, ["defaults → compress=zstd:3"]);
+
+        let mut applied = report.clone();
+        applied["remount_results"] = serde_json::json!([{
+            "mountpoint": "/data",
+            "status": "skipped",
+        }]);
+        let skipped = disks(&applied, Phase::Applied, true);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].title, "待重新挂载 /data");
+        assert_eq!(
+            skipped[0].details,
+            [
+                "已保存 /etc/fstab，运行中的挂载仍使用旧选项",
+                "defaults → compress=zstd:3"
+            ]
+        );
+
+        applied["remount_results"] = serde_json::json!([{
+            "mountpoint": "/data",
+            "status": "failed",
+            "error": "permission denied",
+        }]);
+        let failed = disks(&applied, Phase::Applied, false);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].title, "重新挂载失败 /data");
+        assert_eq!(
+            failed[0].details,
+            ["permission denied", "defaults → compress=zstd:3"]
         );
     }
 }
