@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "version": "0.1.0.r768.g72cfc0fc843a",
+  "version": "0.1.0.r770.gccc00892bb03",
   "pkgrel": 5,
-  "git_sha": "72cfc0fc843a44242ebd149eee49846d414f46b9",
-  "sha256": "347914424c8ee9e9c4a4a9a959992d272b5d708a5ada2ed3442d8170f1d39f6f",
-  "tag": "arch-master-72cfc0fc843a44242ebd149eee49846d414f46b9",
+  "git_sha": "ccc00892bb03e10c8ee8cf1316502adf45cc2e37",
+  "sha256": "aa3aa9075e77af501ba16427486cb8a8e82fb8c0d1f241d7a1deacf7b90dd96e",
+  "tag": "arch-master-ccc00892bb03e10c8ee8cf1316502adf45cc2e37",
   "arch": "x86_64",
   "capabilities": [
     "bundle-v1",
@@ -18,5 +18,5 @@
     "disks_fstab",
     "disks_directories"
   ],
-  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-72cfc0fc843a44242ebd149eee49846d414f46b9/dotm-0.1.0.r768.g72cfc0fc843a-5-x86_64.pkg.tar.zst"
+  "url": "https://github.com/xingjianxu/dotm/releases/download/arch-master-ccc00892bb03e10c8ee8cf1316502adf45cc2e37/dotm-0.1.0.r770.gccc00892bb03-5-x86_64.pkg.tar.zst"
 }
