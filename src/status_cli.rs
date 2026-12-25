@@ -332,20 +332,26 @@ fn render(out: &mut impl Write, ui: Output, host: &HostReport) -> io::Result<()>
         managed.disks_fstab,
         managed.login_shells
     )?;
-    let pending_tone =
-        if pending.withdrawals > 0 || pending.actions > 0 || pending.incomplete_intents > 0 {
-            Tone::Warn
-        } else {
-            Tone::Muted
-        };
+    let pending_tone = if pending.withdrawals > 0
+        || pending.actions > 0
+        || pending.incomplete_intents > 0
+        || pending.disk_directories > 0
+    {
+        Tone::Warn
+    } else {
+        Tone::Muted
+    };
     writeln!(
         out,
         "  {}",
         ui.paint(
             pending_tone,
             format!(
-                "待处理：撤回 {}，动作 {}，未完成事项 {}",
-                pending.withdrawals, pending.actions, pending.incomplete_intents
+                "待处理：撤回 {}，动作 {}，未完成事项 {}，磁盘目录 {}",
+                pending.withdrawals,
+                pending.actions,
+                pending.incomplete_intents,
+                pending.disk_directories
             )
         )
     )?;
@@ -360,6 +366,14 @@ fn render(out: &mut impl Write, ui: Output, host: &HostReport) -> io::Result<()>
             clean(action.account.as_deref().unwrap_or("")),
             clean(&action.status),
             path_label(&action.watched)
+        )?;
+    }
+    for task in &pending.disk_directory_details {
+        writeln!(
+            out,
+            "    磁盘目录 {}  {}",
+            path_label(&task.mountpoint),
+            clean(task.error.as_deref().unwrap_or("")),
         )?;
     }
     for failure in &report.latest_failures {

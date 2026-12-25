@@ -71,10 +71,14 @@ pub struct PendingCounts {
     pub withdrawals: u64,
     pub actions: u64,
     pub incomplete_intents: u64,
+    #[serde(default)]
+    pub disk_directories: u64,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub withdrawal_details: Vec<PathDetail>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub action_details: Vec<ActionDetail>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub disk_directory_details: Vec<DiskDirectoryDetail>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -90,6 +94,14 @@ pub struct ActionDetail {
     pub status: String,
     #[serde(flatten)]
     pub watched: PathDetail,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DiskDirectoryDetail {
+    #[serde(flatten)]
+    pub mountpoint: PathDetail,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -459,6 +471,7 @@ fn collect_status(
             "account_sudoers_files",
             "WHERE pending IS NOT NULL",
         )?;
+    snapshot.pending.disk_directories = count_table(connection, "pending_disk_directories", "")?;
     let has_actions = table_exists(connection, "pending_actions")?;
     if has_actions {
         let query = format!("SELECT COUNT(*) FROM ({})", actions::PENDING_ACTIONS_QUERY);
@@ -498,6 +511,22 @@ fn collect_status(
                         status: known_status(row.get(3)?)?,
                         watched,
                     })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
+        if snapshot.pending.disk_directories > 0 {
+            let mut query = connection.prepare(
+                "SELECT mountpoint, error FROM pending_disk_directories ORDER BY mountpoint LIMIT ?1",
+            )?;
+            snapshot.pending.disk_directory_details = query
+                .query_map([DETAIL_LIMIT], |row| {
+                    let mountpoint = path_detail(row.get(0)?, &sensitive);
+                    let error = if mountpoint.sensitive {
+                        None
+                    } else {
+                        row.get(1)?
+                    };
+                    Ok(DiskDirectoryDetail { mountpoint, error })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
         }

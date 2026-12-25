@@ -22,7 +22,9 @@ pub use cache::{
     lock_workspace_preview, lock_workspace_reader,
 };
 
-pub use disks::{DisksConfig, DisksDisk, DisksMount, DisksPartition};
+pub use disks::{
+    DirectoryIdentity, DisksConfig, DisksDirectory, DisksDisk, DisksMount, DisksPartition,
+};
 
 pub const MAX_BUNDLE_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
@@ -37,6 +39,7 @@ const MODULE_CAPABILITY: &str = "module_resource_resolution";
 const ACTION_CAPABILITY: &str = "action";
 const ACTION_ON_INSTALL_CAPABILITY: &str = "action_on_install";
 pub const DISKS_FSTAB_CAPABILITY: &str = "disks_fstab";
+pub const DISKS_DIRECTORIES_CAPABILITY: &str = "disks_directories";
 pub const BOOT_SYSTEMD_CAPABILITY: &str = "boot_systemd";
 pub const BOOT_KERNEL_PARAMS_MAX_BYTES: usize = 1536;
 const SYMLINK_VALIDATE_CAPABILITY: &str = "symlink_validate";
@@ -95,8 +98,13 @@ impl Manifest {
     fn is_current_format(&self) -> bool {
         (self.uses_secret_paths() || self.secret_items().next().is_none())
             && (self.format_version != FORMAT_VERSION
-                || required_capabilities(&self.declarations, self.age_recipient.is_some(), false)
-                    .is_empty())
+                || required_capabilities(
+                    &self.declarations,
+                    self.age_recipient.is_some(),
+                    false,
+                    false,
+                )
+                .is_empty())
     }
 
     fn uses_secret_paths(&self) -> bool {
@@ -294,6 +302,7 @@ fn required_capabilities<C: HasSecretFormat>(
     declarations: &[Declaration<C>],
     has_age_key: bool,
     has_secret_paths: bool,
+    has_disk_directories: bool,
 ) -> Vec<String> {
     let declared = |kind| {
         declarations
@@ -327,6 +336,7 @@ fn required_capabilities<C: HasSecretFormat>(
             })
             .then_some(ACTION_ON_INSTALL_CAPABILITY),
         declared("boot").then_some(BOOT_SYSTEMD_CAPABILITY),
+        has_disk_directories.then_some(DISKS_DIRECTORIES_CAPABILITY),
         declared("disks").then_some(DISKS_FSTAB_CAPABILITY),
         declared(ENV_CAPABILITY).then_some(ENV_CAPABILITY),
         declarations
@@ -910,7 +920,8 @@ fn prepare_bundle(
         read_boot_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?,
         &packages,
     )?;
-    disks::read_disks_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?;
+    let disks =
+        disks::read_disks_config(&evaluation.host, &evaluation.declarations).map_err(invalid)?;
     validate_sysusers(&evaluation.declarations)?;
     validate_account_sudoers(&evaluation.declarations, &packages)?;
     validate_package_configs(&evaluation.declarations)?;
@@ -919,6 +930,7 @@ fn prepare_bundle(
         &evaluation.declarations,
         authorized.recipient.is_some(),
         !authorized.items.is_empty(),
+        disks.as_ref().is_some_and(DisksConfig::uses_directories),
     );
     let default_user = if required_capabilities
         .iter()
@@ -1347,7 +1359,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     }
     let packages = Declarations::read(&manifest.declarations).map_err(invalid)?;
     validate_boot_packages(manifest.boot_config().map_err(invalid)?, &packages)?;
-    manifest.disks_config().map_err(invalid)?;
+    let disks = manifest.disks_config().map_err(invalid)?;
     validate_sysusers(&manifest.declarations)?;
     validate_account_sudoers(&manifest.declarations, &packages)?;
     validate_package_configs(&manifest.declarations)?;
@@ -1355,6 +1367,7 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
         &manifest.declarations,
         manifest.age_recipient.is_some(),
         manifest.uses_secret_paths() && manifest.secret_items().next().is_some(),
+        disks.as_ref().is_some_and(DisksConfig::uses_directories),
     );
     let valid = match manifest.format_version {
         FORMAT_VERSION => {

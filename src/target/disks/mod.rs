@@ -1,4 +1,6 @@
 mod binding;
+mod directories;
+pub(crate) mod first_boot;
 mod fstab;
 mod mount;
 
@@ -15,6 +17,9 @@ use crate::bundle::{DisksConfig, DisksDisk, DisksPartition};
 
 use self::binding::{Binding, LiveProbe, Partition};
 pub use self::binding::{DiskProvisionBinding, DiskProvisionPartition};
+pub(crate) use self::directories::{
+    DirectoryPlan, DiskDirectoryTask, apply_pending_disk_directories,
+};
 pub(crate) use self::mount::Activation;
 use self::mount::LiveMounts;
 
@@ -154,10 +159,27 @@ pub struct DiskReport<'a> {
     notices: &'a [String],
     kept: &'a [String],
     removed: &'a [String],
+    #[serde(skip_serializing_if = "<[directories::DirectoryReport]>::is_empty")]
+    directories: &'a [directories::DirectoryReport],
+}
+
+impl<'a> DiskReport<'a> {
+    pub(super) fn installation(plan: &'a DirectoryPlan) -> Option<Self> {
+        (!plan.reports.is_empty()).then_some(Self {
+            withdrawing: false,
+            activations: &[],
+            remounts: &[],
+            remount_results: &[],
+            notices: &[],
+            kept: &[],
+            removed: &[],
+            directories: &plan.reports,
+        })
+    }
 }
 
 impl DisksPlan {
-    pub(super) fn report(&self) -> DiskReport<'_> {
+    pub(super) fn report<'a>(&'a self, plan: &'a DirectoryPlan) -> DiskReport<'a> {
         DiskReport {
             withdrawing: self.withdrawing,
             activations: &self.starts,
@@ -166,7 +188,17 @@ impl DisksPlan {
             notices: &self.notices,
             kept: &self.kept,
             removed: &self.removed,
+            directories: &plan.reports,
         }
+    }
+
+    pub(super) fn directory_plan(&self) -> io::Result<DirectoryPlan> {
+        let Some(config) = &self.config else {
+            return Ok(DirectoryPlan::default());
+        };
+        let directories = DirectoryPlan::from_layout(config, &self.expected, false)?;
+        directories.check_other_mounts(&self.external_mountpoints, &self.planned_native_units)?;
+        Ok(directories)
     }
 
     pub(crate) fn verify(&self) -> io::Result<()> {
@@ -384,7 +416,10 @@ pub(crate) fn read_fstab() -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-pub(crate) fn installed_entries(config: &DisksConfig, host: &str) -> io::Result<Vec<ManagedEntry>> {
+pub(crate) fn installed_entries(
+    config: &DisksConfig,
+    host: &str,
+) -> io::Result<(Vec<ManagedEntry>, DirectoryPlan)> {
     let binding = binding::read_binding(host)?
         .ok_or_else(|| invalid("disk installation binding is missing"))?;
     let expected = layout(config, Some(&binding), |disk, partition, bound| {
@@ -407,7 +442,9 @@ pub(crate) fn installed_entries(config: &DisksConfig, host: &str) -> io::Result<
     })?;
     let original = read_fstab()?;
     let existing = as_fstab_text(original.as_deref())?;
-    fstab::installed_ownership(existing, &expected)
+    let entries = fstab::installed_ownership(existing, &expected)?;
+    let directories = DirectoryPlan::from_layout(config, &expected, true)?;
+    Ok((entries, directories))
 }
 
 fn canonical_device_path(source: &str) -> Option<String> {
@@ -616,6 +653,7 @@ mod tests {
                         path: Some("/boot".into()),
                         subvol: None,
                         options: vec!["umask=0000".into()],
+                        directories: Vec::new(),
                     }],
                 }],
             }],

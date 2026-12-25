@@ -692,6 +692,44 @@ fn disks(disk: &Value, phase: Phase, succeeded: bool) -> Vec<Row> {
             rows.push(row);
         }
     }
+    for directory in items(&disk["directories"]) {
+        let path = clean(string(&directory["path"], ""));
+        let (mark, title) = match directory["status"].as_str() {
+            Some("applied") => (Mark::Success, format!("已配置磁盘目录 {path}")),
+            Some("mount_pending") => (Mark::Pending, format!("挂载后检查磁盘目录 {path}")),
+            Some("remount_pending") => (
+                Mark::Pending,
+                format!("重新挂载为可写后配置磁盘目录 {path}"),
+            ),
+            Some("identity_pending") => (Mark::Pending, format!("账号就绪后检查磁盘目录 {path}")),
+            Some("first_boot_pending") => (Mark::Pending, format!("首次启动后配置磁盘目录 {path}")),
+            _ => (Mark::Update, format!("配置磁盘目录 {path}")),
+        };
+        let mut row = Row::new(mark, title);
+        for diff in items(&directory["diff"]) {
+            if let Some(attribute) = diff["attribute"].as_str() {
+                row.details.push(resource_difference(
+                    attribute,
+                    &diff["before"],
+                    &diff["after"],
+                    false,
+                ));
+            }
+        }
+        if mark == Mark::Pending {
+            for attribute in ["mode", "owner", "group"] {
+                if !directory[attribute].is_null() {
+                    row.details.push(resource_difference(
+                        attribute,
+                        &Value::Null,
+                        &directory[attribute],
+                        false,
+                    ));
+                }
+            }
+        }
+        rows.push(row);
+    }
     for (key, label) in [("kept", "保留系统盘条目"), ("removed", "移除受管条目")] {
         for entry in items(&disk[key]).iter().filter_map(Value::as_str) {
             rows.push(Row::new(Mark::Update, format!("{label} {}", clean(entry))));

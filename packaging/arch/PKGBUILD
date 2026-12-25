@@ -75,6 +75,8 @@ package() {
         "$pkgdir/usr/lib/systemd/system/dotm.socket"
     install -Dm644 "$startdir/dotm.service" \
         "$pkgdir/usr/lib/systemd/system/dotm.service"
+    install -Dm644 "$startdir/dotm-disk-directories.service" \
+        "$pkgdir/usr/lib/systemd/system/dotm-disk-directories.service"
     install -Dm644 "$startdir/50-dotm.preset" \
         "$pkgdir/usr/lib/systemd/system-preset/50-dotm.preset"
     install -Dm644 "$startdir/daemon-preset.hook" \

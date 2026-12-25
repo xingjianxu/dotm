@@ -552,7 +552,7 @@ pub(super) fn validate(path: &Path, starts: &[Activation]) -> io::Result<()> {
     )))
 }
 
-fn findmnt() -> Command {
+pub(super) fn findmnt() -> Command {
     let mut command = Command::new(FINDMNT);
     command
         .env_clear()

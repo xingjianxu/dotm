@@ -1480,6 +1480,35 @@ fn ensure_current(file: &File, expected: &FileStat) -> io::Result<()> {
     Ok(())
 }
 
+/// Publish a private directory at a missing path on the already verified mount.
+pub(crate) fn create_disk_directory(
+    parent: &File,
+    name: &OsStr,
+    verify: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<File> {
+    let mut staged = Staged::prepare(parent, &DesiredKind::Directory)?;
+    let stat = fstat(&staged.file)?;
+    if stat.st_mode & 0o077 != 0 {
+        return Err(conflict("temporary directory is not private"));
+    }
+    verify(&staged.file)?;
+    set_directory_attributes(&staged.file, Some(0o755), Some(0), Some(0))?;
+    let synced_parent = readable_parent(parent)?;
+    synced_parent.sync_all()?;
+    staged.publish(name, None, None)?;
+    synced_parent.sync_all()?;
+    staged.file.try_clone()
+}
+
+pub(crate) fn set_directory_attributes(
+    file: &File,
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> io::Result<()> {
+    set_attributes(file, Attributes { mode, uid, gid })
+}
+
 fn set_attributes(file: &File, attrs: Attributes) -> io::Result<()> {
     let stat = fstat(file)?;
     let owner = attrs

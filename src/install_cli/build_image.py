@@ -29,6 +29,7 @@ ROOT_X86_64_GUID = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709"
 REPART_DIR = "/etc/repart.d"
 REPART_DROPIN_DIR = "/etc/systemd/system/systemd-repart.service.d"
 REPART_DROPIN = f"{REPART_DROPIN_DIR}/10-dotm-order.conf"
+DISK_DIRECTORIES_SERVICE = "dotm-disk-directories.service"
 FS_LABEL_BYTES = {"xfs": 12, "ext4": 16, "btrfs": 255, "vfat": 11, "swap": 15}
 SYSTEM_MOUNT_PREFIXES = (
     "/etc",
@@ -701,6 +702,14 @@ def run_install_apply(description, root, install_id, bundle_path, bundle_sha, st
     err_out.unlink(missing_ok=True)
 
 
+def enable_disk_directories(description, root):
+    pending = run(["python3", "-I", description / "install_state.py", "disk-directories", root],
+                  capture=True).strip()
+    require(pending in {"0", "1"}, "无法确认镜像延迟分区目录任务")
+    if pending == "1":
+        run(["systemctl", f"--root={root}", "enable", DISK_DIRECTORIES_SERVICE])
+
+
 def build_image(args):
     def _handle_signal(signum, _frame):
         raise SystemExit(128 + signum)
@@ -832,6 +841,8 @@ def build_image(args):
         install_id = run(["python3", "-I", description / "installer.py", "id"], capture=True).strip()
         bundle_sha = install["bundle_sha256"]
         run_install_apply(description, root_dir, install_id, description / "bundle.tar.zst", bundle_sha, state_dir)
+        if plan["has_deferred_extras"]:
+            enable_disk_directories(description, root_dir)
 
         if login_mode == "initial":
             init_pw = description / "initial-password"

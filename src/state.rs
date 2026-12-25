@@ -18,6 +18,7 @@ use crate::target::ResourceKind;
 
 mod actions;
 mod apply;
+mod disk_directories;
 pub(crate) mod disks;
 pub(crate) mod inspect;
 mod installation;

@@ -23,18 +23,19 @@ use zeroize::Zeroizing;
 
 use super::BuildImageArgs;
 use super::generate::{
-    DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, bash, boot_query, check_inputs,
-    check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
-    default_esp_masks, file_sha256, lock_publication, native_arch, normalize_arch_mirror,
-    prepare_resources, recheck_evaluators, recheck_repository, record_repository,
-    replaceable_output, report_bundle_error, repository_identity, requirements, secret_blobs,
-    set_boot_options, validate_repository, write_json,
+    DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, SYSTEM_UNIT_ROOTS, bash, boot_query,
+    check_inputs, check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
+    default_esp_masks, file_sha256, installation_layout_json, lock_publication, native_arch,
+    normalize_arch_mirror, prepare_resources, recheck_evaluators, recheck_repository,
+    record_repository, replaceable_output, report_bundle_error, repository_identity, requirements,
+    secret_blobs, set_boot_options, validate_repository, write_json,
 };
 use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
 use crate::runtime::RuntimeContext;
 
 const BUILD_IMAGE_PY: &str = "src/install_cli/build_image.py";
+const DISK_DIRECTORIES_UNIT: &str = "dotm-disk-directories.service";
 const EXTRA_OWNED: &[(&str, &str)] = &[
     ("/etc/repart.d/", "systemd-repart image configuration"),
     (
@@ -215,7 +216,14 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
             let secret_stage = create_sensitive_tempdir()?;
             let description = secret_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
-            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            stage_description(
+                &description,
+                &mut scripts,
+                layout,
+                &install,
+                &built.verified,
+                &built.bytes,
+            )?;
             copy_repository(&repository_archive, &description)?;
             let boot_packages = validate_description(
                 &description,
@@ -292,7 +300,14 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
                 .tempdir()?;
             let description = client_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
-            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            stage_description(
+                &description,
+                &mut scripts,
+                layout,
+                &install,
+                &built.verified,
+                &built.bytes,
+            )?;
             copy_repository(&repository_archive, &description)?;
             let _boot_packages = validate_description(
                 &description,
@@ -652,7 +667,14 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
     install["dotm_channel"] = json!(&request.channel);
 
     let mut scripts = ScriptSources::default();
-    stage_description(&description, &mut scripts, &layout, &install, &bundle_bytes)?;
+    stage_description(
+        &description,
+        &mut scripts,
+        &layout,
+        &install,
+        &verified,
+        &bundle_bytes,
+    )?;
     let boot_packages =
         validate_description(&description, &verified, &layout, "disk layout declaration")?;
 
@@ -770,6 +792,7 @@ fn stage_description(
     scripts: &mut ScriptSources,
     layout: &Layout,
     install: &Value,
+    verified: &VerifiedBundle,
     bundle_bytes: &[u8],
 ) -> io::Result<()> {
     for (name, path) in MODULES {
@@ -779,8 +802,7 @@ fn stage_description(
     create_staged_file(&description.join("build_image.py"))?
         .write_all(scripts.read(BUILD_IMAGE_PY)?.as_bytes())?;
 
-    let mut layout_json = serde_json::to_value(layout)?;
-    layout_json["schema"] = json!(1);
+    let layout_json = installation_layout_json(layout, verified)?;
     write_json(&description.join("layout.json"), &layout_json)?;
     write_json(&description.join("install.json"), install)?;
     create_staged_file(&description.join("bundle.tar.zst"))?.write_all(bundle_bytes)?;
@@ -822,14 +844,47 @@ fn validate_description(
 
     let boot_packages = boot_query(description, "boot_packages")?;
     let protected_paths = boot_query(description, "boot_paths")?;
-    check_resource_conflicts(
-        verified,
-        layout,
-        &protected_paths,
-        layout_source,
-        EXTRA_OWNED,
-    )?;
+    let pending_directory_mounts = deferred_directory_mounts(verified, layout)?;
+    let mut unit_paths = Vec::new();
+    if pending_directory_mounts {
+        for root in SYSTEM_UNIT_ROOTS {
+            unit_paths.push(format!("{root}/{DISK_DIRECTORIES_UNIT}"));
+            unit_paths.push(format!("{root}/{DISK_DIRECTORIES_UNIT}.d/"));
+        }
+        unit_paths.push(format!(
+            "/etc/systemd/system/multi-user.target.wants/{DISK_DIRECTORIES_UNIT}"
+        ));
+    }
+    let owned: Vec<_> = EXTRA_OWNED
+        .iter()
+        .copied()
+        .chain(
+            unit_paths
+                .iter()
+                .map(|path| (path.as_str(), "image disk directory initialization")),
+        )
+        .collect();
+    check_resource_conflicts(verified, layout, &protected_paths, layout_source, &owned)?;
     Ok(boot_packages)
+}
+
+fn deferred_directory_mounts(bundle: &VerifiedBundle, layout: &Layout) -> io::Result<bool> {
+    let disks = bundle.manifest.disks_config().map_err(io::Error::other)?;
+    Ok(disks.is_some_and(|config| {
+        config
+            .disks
+            .iter()
+            .flat_map(|disk| &disk.partitions)
+            .flat_map(|partition| &partition.mounts)
+            .any(|mount| {
+                !mount.directories.is_empty()
+                    && mount.path.as_deref().is_some_and(|path| {
+                        layout.mounts.iter().any(|image_mount| {
+                            image_mount.path == path && layout.partitions[image_mount.part].num > 2
+                        })
+                    })
+            })
+    }))
 }
 
 fn collect_initial_password_if_needed(

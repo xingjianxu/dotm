@@ -115,6 +115,14 @@ end
 
 修改已挂载受管文件系统的挂载选项时，交互终端会列出受影响挂载点与选项差异并询问是否重新挂载。确认后在新配置写入并重载完成后执行 remount 并核对实际挂载状态；选择跳过、无交互终端未传开关，或传入 `--remount=never` 时保留持久配置并提示待重新挂载的挂载点。自动化场景可用 `--remount=always` 或 `--remount=never` 跳过询问。设备来源、文件系统类型或 Btrfs 子卷变更时需要单独处理。移除数据盘声明会清除受管条目，当前挂载可由操作员手动卸载。撤回整个磁盘声明时，系统盘行和手工行会保留。详细规则见[磁盘规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#daily-fstab)。
 
+## 在挂载后创建目录 {#disk-directories}
+
+在手写 ext4、XFS 或 Btrfs 挂载块内使用 `directory`。路径 `"."` 表示挂载后可见的文件系统根目录，其他相对路径表示挂载点下的目录。Btrfs 多子卷布局把 `directory` 写在对应的 `subvolume` 块内。
+
+<!--@include: ../spec/disks.md#disk-directories-example-->
+
+一次 `dotm apply` 便可挂载已格式化的盘、设置根目录属性并创建子目录。未挂载时，`plan` 会列出挂载后待检查的目录。挂载成功后，每次应用会修正显式声明的权限和归属。已有数据以及撤回声明后的目录都会保留。需要分区和格式化时，先单独执行整盘初始化。目录声明也适用于完整安装和裸盘镜像的延迟分区首启。详见[挂载后的目录规则](https://github.com/xingjianxu/dotm/blob/master/docs/spec/disks.md#disk-directories)。
+
 ## 在本机分区和格式化 {#local-provision}
 
 在待操作的 Arch 主机上进入配置工作区。`--host lab` 选择该工作区的逻辑主机。下例假设 `archive` 声明了 `device: :runtime`。请用核对后的整盘设备路径替换示例中的 `/dev/vdb`。固定设备路径盘省略 `--device`。

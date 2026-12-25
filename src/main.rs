@@ -44,22 +44,23 @@ fn run() -> io::Result<u8> {
     if matches!(cli.command, Command::Update) {
         return run_update();
     }
-    let internal = match &cli.command {
+    let internal = matches!(
+        &cli.command,
         Command::Target(_)
-        | Command::Inspect { .. }
-        | Command::SyncRead { .. }
-        | Command::InitializeState
-        | Command::Daemon
-        | Command::BuildImage { .. }
-        | Command::DiskProvision
-        | Command::ReloadDaemon
-        | Command::InstallApply { .. }
-        | Command::Complete {
-            kind: completion_cli::Kind::Syntax,
-        }
-        | Command::ActionEnvExec(_) => true,
-        _ => false,
-    };
+            | Command::Inspect { .. }
+            | Command::SyncRead { .. }
+            | Command::InitializeState
+            | Command::Daemon
+            | Command::BuildImage { .. }
+            | Command::DiskProvision
+            | Command::InitializeDiskDirectories
+            | Command::ReloadDaemon
+            | Command::InstallApply { .. }
+            | Command::Complete {
+                kind: completion_cli::Kind::Syntax,
+            }
+            | Command::ActionEnvExec(_)
+    );
     let color = cli.global.color.unwrap_or_default();
     let ctx = match RuntimeContext::resolve(cli.global, internal) {
         Ok(ctx) => ctx,
@@ -116,6 +117,7 @@ fn run() -> io::Result<u8> {
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
         Command::BuildImage { output } => install_cli::serve_build_image(output),
         Command::DiskProvision => disk_cli::serve_provision(),
+        Command::InitializeDiskDirectories => dotm::target::run_disk_directory_initialization(),
         Command::ReloadDaemon => reload_daemon(),
         Command::InstallApply { .. } => plan_cli::install(),
         Command::ActionEnvExec(options) => options.run(true),

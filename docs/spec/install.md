@@ -71,7 +71,7 @@ Git 工作区在根 `.gitignore` 中约定添加 `/.current/`。两类工作区�
 
 清盘前核对本地登录。选择声明了有效本地密码、未锁定且 Shell 允许登录的账户，在控制终端输入 `y` 确认。优先选择具备该条件的 root，其次按账号名排序。没有配置密码的合格账户可现场设置初始密码，口令只通过控制终端输入两遍，对显式锁定或禁止登录的账户不作变更。初始密码在配置应用后写入并复核。预检、登录确认和全部逐盘确认通过后开始写盘。
 
-目标系统经 R1 的已验签 `pacman --root` 完整本地事务落盘。D2 快照配置复用事务已装软件，B1 绑定实际设备和文件系统 UUID 并通过 `arch-chroot` 生成和验证引导。chroot 内的 `__install-apply` 使用同一已验证配置包和安装 ID 完成应用。实时服务操作留待系统正常开机行为，部署在安装中完成。读取最终 fstab、目标登录记录与引导产物，在卸载本轮挂载后提示移除介质并手动重启。
+目标系统经 R1 的已验签 `pacman --root` 完整本地事务落盘。D2 快照配置复用事务已装软件，B1 绑定实际设备和文件系统 UUID 并通过 `arch-chroot` 生成和验证引导。chroot 内的 `__install-apply` 使用同一已验证配置包和安装 ID 完成应用。实时服务操作留待系统正常开机行为，部署在安装中完成。读取最终 fstab、目标登录记录与引导产物，在卸载本轮挂载后提示移除介质并手动重启。 若磁盘挂载点承载安装器写入的系统路径或下级挂载，挂载块中的 `directory "."` 必须保持 root 所有且不给组或其他用户写权限。安装器可在核验独立数据挂载后接受声明的属主和权限。
 
 LiveCD 安装器在已核验目标挂载上生成并复核带 dotm 围栏的 fstab。它在 `root:root 0755` 的 `/var/lib/dotm/` 下原子写入 `root:root 0600` 的 `disk-binding.json`。绑定格式为 `schema: 1`，包含 `host` 和 `partitions`。每项记录 `disk`、`partition`、`fs`、`uuid` 和 `partuuid`。内部安装应用只登记已有的 fstab 归属，后续由[日常挂载管理](disks.md#daily-fstab)维护。
 
@@ -108,6 +108,7 @@ LiveCD 安装器在已核验目标挂载上生成并复核带 dotm 围栏的 fst
 - **布局范围**：首版仅支持单块 GPT 磁盘布局，要求 1 号分区为固定容量的 FAT32 ESP（挂载 `/boot`）、2 号分区为 Linux 根分区（`btrfs`、`xfs` 或 `ext4`），支持 Btrfs 子卷、Snapper 及位于根分区之后（分区号 `> 2`）的声明附加分区；多盘、MBR、非 `(1, 2)` 的 ESP/根分区顺序、ESP `:remaining`、同时将根和附加分区设为 `:remaining`、同一非 swap 附加分区声明多个挂载点，以及将系统关键路径（`/etc`、`/usr`、`/var`、`/boot`、`/dev`、`/proc`、`/run`、`/sys`、`/tmp`、`/bin`、`/sbin`、`/lib`、`/lib64` 及其子路径）声明为延迟附加分区的布局在准备资源前拒绝。
 - **分区与扩容**：镜像内仅创建最小适配容量的 ESP 与根分区（根分区使用 GPT x86-64 root 类型 GUID `4f68bce3-e8cd-4db1-96e7-fbcaf984b709`）。首次启动复用 Arch 原生启用的 `systemd-repart.service`（不改动默认 `mkinitcpio` 钩子），按 `/etc/repart.d/20-root.conf`（`GrowFileSystem=yes`）自动将 GPT 备用头迁移到盘尾并扩容根分区，同时在 `/etc/fstab` 的 `/` 条目附加 `x-systemd.growfs` 触发 `systemd-growfs-root.service` 在线扩容根文件系统。声明的附加分区写入 `/etc/repart.d/30-*.conf`，使用 `PARTUUID` 与 `/etc/fstab` 对齐；已挂载的非 swap 附加分区（如 `/home`）额外写入 `CopyFiles=<挂载路径>:/`，在首启创建新分区时迁移构建期落盘数据，避免空白分区遮盖文件。镜像发布前会为这类挂载补齐尚不存在的来源目录，并保留已有目录内容与权限。同时附加 `/etc/systemd/system/systemd-repart.service.d/10-dotm-order.conf` 确保在 `local-fs-pre.target` 和 `swap.target` 前完成创建与格式化。
 - **磁盘绑定**：镜像中的 ESP 与根分区记录实际 UUID 和 PARTUUID。首启延迟创建的分区记录由 repart 采用的 PARTUUID，并暂时留空文件系统 UUID。日常应用在首启后按实际设备解析 UUID。
+- LiveCD 的安装应用与镜像构建都在目标账号就绪后为已挂载分区处理 `directory`。镜像将延迟分区的目录任务记录到目标状态库。在首次启动时，`dotm-disk-directories.service` 等待本地文件系统，然后依照原绑定核对 PARTUUID、文件系统和挂载位置。执行失败时记录原因，每隔 30 秒重试，单次启动最多尝试三次。任务失败不阻止正常启动，待处理记录可在下次启动或正常 `dotm apply` 时收敛。
 - **引导与 NVRAM**：调用 `boot.py install/verify --no-variables` 安装 `systemd-boot`、`EFI/BOOT/BOOTX64.EFI` 回退文件及启动项，避免改动构建机自身的 UEFI NVRAM。
 - **私钥与登录**：工作区存在公钥且未传 `--no-identities` 时，默认与 `dotm installer script` 一致将私钥以 `root:root 0600` 写入镜像内 `/etc/dotm/.current/age.txt` 并给出安全提示；传 `--no-identities` 时跳过私钥写入，但配置若引用敏感密文则报错拒绝。若配置中不存在已设密码的可登录账户，经 `dotm.sock` 构建时先由客户端通过 `installer.py login-plan` 预判并在控制终端两次采集密码生成 sha512-crypt 哈希行随流传入，服务端校验文件属主、权限、账号与哈希格式后写入并复核；`root` 直跑且无预置哈希时直接在控制终端交互设置。
 - **冲突保留路径**：额外保留 `/etc/repart.d/` 和 `/etc/systemd/system/systemd-repart.service.d/`，避免主机声明与其冲突。

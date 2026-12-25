@@ -11,7 +11,8 @@ use std::process::{Command, Stdio};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{
     self, ACCOUNT_SUDOERS, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError,
-    DISKS_FSTAB_CAPABILITY, InstallationBundle, VerifiedBundle,
+    DISKS_DIRECTORIES_CAPABILITY, DISKS_FSTAB_CAPABILITY, DirectoryIdentity, InstallationBundle,
+    VerifiedBundle,
 };
 use dotm::config::SYSTEM_WORKSPACE;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
@@ -197,8 +198,7 @@ pub(super) fn run(options: InstallArgs, ctx: &RuntimeContext) -> io::Result<u8> 
         create_staged_file(&description.join(name))?.write_all(source.as_bytes())?;
     }
     let preflight = scripts.read(PREFLIGHT)?;
-    let mut layout_json = serde_json::to_value(layout)?;
-    layout_json["schema"] = json!(1);
+    let layout_json = installation_layout_json(layout, &built.verified)?;
     let layout_path = description.join("layout.json");
     write_json(&layout_path, &layout_json)?;
     checked(
@@ -583,6 +583,58 @@ pub(super) fn boot_query(description: &Path, operation: &str) -> io::Result<Vec<
     serde_json::from_slice(&result.stdout).map_err(io::Error::other)
 }
 
+pub(super) fn installation_layout_json(
+    layout: &Layout,
+    bundle: &VerifiedBundle,
+) -> io::Result<Value> {
+    let mut json = serde_json::to_value(layout)?;
+    json["schema"] = json!(1);
+    let Some(disks) = bundle.manifest.disks_config().map_err(io::Error::other)? else {
+        return Ok(json);
+    };
+    let mut mutable_mount_roots = BTreeSet::new();
+    for mount in disks
+        .disks
+        .iter()
+        .flat_map(|disk| &disk.partitions)
+        .flat_map(|partition| &partition.mounts)
+    {
+        let mutable = mount.directories.iter().any(|directory| {
+            directory.path == "."
+                && (directory.mode.is_some_and(|mode| mode & 0o022 != 0)
+                    || directory.owner.as_ref().is_some_and(|owner| match owner {
+                        DirectoryIdentity::Name(name) => name != "root",
+                        DirectoryIdentity::Id(uid) => *uid != 0,
+                    }))
+        });
+        if mutable {
+            let row = layout
+                .mounts
+                .iter()
+                .position(|actual| mount.path.as_deref() == Some(actual.path.as_str()))
+                .ok_or_else(|| {
+                    io::Error::other(format!(
+                        "无法从安装布局确认目录声明对应的挂载点 {:?}",
+                        mount.path
+                    ))
+                })?;
+            mutable_mount_roots.insert(row);
+        }
+    }
+    if !mutable_mount_roots.is_empty() {
+        json["mutable_mount_roots"] = json!(mutable_mount_roots);
+    }
+    Ok(json)
+}
+
+pub(super) const SYSTEM_UNIT_ROOTS: &[&str] = &[
+    "/etc/systemd/system",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+    "/run/systemd/system",
+];
+
 pub(super) fn check_resource_conflicts(
     bundle: &VerifiedBundle,
     layout: &Layout,
@@ -628,13 +680,6 @@ pub(super) fn check_resource_conflicts(
             "account sudo rules",
         );
     }
-    let unit_roots = [
-        "/etc/systemd/system",
-        "/usr/local/lib/systemd/system",
-        "/usr/lib/systemd/system",
-        "/lib/systemd/system",
-        "/run/systemd/system",
-    ];
     for mount in layout.mounts.iter().filter(|mount| mount.path != "none") {
         if Path::new(&mount.path).starts_with(SYSTEM_WORKSPACE) {
             return Err(io::Error::other(format!(
@@ -643,7 +688,7 @@ pub(super) fn check_resource_conflicts(
             )));
         }
         let name = dotm::build::systemd_path_escape(&mount.path);
-        for unit_root in unit_roots {
+        for unit_root in SYSTEM_UNIT_ROOTS {
             for suffix in ["mount", "automount"] {
                 owned.insert(format!("{unit_root}/{name}.{suffix}"), layout_source);
                 owned.insert(format!("{unit_root}/{name}.{suffix}.d/"), layout_source);
@@ -674,6 +719,18 @@ pub(super) fn check_resource_conflicts(
         }) else {
             continue;
         };
+        if declaration.kind == "systemd_unit"
+            && declaration.attributes.get("scope").and_then(Value::as_str) == Some("system")
+            && declaration.attributes.contains_key("enabled")
+            && let Some((reserved, owner)) = extra_owned
+                .iter()
+                .find(|(reserved, _)| *reserved == format!("/etc/systemd/system/{name}"))
+        {
+            return Err(io::Error::other(format!(
+                "installation path conflict: unit {name} declared at {}:{} controls {reserved} from {owner}",
+                declaration.source.path, declaration.source.line
+            )));
+        }
         let paths = match declaration.kind.as_str() {
             "file" | "symlink" | "directory" if name.starts_with('/') => vec![name.into()],
             "systemd_sysuser" => vec![format!("/etc/sysusers.d/dotm-{name}.conf")],
@@ -1040,6 +1097,7 @@ pub(super) fn requirements(
         BOOT_SYSTEMD_CAPABILITY,
         ACCOUNT_SUDOERS,
         DISKS_FSTAB_CAPABILITY,
+        DISKS_DIRECTORIES_CAPABILITY,
     ] {
         if bundle
             .manifest
@@ -1676,6 +1734,29 @@ mod tests {
             mount_error.contains("/etc/systemd/system/home.mount.d/60-dotm-environment.conf"),
             "{mount_error}"
         );
+
+        built.verified.manifest.declarations[index]
+            .attributes
+            .insert("enabled".to_owned(), json!(false));
+        built.verified.manifest.declarations[index].arguments =
+            vec![json!("dotm-disk-directories.service")];
+        let protected_unit = (
+            "/etc/systemd/system/dotm-disk-directories.service",
+            "image disk directory initialization",
+        );
+        let service_error = check_resource_conflicts(
+            &built.verified,
+            &evaluated.layout,
+            &[],
+            evaluated.layout_source.as_deref().unwrap(),
+            &[protected_unit],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(service_error.contains(protected_unit.0), "{service_error}");
+        built.verified.manifest.declarations[index]
+            .attributes
+            .remove("enabled");
 
         // System-scoped systemd_unit without environment does not conflict.
         built.verified.manifest.declarations[index]

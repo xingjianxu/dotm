@@ -733,9 +733,11 @@ install_run() {
     if ((INSTALL_LEVEL < 1)); then install_checkpoint 1 || return; fi
 
     install_stage mount || return
+    local mutable_mount_roots
+    mutable_mount_roots=$(jq -er '.mutable_mount_roots // [] | join(" ")' "$INSTALL_DIR/layout.json") || return
     check_install_root "$INSTALL_ROOT" 0
     verify_layout
-    apply_mounts "$INSTALL_ROOT"
+    apply_mounts "$INSTALL_ROOT" "$mutable_mount_roots"
     # apply_mounts clears its rollback list on success. The target was
     # checked empty before this run, so all declared mounts are ours.
     for mount in "${!M_PATH[@]}"; do
@@ -780,7 +782,7 @@ install_run() {
     fi
     install_stage verify || return
     install_target_state verify || return
-    ensure_existing_mounts "$INSTALL_ROOT" 1
+    ensure_existing_mounts "$INSTALL_ROOT" 1 "$mutable_mount_roots"
     install_metadata fstab "$INSTALL_ROOT" "$INSTALL_DIR/fstab.expected" verify || return
     install_disk_binding verify || return
     install_metadata login-verify "$INSTALL_ROOT" "$INSTALL_LOGIN_ACCOUNT" || return

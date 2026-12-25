@@ -89,6 +89,34 @@ end
 
 常用挂载选项有 `ro`、`rw`、`noatime`、`relatime`、`strictatime`、`nodev`、`nosuid`、`noexec`。Btrfs 支持 `compress=` 或 `compress-force=`（zstd、zlib 或 lzo）、`discard`、`discard=async`、`discard=sync`、`space_cache=v2`、`ssd`、`nossd`。XFS、ext4 支持 `discard`。FAT 支持八进制 `umask=`、`fmask=`、`dmask=`。同类选项只选一个，例如 `ro` 和 `rw`。启用 Snapper 的源必须可写。
 
+<a id="disk-directories"></a>
+
+### 挂载后的目录
+
+手写布局可在带 `mountpoint:` 的 ext4、XFS 或 Btrfs `filesystem` 块内声明目录。使用多个 Btrfs 子卷时，将目录写在所属的 `subvolume` 块内。
+
+<!-- #region disk-directories-example -->
+
+```ruby
+disk :archive, device: :runtime do
+  gpt do
+    partition :data, size: :remaining do
+      filesystem :ext4, label: "ARCHIVE", mountpoint: "/srv/archive" do
+        directory ".", owner: "root", group: "users", mode: 0o750
+        directory "projects", owner: "alice", group: "users", mode: 0o750
+        directory "backups/private", owner: "root", group: "root", mode: 0o700
+      end
+    end
+  end
+end
+```
+
+<!-- #endregion disk-directories-example -->
+
+`directory "."` 管理挂载后可见的文件系统或子卷根目录。其他目录写成相对于该挂载点的规范路径，如 `backups/private`。目录声明沿用普通 `directory` 的 `mode:`、`owner:` 和 `group:`，允许使用账号及组名或数字 UID/GID。dotm 在目标端解析名称。缺失的目录及中间目录以 `root:root 0755` 为默认值。已有目录只更新显式声明的属性。撤回声明后保留现有目录、属性及内容。
+
+每个目录只能声明一次，并须位于所属文件系统内。dotm 拒绝穿越其他挂载点或符号链接，以及和普通资源重复管理同一路径。各 Snapper 存储路径由 Snapper 管理。目录声明仅用于可写挂载，适用于手写分区和子卷。
+
 <a id="daily-fstab"></a>
 
 ## 日常挂载管理
@@ -106,6 +134,8 @@ end
 dotm 以 `# BEGIN dotm managed disks` 和 `# END dotm managed disks` 为边界，保留区块外手工条目、注释和空行。首次接管可吸收同一设备、目标、文件系统及等价选项的外部条目。同目标或同交换区设备已有冲突条目时拒绝写入。支持 UUID 与 PARTUUID 的语义比较、fstab 八进制路径转义和选项等价匹配。保留镜像根条目用于首启扩容的 `x-systemd.growfs`。`/boot` 的 VFAT 条目须保持可写，并通过掩码禁止组和其他用户写入。没有显式掩码时使用 `umask=0077`。写入前验证暂存 fstab，有 `findmnt` 时用它复核。首次覆盖备份沿用[目标端文件规则](target.md#backups)。
 
 包含 `/` 的逻辑盘是系统盘，其所有分区和子卷归为系统盘条目。已管理系统盘时，保留 `disks` 却移除根挂载会被拒绝。非系统盘常规挂载未生效时，dotm 在系统级重载后按父路径优先激活，由配置表生成的 systemd 单元负责挂载。交换区以相同方式激活。自动挂载前复核路径无符号链接穿越、目录为空且没有其他设备挂载。路径必须由 root 控制。对于由 fstab 条目或系统 mount 单元定义的父挂载，先挂载父文件系统，再预览子挂载，保证检查所见目录就是将被覆盖的目录。缺失目录按 `root:root 0755` 建立。启动后复核设备、文件系统和 Btrfs 子卷。已挂载的受管文件系统仅挂载选项发生变化时，预览和 JSON 报告列出受影响挂载点与选项差异（`disks.remounts`）；`dotm apply` 省略 `--remount` 且处于交互终端时会询问确认，确认后在新配置写入并完成重载后执行 `mount --options-source=fstab -o remount --target <挂载点>`，再用 `findmnt` 核对实际挂载身份与选项（失败时在 `disks.remount_results` 与错误输出报告挂载点及原因并返回 `1`）。选择跳过、无交互终端未传开关，或指定 `--remount=never` 时，仍保存 `/etc/fstab` 并报告待重新挂载的挂载点。指定 `--remount=always` 时跳过询问直接执行重新挂载。设备来源、文件系统类型或 Btrfs 子卷发生变化时不进入自动 remount，仅提示单独处理。后续重试会重新检查尚未成功的挂载。
+
+预览已经挂载的目录时，dotm 比较实际属性。目标尚未挂载时，预览列出挂载后待检查的目录和期望属性。应用沿用 fstab 和挂载检查，在设置目标账号及核验实际挂载后创建目录、修正属性，再启动受管服务。挂载中止时，缺失的底层挂载点可能已经按默认权限创建，磁盘目录配置留待下一次成功挂载。分区与格式化仍由 `dotm disk provision` 或安装流程执行。
 
 移除数据盘或其中的挂载点时，撤去其受管行。撤回整个 `disks` 声明时，保留系统盘的行并解除 dotm 归属，移除非系统盘的受管行及围栏。`/etc/fstab` 始终保留。操作员可按运行状态决定何时手动卸载或关闭交换区。
 

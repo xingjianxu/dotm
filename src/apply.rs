@@ -13,6 +13,8 @@ use crate::target::{self, Issue, Plan, ResourceKind, ResourcePlan, account_sudoe
 mod accounts;
 mod actions;
 mod files;
+
+pub(crate) use files::{create_disk_directory, set_directory_attributes};
 pub(crate) mod installation;
 pub use installation::InstallContext;
 mod login_shells;
@@ -255,6 +257,7 @@ fn prepare_with_key<'a>(
         actions::preflight(&mut plan, decisions);
         check_automatic_withdrawals(&mut plan);
         check_unit_permissions(&mut plan);
+        check_disk_directory_permissions(&mut plan);
         if let Err((code, issue, permission_denied)) = files::preflight(&plan.resources) {
             if code == 4 {
                 plan.errors.push(issue);
@@ -697,6 +700,7 @@ impl PreparedApply<'_> {
             actions::preflight(&mut refreshed, decisions);
             check_automatic_withdrawals(&mut refreshed);
             check_unit_permissions(&mut refreshed);
+            check_disk_directory_permissions(&mut refreshed);
             if let Some(issue) = refreshed
                 .errors
                 .pop()
@@ -947,12 +951,16 @@ impl PreparedApply<'_> {
             backups,
             ResourceStage::RetiredUnitValues,
         )?;
+        if !installing && let Some(disks) = &mut self.plan.disks {
+            disks
+                .activate(remount)
+                .map_err(|error| record_failure(&mut store, run, None, disks_issue(error)))?;
+        }
+        self.plan
+            .disk_directories
+            .apply()
+            .map_err(|error| record_failure(&mut store, run, None, disks_issue(error)))?;
         if !installing {
-            if let Some(disks) = &mut self.plan.disks {
-                disks
-                    .activate(remount)
-                    .map_err(|error| record_failure(&mut store, run, None, disks_issue(error)))?;
-            }
             for unit in &mut self.plan.systemd_units {
                 unit.change_running().map_err(|error| {
                     record_failure(&mut store, run, None, unit.issue("running", error))
@@ -989,7 +997,15 @@ impl PreparedApply<'_> {
                 record_failure(&mut store, run, None, Issue::message(error.to_string()))
             })?;
         store
-            .record_success(run, &sync_records, &self.plan.resources)
+            .record_success(
+                run,
+                &sync_records,
+                &self.plan.resources,
+                installing.then_some((
+                    self.bundle.manifest.host.as_str(),
+                    self.plan.disk_directories.pending.as_slice(),
+                )),
+            )
             .map_err(|error| record_failure(&mut store, run, None, state_error(error)))
     }
 
@@ -1275,6 +1291,27 @@ fn create_account(
     let recorded = store.record_account(run, &account.name, "create", result.as_ref().err());
     account.user = Some(result.map_err(|issue| record_failure(store, run, None, issue))?);
     recorded.map_err(|error| record_failure(store, run, None, Issue::message(error.to_string())))
+}
+
+fn check_disk_directory_permissions(plan: &mut Plan) {
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let issues: Vec<_> = plan
+        .disk_directories
+        .reports
+        .iter()
+        .map(|row| {
+            Issue::at(
+                &row.path,
+                "disks",
+                "applying mounted disk directory changes requires root",
+            )
+        })
+        .collect();
+    for issue in issues {
+        plan.incomplete(issue, true);
+    }
 }
 
 fn check_unit_permissions(plan: &mut Plan) {
