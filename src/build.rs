@@ -40,6 +40,7 @@ const RUBY_API: &[&str] = &[
     "src/build/networks/backends/pppoe.rb",
     "src/build/networks/backends/easytier.rb",
     "src/build/networks/backends/dnsmasq.rb",
+    "src/build/networks/backends/ddns_go.rb",
     "src/build/networks/backends/sysctl.rb",
     "src/build/networks/backends/nftables.rb",
     "src/build/networks/backends/dae.rb",

@@ -109,6 +109,150 @@ fn declares_cloudflare_defaults_and_uses_packaged_service() {
 }
 
 #[test]
+fn networks_ddns_resolves_forward_references_and_matches_direct_module() {
+    let root = workspace::new();
+    put(
+        root.path(),
+        "features/publish/feature.rb",
+        r#"
+networks do
+  ddns :home, token_secret: "token.age", ttl: 120,
+    ipv4: {domains: "home.example.net"},
+    ipv6: {domains: "home.example.net", interface: :internet}
+end
+"#,
+    );
+    let topology = r#"
+networks do
+  wan :internet, interface: "enp1s0" do
+    pppoe do
+      ifname "ppp9"
+      username "alice"
+      password_secret "@/secrets/isp.age"
+    end
+  end
+end
+"#;
+    workspace::host(root.path(), format!("use_feature 'publish'\n{topology}"));
+    put(
+        root.path(),
+        "hosts/direct.rb",
+        format!(
+            r#"{topology}
+use_module "network/ddns-go", updates: {{
+  home: {{token_secret: "@/features/publish/token.age", ttl: 120,
+    ipv4: {{domains: "home.example.net"}},
+    ipv6: {{domains: "home.example.net", interface: "ppp9"}}}}
+}}
+"#
+        ),
+    );
+
+    let generated = evaluate(root.path(), "lab").unwrap();
+    let direct = evaluate(root.path(), "direct").unwrap();
+    assert!(generated.inputs.reusable);
+    assert_eq!(
+        rendered(&generated.declarations),
+        rendered(&direct.declarations)
+    );
+    for resource in [CONFIG, "ddns-go", "jq", "ddns-go.service"] {
+        let generated = declaration(&generated.declarations, resource);
+        let direct = declaration(&direct.declarations, resource);
+        assert_eq!(generated.kind, direct.kind);
+        assert_eq!(generated.arguments, direct.arguments);
+    }
+    let update = &generated.networks.unwrap()["ddns"][0];
+    assert_eq!(update["site"], "features/publish/feature.rb:3");
+    assert_eq!(update["ipv4"], json!({"source": "url"}));
+    assert_eq!(
+        update["ipv6"],
+        json!({"source": "interface", "network": "internet", "interface": "ppp9"})
+    );
+}
+
+#[test]
+fn networks_ddns_merges_with_explicit_module_overrides() {
+    let root = workspace::new();
+    workspace::host(
+        root.path(),
+        r#"
+networks do
+  ddns :direct, token_secret: "@/secrets/direct.age",
+    ipv4: {domains: "direct.example.net", interface: :wan}
+  ddns :replaced, token_secret: "@/secrets/old.age",
+    ipv4: {domains: "old.example.net"}
+  ddns :removed, token_secret: "@/secrets/removed.age",
+    ipv6: {domains: "removed.example.net"}
+  wan :wan, interface: "wan0"
+end
+
+use_module "network/ddns-go", package: nil, updates: {
+  replaced: {token_secret: "@/secrets/new.age",
+    ipv6: {domains: "new.example.net", interface: "lan0"}},
+  removed: nil
+}
+"#,
+    );
+    let result = evaluate(root.path(), "lab").unwrap();
+    let config: Value = serde_json::from_str(&rendered(&result.declarations)).unwrap();
+    let updates = config["dnsconf"].as_array().unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["name"], "direct");
+    assert_eq!(updates[0]["ipv4"]["netinterface"], "wan0");
+    assert_eq!(updates[1]["name"], "replaced");
+    assert_eq!(updates[1]["ipv6"]["domains"], json!(["new.example.net"]));
+    assert!(updates[1].get("ipv4").is_none());
+    assert!(
+        result
+            .declarations
+            .iter()
+            .all(|declaration| declaration.kind != "aur_packages")
+    );
+}
+
+#[test]
+fn networks_ddns_rejects_invalid_sources_and_duplicate_domains() {
+    let root = workspace::new();
+    for (topology, expected) in [
+        ("", "references undeclared network :source"),
+        (
+            r#"wan :wan, interface: "wan0"
+endpoint :source, "192.0.2.1", via: :wan"#,
+            "cannot use remote endpoint :source",
+        ),
+        (
+            r#"easytier :source do
+  network_name "mesh"
+  network_key_secret "@/secrets/mesh.age"
+  peer "tcp://peer.example.net:11010"
+end"#,
+            "references :source, which has no declared local interface",
+        ),
+        (
+            r#"wan :source, interface: "wan0"
+ddns :other, token_secret: "@/secrets/other.age",
+  ipv4: {domains: "HOME.EXAMPLE.NET"}"#,
+            "already managed by",
+        ),
+    ] {
+        workspace::host(
+            root.path(),
+            format!(
+                r#"networks do
+  ddns :home, token_secret: "@/secrets/home.age",
+    ipv4: {{domains: "home.example.net", interface: :source}}
+  {topology}
+end
+"#
+            ),
+        );
+        let error = evaluate(root.path(), "lab").unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("hosts/lab.rb:2"), "{error}");
+    }
+}
+
+#[test]
 fn combines_features_and_applies_host_replacements_and_tombstones() {
     let root = workspace(
         "updates: {six: {token_secret: '@/secrets/second.age', ipv6: {domains: 'EXAMPLE.NET'}, ttl: 120},          first: nil}, extra_config: {lang: nil}, package: nil",

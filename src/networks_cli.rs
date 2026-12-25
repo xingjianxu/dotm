@@ -369,18 +369,46 @@ fn write_summary(
         }
     }
 
-    if explain
-        && let Some(mods) = snap.get("generated_modules").and_then(Value::as_array)
-        && !mods.is_empty()
-    {
-        writeln!(out, "  生成模块与推导:")?;
-        for item in mods {
-            let module = item.get("module").and_then(Value::as_str).unwrap_or("");
-            let reason = item.get("reason").and_then(Value::as_str).unwrap_or("");
-            let site = item.get("site").and_then(Value::as_str).unwrap_or("-");
-            writeln!(out, "    {module}  ← {reason} ({site})")?;
+    if explain {
+        if let Some(updates) = snap.get("ddns").and_then(Value::as_array) {
+            write_ddns_explanation(out, updates)?;
+        }
+        if let Some(mods) = snap.get("generated_modules").and_then(Value::as_array)
+            && !mods.is_empty()
+        {
+            writeln!(out, "  生成模块与推导:")?;
+            for item in mods {
+                let module = item.get("module").and_then(Value::as_str).unwrap_or("");
+                let reason = item.get("reason").and_then(Value::as_str).unwrap_or("");
+                let site = item.get("site").and_then(Value::as_str).unwrap_or("-");
+                writeln!(out, "    {module}  ← {reason} ({site})")?;
+            }
         }
     }
 
+    Ok(())
+}
+
+fn write_ddns_explanation(out: &mut impl Write, updates: &[Value]) -> io::Result<()> {
+    writeln!(out, "  DDNS 声明:")?;
+    for update in updates {
+        let name = update["name"].as_str().unwrap_or("-");
+        let site = update["site"].as_str().unwrap_or("-");
+        writeln!(out, "    {name} ({site})")?;
+        for (key, family) in [("ipv4", "IPv4"), ("ipv6", "IPv6")] {
+            let Some(source) = update.get(key) else {
+                continue;
+            };
+            if let Some(interface) = source["interface"].as_str() {
+                if let Some(network) = source["network"].as_str() {
+                    writeln!(out, "      {family}  接口={interface}  网络={network}")?;
+                } else {
+                    writeln!(out, "      {family}  接口={interface}")?;
+                }
+            } else {
+                writeln!(out, "      {family}  公网查询")?;
+            }
+        }
+    }
     Ok(())
 }

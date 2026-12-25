@@ -15,6 +15,10 @@ fn router_workspace() -> TempDir {
 networks do
   router
 
+  ddns :router, token_secret: "@/secrets/SUPER_SECRET_DDNS.age",
+    ipv4: {domains: "router.example.net"},
+    ipv6: {domains: "router.example.net", interface: :wan}
+
   endpoint :onu, "192.168.1.1", via: :wan
 
   lan :lan, interface: "enp2s0" do
@@ -97,6 +101,9 @@ fn networks_cli_prints_summary_explain_and_redacted_json() {
     assert!(stdout.contains("生成模块与推导:"), "{stdout}");
     assert!(stdout.contains("network/networkmanager"), "{stdout}");
     assert!(stdout.contains("network/dae"), "{stdout}");
+    assert!(stdout.contains("network/ddns-go"), "{stdout}");
+    assert!(stdout.contains("IPv4  公网查询"), "{stdout}");
+    assert!(stdout.contains("IPv6  接口=ppp0  网络=wan"), "{stdout}");
     assert!(!stdout.contains("SUPER_SECRET"), "secret leaked:\n{stdout}");
 
     let json_out = test_workspace::dotm(workspace.path())
@@ -121,8 +128,46 @@ fn networks_cli_prints_summary_explain_and_redacted_json() {
     assert_eq!(hosts.len(), 2);
     let ros = hosts.iter().find(|h| h["host"] == "ros").unwrap();
     assert_eq!(ros["networks"]["router"], true);
+    let ddns = &ros["networks"]["ddns"][0];
+    assert_eq!(ddns["name"], "router");
+    assert_eq!(ddns["site"], "hosts/ros.rb:5");
+    assert_eq!(ddns["ipv4"]["source"], "url");
+    assert_eq!(ddns["ipv6"]["source"], "interface");
+    assert_eq!(ddns["ipv6"]["network"], "wan");
+    assert_eq!(ddns["ipv6"]["interface"], "ppp0");
+    assert!(!raw_json.contains("token_secret"), "{raw_json}");
     let plain = hosts.iter().find(|h| h["host"] == "plain").unwrap();
     assert!(plain["networks"].is_null());
+}
+
+#[test]
+fn networks_cli_redacts_invalid_ddns_token_paths() {
+    let workspace = test_workspace::new();
+    test_workspace::host(
+        workspace.path(),
+        r#"
+networks do
+  ddns :home, token_secret: "../../SUPER_SECRET_DDNS.age",
+    ipv4: {domains: "home.example.net"}
+end
+"#,
+    );
+    for format in ["--explain", "--json"] {
+        let output = test_workspace::dotm(workspace.path())
+            .args(["networks", "--host", "lab", format])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains("SUPER_SECRET"), "{stdout}");
+        assert!(!stderr.contains("SUPER_SECRET"), "{stderr}");
+        assert!(
+            stdout.contains("ddns :home token_secret")
+                || stderr.contains("ddns :home token_secret"),
+            "{stdout}\n{stderr}"
+        );
+    }
 }
 
 #[test]

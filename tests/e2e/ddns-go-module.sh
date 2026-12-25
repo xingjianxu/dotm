@@ -178,13 +178,22 @@ record 0 b-host root_guest b 'dotm config set host lab'
 record 0 age-fixture seed_age_fixture "$workspace" a b
 
 on_a 'cat > client-good.rb' <<'RUBY'
-use_module "network/ddns-go", extra_config: {lang: "en"},
-  updates: {fixture: {token_secret: "@/secrets/cloudflare.token.age", ttl: 120,
-    ipv4: {domains: "fixture.example.net"}, ipv6: {domains: "fixture.example.net"}}}
+use_module "network/ddns-go", extra_config: {lang: "en"}
+networks do
+  ddns :fixture, token_secret: "@/secrets/cloudflare.token.age", ttl: 120,
+    ipv4: {domains: "fixture.example.net"}, ipv6: {domains: "fixture.example.net"}
+end
 RUBY
 on_a 'cp client-good.rb hosts/client.rb; sed -e "s/extra_config:/package: nil, extra_config:/" -e "s/cloudflare.token/cloudflare.lab-token/g" client-good.rb > hosts/lab.rb'
 printf '%s\r\n' "$token" | record 0 a-token on_a 'dotm secret encrypt secrets/cloudflare.token.age'
 printf '\n' | record 0 b-empty-token on_a 'dotm secret encrypt secrets/cloudflare.lab-token.age'
+record 0 a-networks on_a 'dotm networks --host client --json'
+jq -e '.hosts[0].networks.ddns == [{
+    name: "fixture", site: "hosts/client.rb:3",
+    ipv4: {source: "url"}, ipv6: {source: "url"}}]' "$out/a-networks.stdout" >/dev/null
+if grep -E 'cloudflare\.token\.age|token_secret' "$out"/a-networks.*; then
+    exit 1
+fi
 record 0 a-build on_a 'dotm build'
 record 0 a-plan on_a 'dotm plan --json'
 jq -e '.hosts[0] |
@@ -281,10 +290,12 @@ done
 
 record 0 b-interface root_guest b 'bash -ec "ip link add ddns-fixture type dummy && ip link set ddns-fixture up && ip -6 addr add 2001:db8::42/128 dev ddns-fixture nodad"'
 on_a 'cat > hosts/lab.rb' <<'RUBY'
-use_module "network/ddns-go", package: nil, extra_config: {lang: "en"},
-  updates: {fixture: {token_secret: "@/secrets/cloudflare.lab-token.age", ttl: 120,
+use_module "network/ddns-go", package: nil, extra_config: {lang: "en"}
+networks do
+  ddns :fixture, token_secret: "@/secrets/cloudflare.lab-token.age", ttl: 120,
     ipv4: {domains: "fixture.example.net", urls: ["https://api.ipify.org/unavailable", "https://api.ipify.org/changed"]},
-    ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}}}
+    ipv6: {domains: "fixture.example.net", interface: "ddns-fixture"}
+end
 RUBY
 record 0 b-changed on_a 'dotm apply --host lab --json'
 record 0 b-restarted running b

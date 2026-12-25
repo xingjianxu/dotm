@@ -833,6 +833,30 @@ module Dotm
         DnsDSL.new(@registry, @evaluation).instance_eval(&block)
       end
 
+      def ddns(name, token_secret:, ipv4: nil, ipv6: nil, ttl: :auto, &block)
+        site = @evaluation.source_location
+        label = "#{@registry.format_location(site)}: ddns"
+        Networks.validate_name(name, "#{label} name")
+        label = "#{label} #{name.inspect}"
+        raise EvaluationError, "#{label} accepts keyword arguments only" if block
+        raise EvaluationError, "#{label} requires ipv4 or ipv6" if ipv4.nil? && ipv6.nil?
+
+        validator = Dotm::Validator.new(@evaluation)
+        options = {token_secret: ddns_token_secret(token_secret, site, label), ttl: ttl}
+        {ipv4: ipv4, ipv6: ipv6}.each do |family, config|
+          next if config.nil?
+
+          family_label = "#{label} #{family}"
+          source = validator.mapping(config, [:domains, :interface, :urls], family_label, required: [:domains])
+          interface = source[:interface]
+          if !interface.nil? && !(Symbol === interface)
+            source[:interface] = Networks.validate_interface(interface, "#{family_label} interface")
+          end
+          options[family] = source
+        end
+        @registry.ddns_updates << DdnsUpdate.new(name, options, site)
+      end
+
       def firewall(&block)
         site = @evaluation.source_location
         raise EvaluationError, "#{@registry.format_location(site)}: firewall requires a block" unless block
@@ -863,6 +887,21 @@ module Dotm
       end
 
       private
+
+      def ddns_token_secret(value, site, label)
+        raise EvaluationError unless SecretPath.valid_reference?(value)
+
+        source = if @secret_source[:builtin] && site[:path].start_with?("builtin/")
+          site.merge(builtin: true, workspace_callers: @secret_source[:workspace_callers])
+        else
+          site
+        end
+        secret = SecretPath.copy(value, source, references: @secret_references)
+        relative, origin = SecretPath.resolve_at(secret, source)
+        SecretPath.with_sources("@/#{relative}", [origin])
+      rescue EvaluationError
+        raise EvaluationError, "#{label} token_secret must resolve to a relative .age path inside the workspace"
+      end
 
       def declare_network(kind, name, interface:, autoconnect:, autoconnect_priority:, activate:, extra_config:, &block)
         site = @evaluation.source_location
