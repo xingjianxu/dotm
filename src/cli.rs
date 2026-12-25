@@ -119,6 +119,12 @@ pub(super) enum Command {
     },
     #[command(name = "__disk-provision", hide = true, disable_help_flag = true)]
     DiskProvision,
+    #[command(
+        name = "__initialize-disk-directories",
+        hide = true,
+        disable_help_flag = true
+    )]
+    InitializeDiskDirectories,
     #[command(name = "__reload-daemon", hide = true, disable_help_flag = true)]
     ReloadDaemon,
     #[command(name = "__install-apply", hide = true, disable_help_flag = true)]

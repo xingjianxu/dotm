@@ -92,6 +92,20 @@ def read_target(root, host, install_id, bundle, physical):
         return {"runs": runs, "actions": actions, "success": last[0] if last else None}
 
 
+def pending_disk_directories(root):
+    database = safe_database(root, root / "var/lib/dotm/state/state.db")
+    require(database is not None, "目标安装状态数据库不存在")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema = OFF")
+        has_queue = db.execute(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema "
+            "WHERE type = 'table' AND name = 'pending_disk_directories')"
+        ).fetchone()[0]
+        if not has_queue:
+            return 0
+        return db.execute("SELECT EXISTS (SELECT 1 FROM pending_disk_directories)").fetchone()[0]
+
+
 def private_json(path, diagnostic):
     if not os.path.lexists(path):
         return None
@@ -205,6 +219,9 @@ def check_progress(phase, root, state_dir, host, install_id, bundle, raw=None, p
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "disk-directories":
+            print(pending_disk_directories(Path(sys.argv[2])))
+            sys.exit(0)
         phase, root, state, host, installation, bundle, *raw = sys.argv[1:]
         if phase in {"precheck", "preverify"}:
             check_progress(phase, Path(root), Path(state), host, installation, bundle, physical=Path(raw[0]))

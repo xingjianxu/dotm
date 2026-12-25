@@ -36,7 +36,7 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 | `url` | 指向固定 Release 标签及固定包文件名的 GitHub HTTPS 下载地址。 |
 | `sha256` | Arch 包原始字节的 SHA-256，小写十六进制。 |
 | `arch` | 当前为 `x86_64`。 |
-| `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`installed-workspace` 表示支持 `/etc/dotm` 工作区和 `.current` 本机文件布局。`workspace-age-key` 对应工作区 age 密钥和加密配置包。`secret-paths` 表示可接收使用工作区相对密文路径的配置包。`account_sudoers` 表示可接收并应用账号免密授权。`disks_fstab` 表示可接收主机磁盘布局并管理持久挂载配置。 |
+| `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`installed-workspace` 表示支持 `/etc/dotm` 工作区和 `.current` 本机文件布局。`workspace-age-key` 对应工作区 age 密钥和加密配置包。`secret-paths` 表示可接收使用工作区相对密文路径的配置包。`account_sudoers` 表示可接收并应用账号免密授权。`disks_fstab` 表示可接收主机磁盘布局并管理持久挂载配置。`disks_directories` 表示可在确认挂载后管理目录，并在裸盘镜像中记录延迟分区的目录任务。 |
 
 发布链路不依赖 GitHub Actions OIDC 或 Sigstore attestation。校验基于 GitHub HTTPS 传输、仓库与 Release 的写入权限控制、清单字段约束以及包原始字节的 SHA-256 摘要比对。
 

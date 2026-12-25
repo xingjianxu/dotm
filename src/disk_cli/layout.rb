@@ -20,6 +20,7 @@ module DotmDisk
       @partition_labels = {}
       @filesystem_labels = {}
       @mount_paths = {}
+      @mount_directories = {}
       @config_names = {}
     end
 
@@ -28,6 +29,7 @@ module DotmDisk
 
       disks.each { |disk| add_disk(disk) }
       check_snapshot_paths
+      check_directory_mounts
       @mounts.sort_by! { |mount| [mount[:path] == "none" ? 1 : 0, mount[:path].count("/"), mount[:path]] }
       indices = @mounts.each_with_index.to_h { |mount, index| [mount[:path], index] }
       @snapshots.each do |snapshot|
@@ -43,8 +45,12 @@ module DotmDisk
       disks.each_with_index.map do |disk, disk_index|
         partitions = partitions_by_disk.fetch(disk_index).map do |partition, part_index|
           mounts = mounts_by_partition.fetch(part_index, []).map do |mount|
-            {path: mount[:path] == "none" ? nil : mount[:path],
+            entry = {path: mount[:path] == "none" ? nil : mount[:path],
               subvol: mount[:subvol].empty? ? nil : mount[:subvol], options: mount[:options].split(",")}
+            if (directories = @mount_directories[mount[:path]])
+              entry[:directories] = directories.map { |directory| directory.to_h.except(:site).compact }
+            end
+            entry
           end
           original = disk.partitions.fetch(partition[:num] - 1)
           explicit = !disk.preset || original.explicit_preset_label
@@ -140,6 +146,7 @@ module DotmDisk
             raise Invalid, "#{content.site}: ESP cannot be mounted at /"
           end
           add_mount(index, path, "", options, 0, content.site)
+          add_directories(path, options, content.directories)
         end
       end
     end
@@ -188,7 +195,7 @@ module DotmDisk
           return
         end
         subvolumes = [Row.new(name: "@#{name}", path: content.mountpoint,
-          snapper: content.snapper, site: content.site)]
+          snapper: content.snapper, directories: content.directories, site: content.site)]
       elsif !content.mountpoint.equal?(UNSET) || !content.snapper.equal?(UNSET)
         raise Invalid, "#{content.site}: set mountpoint: and snapper: on subvolume declarations when using a Btrfs block"
       end
@@ -199,6 +206,7 @@ module DotmDisk
         unique(names, source, "Btrfs subvolume name in this filesystem", row.site)
         path = absolute_path(row.path, "mountpoint", row.site)
         add_mount(index, path, source, options, 0, row.site)
+        add_directories(path, options, row.directories)
         add_snapshot(row.snapper, index, path, names, options, row.site) if snapper_enabled?(row.snapper)
       end
     end
@@ -255,6 +263,43 @@ module DotmDisk
     def add_mount(index, path, subvol, options, store, site)
       unique(@mount_paths, path, "mountpoint", site)
       @mounts << {part: index, path: path, subvol: subvol, options: options, store: store}
+    end
+
+    def add_directories(mountpoint, options, directories)
+      return if directories.nil? || directories.empty?
+
+      if options.split(",").include?("ro")
+        raise Invalid, "#{directories.first.site}: directories at #{mountpoint.inspect} require a writable filesystem"
+      end
+
+      declared = {}
+      @mount_directories[mountpoint] = directories.map do |directory|
+        path = utf8_string(directory.path, "directory path", directory.site)
+        unless path == "." || (!path.empty? && path.split("/", -1).none? { |part| ["", ".", ".."].include?(part) } &&
+            !path.match?(/\p{Cc}/))
+          raise Invalid, "#{directory.site}: directory path must be '.' or a normalized relative path, found #{path.inspect}"
+        end
+        unique(declared, path, "directory path", directory.site)
+        Directory.new(path: path, mode: directory.mode, owner: directory.owner,
+          group: directory.group, site: directory.site)
+      end
+    end
+
+    def check_directory_mounts
+      @mount_directories.each do |mountpoint, directories|
+        directories.each do |directory|
+          relative = directory.path
+          next if relative == "."
+
+          path = "#{mountpoint.delete_suffix('/')}/#{relative}"
+          while path != mountpoint
+            if @mount_paths.key?(path)
+              raise Invalid, "#{directory.site}: directory #{relative.inspect} crosses mount #{path.inspect} at #{@mount_paths.fetch(path)}"
+            end
+            path = File.dirname(path)
+          end
+        end
+      end
     end
 
     def check_snapshot_paths

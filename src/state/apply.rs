@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::bundle::VerifiedBundle;
-use crate::target::{DesiredKind, Issue, ResourceKind, ResourcePlan};
+use crate::target::{DesiredKind, DiskDirectoryTask, Issue, ResourceKind, ResourcePlan};
 use crate::target::{account_sudoers, environment::withdrawal as environment};
 
 pub(crate) enum GeneratedPublication<'a> {
@@ -676,8 +676,10 @@ impl<'a> ApplyStore<'a> {
         run: i64,
         sync_records: &[(PathBuf, Option<super::sync::Record>)],
         resources: &[ResourcePlan],
+        disk_directory_tasks: Option<(&str, &[DiskDirectoryTask])>,
     ) -> Result<(), ReadBindingError> {
         self.transaction(|tx| {
+            super::disk_directories::replace(tx, disk_directory_tasks)?;
             super::sync::record_success(tx, run, sync_records)?;
             let mut clear_sensitive = tx.prepare("DELETE FROM sensitive_paths WHERE path = ?1")?;
             for resource in resources {
@@ -732,6 +734,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     schema.execute_batch(super::withdrawal::SCHEMA)?;
     schema.execute_batch(super::originals::SCHEMA)?;
     schema.execute_batch(super::disks::SCHEMA)?;
+    schema.execute_batch(super::disk_directories::SCHEMA)?;
     schema.execute_batch(super::actions::SCHEMA)?;
     schema.execute_batch(super::installation::SCHEMA)?;
     schema.execute_batch(super::sync::SCHEMA)?;

@@ -1,0 +1,17 @@
+[Unit]
+Description=Initialize directories on dotm image partitions
+DefaultDependencies=no
+After=local-fs.target multi-user.target
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=infinity
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/dotm __initialize-disk-directories
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=multi-user.target

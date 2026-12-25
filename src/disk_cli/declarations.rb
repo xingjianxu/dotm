@@ -5,8 +5,9 @@ module DotmDisk
 
   UNSET = Object.new.freeze
   MAX_MIB = 999_999_999_999
-  Row = Struct.new(:name, :path, :snapper, :site, keyword_init: true)
-  Content = Struct.new(:kind, :label, :mountpoint, :options, :snapper, :subvolumes, :site, keyword_init: true)
+  Directory = Struct.new(:path, :mode, :owner, :group, :site, keyword_init: true)
+  Row = Struct.new(:name, :path, :snapper, :directories, :site, keyword_init: true)
+  Content = Struct.new(:kind, :label, :mountpoint, :options, :snapper, :subvolumes, :directories, :site, keyword_init: true)
   Partition = Struct.new(:name, :size, :type, :label, :content, :site, :explicit_preset_label, keyword_init: true)
   Disk = Struct.new(:name, :device, :table, :partitions, :site, :preset, keyword_init: true)
 
@@ -147,16 +148,25 @@ module DotmDisk
       end
 
       subvolumes = []
+      directories = []
       if block
-        raise Invalid, "#{location}: only Btrfs supports a subvolume block" unless kind == :btrfs
+        if kind == :btrfs && mountpoint.equal?(UNSET)
+          scope = FilesystemScope.new(@files, @host)
+          scope.instance_exec(&block)
+          subvolumes = scope.subvolumes
+          raise Invalid, "#{location}: empty Btrfs subvolume block" if subvolumes.empty?
+        else
+          unless %i[ext4 xfs btrfs].include?(kind) && !mountpoint.equal?(UNSET)
+            raise Invalid, "#{location}: a directory block requires a mounted ext4, XFS or Btrfs filesystem"
+          end
 
-        scope = FilesystemScope.new(@files, @host)
-        scope.instance_exec(&block)
-        subvolumes = scope.subvolumes
-        raise Invalid, "#{location}: empty Btrfs subvolume block" if subvolumes.empty?
+          scope = DirectoryScope.new(@files, @host)
+          scope.instance_exec(&block)
+          directories = scope.directories
+        end
       end
       set_content(Content.new(kind: kind, label: label, mountpoint: mountpoint,
-        options: mount_options, snapper: snapper, subvolumes: subvolumes, site: location))
+        options: mount_options, snapper: snapper, subvolumes: subvolumes, directories: directories, site: location))
     end
 
     def swap(label: UNSET, &block)
@@ -189,10 +199,46 @@ module DotmDisk
 
     def subvolume(name, mountpoint:, snapper: UNSET, &block)
       location = site
-      raise Invalid, "#{location}: subvolume does not accept a block" if block
-
-      @subvolumes << Row.new(name: name, path: mountpoint, snapper: snapper, site: location)
+      scope = DirectoryScope.new(@files, @host)
+      scope.instance_exec(&block) if block
+      @subvolumes << Row.new(name: name, path: mountpoint, snapper: snapper,
+        directories: scope.directories, site: location)
       nil
+    end
+  end
+
+  class DirectoryScope < Scope
+    attr_reader :directories
+
+    def initialize(files, host)
+      super
+      @directories = []
+    end
+
+    def directory(path, mode: UNSET, owner: UNSET, group: UNSET, &block)
+      location = site
+      raise Invalid, "#{location}: directory does not accept a block" if block
+
+      unless mode.equal?(UNSET) || (Integer === mode && (0..0o7777).cover?(mode))
+        raise Invalid, "#{location}: directory mode must be an integer between 0 and 0o7777"
+      end
+      {owner: owner, group: group}.each do |name, value|
+        next if value.equal?(UNSET) ||
+          (String === value && !value.empty? && !value.include?("\0")) ||
+          (Integer === value && value.between?(0, 0xffff_fffe))
+
+        raise Invalid, "#{location}: directory #{name} must be a nonempty string or nonnegative integer below 4294967295"
+      end
+
+      @directories << Directory.new(path: path, mode: plain(mode), owner: plain(owner), group: plain(group),
+        site: location)
+      nil
+    end
+
+    private
+
+    def plain(value)
+      value unless value.equal?(UNSET)
     end
   end
 

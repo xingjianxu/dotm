@@ -312,6 +312,7 @@ end
                         path: Some("/boot".to_owned()),
                         subvol: None,
                         options: vec!["umask=0077".to_owned()],
+                        directories: Vec::new(),
                     }],
                 },
                 DisksPartition {
@@ -323,6 +324,7 @@ end
                         path: Some("/".to_owned()),
                         subvol: None,
                         options: vec!["defaults".to_owned()],
+                        directories: Vec::new(),
                     }],
                 },
             ],

@@ -23,8 +23,8 @@ use zeroize::Zeroizing;
 
 use super::BuildImageArgs;
 use super::generate::{
-    DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, bash, boot_query, check_inputs,
-    check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
+    DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, SYSTEM_UNIT_ROOTS, bash, boot_query,
+    check_inputs, check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
     default_esp_masks, file_sha256, lock_publication, native_arch, normalize_arch_mirror,
     prepare_resources, recheck_evaluators, recheck_repository, record_repository,
     replaceable_output, report_bundle_error, repository_identity, requirements, secret_blobs,
@@ -35,6 +35,7 @@ use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
 use crate::runtime::RuntimeContext;
 
 const BUILD_IMAGE_PY: &str = "src/install_cli/build_image.py";
+const DISK_DIRECTORIES_UNIT: &str = "dotm-disk-directories.service";
 const EXTRA_OWNED: &[(&str, &str)] = &[
     ("/etc/repart.d/", "systemd-repart image configuration"),
     (
@@ -822,14 +823,47 @@ fn validate_description(
 
     let boot_packages = boot_query(description, "boot_packages")?;
     let protected_paths = boot_query(description, "boot_paths")?;
-    check_resource_conflicts(
-        verified,
-        layout,
-        &protected_paths,
-        layout_source,
-        EXTRA_OWNED,
-    )?;
+    let pending_directory_mounts = deferred_directory_mounts(verified, layout)?;
+    let mut unit_paths = Vec::new();
+    if pending_directory_mounts {
+        for root in SYSTEM_UNIT_ROOTS {
+            unit_paths.push(format!("{root}/{DISK_DIRECTORIES_UNIT}"));
+            unit_paths.push(format!("{root}/{DISK_DIRECTORIES_UNIT}.d/"));
+        }
+        unit_paths.push(format!(
+            "/etc/systemd/system/multi-user.target.wants/{DISK_DIRECTORIES_UNIT}"
+        ));
+    }
+    let owned: Vec<_> = EXTRA_OWNED
+        .iter()
+        .copied()
+        .chain(
+            unit_paths
+                .iter()
+                .map(|path| (path.as_str(), "image disk directory initialization")),
+        )
+        .collect();
+    check_resource_conflicts(verified, layout, &protected_paths, layout_source, &owned)?;
     Ok(boot_packages)
+}
+
+fn deferred_directory_mounts(bundle: &VerifiedBundle, layout: &Layout) -> io::Result<bool> {
+    let disks = bundle.manifest.disks_config().map_err(io::Error::other)?;
+    Ok(disks.is_some_and(|config| {
+        config
+            .disks
+            .iter()
+            .flat_map(|disk| &disk.partitions)
+            .flat_map(|partition| &partition.mounts)
+            .any(|mount| {
+                !mount.directories.is_empty()
+                    && mount.path.as_deref().is_some_and(|path| {
+                        layout.mounts.iter().any(|image_mount| {
+                            image_mount.path == path && layout.partitions[image_mount.part].num > 2
+                        })
+                    })
+            })
+    }))
 }
 
 fn collect_initial_password_if_needed(

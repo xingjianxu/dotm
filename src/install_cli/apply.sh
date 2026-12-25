@@ -31,8 +31,15 @@ install_apply() (
     } | unshare --mount --pid --fork --kill-child --propagation private -- bash -ec '
         root=$1
         mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
+        # Capture block identities before the chroot masks /dev. Match each UUID
+        # to the same kernel mount ID when applying directories inside the chroot.
         mount -t tmpfs -o ro,mode=0555,nosuid,nodev,noexec tmpfs "$root/sys"
         mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
+        (
+            umask 077
+            LC_ALL=C findmnt --kernel --list --json --submounts --mountpoint "$root" \
+                --output TARGET,UUID,FSTYPE,FSROOT,ID > "$root/run/dotm-install-mounts.json"
+        )
         mount -t tmpfs -o mode=0755,nosuid,noexec tmpfs "$root/dev"
         mknod -m 666 "$root/dev/null" c 1 3
         mknod -m 666 "$root/dev/zero" c 1 5

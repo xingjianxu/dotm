@@ -1237,7 +1237,7 @@ pub(super) fn resolve_user(
     }
 }
 
-fn missing_account(
+pub(super) fn missing_account(
     report: &mut Plan,
     path: &Path,
     attribute: &'static str,
@@ -1276,13 +1276,13 @@ fn missing_account_issue(
     issue
 }
 
-fn owner(value: &Value) -> Result<u32, AttributeError> {
+pub(super) fn owner(value: &Value) -> Result<u32, AttributeError> {
     account_id(value, "owner", |name| {
         User::from_name(name).map(|entry| entry.map(|user| user.uid.as_raw()))
     })
 }
 
-fn group(value: &Value) -> Result<u32, AttributeError> {
+pub(super) fn group(value: &Value) -> Result<u32, AttributeError> {
     account_id(value, "group", |name| {
         Group::from_name(name).map(|entry| entry.map(|group| group.gid.as_raw()))
     })

@@ -143,6 +143,8 @@ host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解�
 
 用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端在普通配置包和安装产物中求值磁盘声明。`dotm disk provision` 也可直接读取声明来[初始化本机硬盘](./disks.md#local-provision)。日常部署使用磁盘身份和挂载元数据管理目标的 `/etc/fstab`。完整语法见[磁盘布局、挂载与 Snapper](./disks.md)。
 
+手写可写的 ext4、XFS 或 Btrfs 挂载可以在 `filesystem` 或 `subvolume` 块内使用 `directory(path, mode:, owner:, group:)`。用 `directory "."` 设置挂载后根目录的属性，用 `directory "projects"` 创建子目录。dotm 核对实际挂载之后再处理这些目录。见[磁盘目录示例](./disks.md#disk-directories)。
+
 主机入口可用 `boot bootloader: :systemd_boot, kernels: [:linux], kernel_params: []` 管理原生 systemd-boot 菜单。`kernels:` 默认为 Arch 官方 `linux`，首项作为默认启动内核。`kernel_params:` 按声明顺序应用到各启动项，默认为空数组。自定义参数及其分隔空格合计至多 1536 字节。`dotm installer script` 与普通的 `dotm plan`、`dotm apply` 读取同一声明。省略时，安装使用默认的 `linux` 内核和空启动参数。
 
 顶层 `install do … end` 可设置 `dotm_channel` 和 `mirror`（pacman 镜像源，默认 TUNA）。内核和启动参数由主机入口的 `boot` 声明设置。用法见[从 Arch LiveCD 安装](./install.md)。

@@ -46,6 +46,8 @@ pub use accounts::{
     LingerPlan,
 };
 pub use boot::native_boot_conflicts;
+pub(crate) use disks::DiskDirectoryTask;
+pub use disks::first_boot::run as run_disk_directory_initialization;
 pub use disks::{
     DiskProvisionBinding, DiskProvisionPartition, DiskReport, FSTAB as DISKS_FSTAB_PATH,
     RemountCandidate, RemountMode, RemountPolicy, RemountResult, RemountStatus,
@@ -145,7 +147,7 @@ impl Issue {
         }
     }
 
-    fn at(path: &Path, attribute: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn at(path: &Path, attribute: &'static str, message: impl Into<String>) -> Self {
         Self {
             path: Some(path.to_owned()),
             attribute: Some(attribute),
@@ -301,6 +303,7 @@ pub struct Plan {
     pub(crate) installing: bool,
     pub(crate) boot: Option<boot::BootPlan>,
     pub(crate) disks: Option<disks::DisksPlan>,
+    pub(crate) disk_directories: disks::DirectoryPlan,
     pub(crate) installed_disks: Vec<disks::ManagedEntry>,
     pub(crate) installed_package_groups: Option<crate::state::PackageGroups>,
     pub packages: PackagePlan,
@@ -338,7 +341,10 @@ pub struct Plan {
 
 impl Plan {
     pub fn disk_report(&self) -> Option<DiskReport<'_>> {
-        self.disks.as_ref().map(disks::DisksPlan::report)
+        self.disks
+            .as_ref()
+            .map(|plan| plan.report(&self.disk_directories))
+            .or_else(|| DiskReport::installation(&self.disk_directories))
     }
 
     pub fn remount_candidates(&self) -> &[RemountCandidate] {
@@ -552,10 +558,6 @@ fn plan_resources(
     boot::resources(bundle, &mut desired, managed, &mut report);
     let fstab = Path::new(disks::FSTAB);
     let disk_history = snapshot.map(|snapshot| &snapshot.disks);
-    prepare_disk_resources(bundle, disk_history, &units, &mut desired, &mut report);
-    let disks_owned = disk_history.is_some_and(|history| history.owns_fstab());
-    let managed_fstab = (disks_owned && report.disks.is_some())
-        .then(|| ManagedResources::from([(fstab.to_owned(), ResourceKind::File)]));
     let account_sudo_path = Path::new(account_sudoers::DROPIN);
     let account_sudoers =
         account_sudoers::resources(bundle, &mut desired, withdrawals, &mut report);
@@ -567,6 +569,18 @@ fn plan_resources(
         }
         _ => None,
     };
+    prepare_disk_resources(bundle, disk_history, &units, &mut desired, &mut report);
+    let disks_owned = disk_history.is_some_and(|history| history.owns_fstab());
+    let managed_fstab = (disks_owned && report.disks.is_some())
+        .then(|| ManagedResources::from([(fstab.to_owned(), ResourceKind::File)]));
+    let disk_directory_paths: Vec<_> = report.disk_directories.paths().collect();
+    if let Some(managed) = managed {
+        for path in &disk_directory_paths {
+            if let Some(&ResourceKind::Directory) = managed.get(path) {
+                report.retired.insert(path.clone(), ResourceKind::Directory);
+            }
+        }
+    }
     // Also reserve paths whose declarations could not be resolved.
     let declared = desired
         .keys()
@@ -586,6 +600,7 @@ fn plan_resources(
                 .map(|(path, _)| path.clone()),
         )
         .chain(report.pam_retired.iter().cloned())
+        .chain(disk_directory_paths)
         .chain((disks_owned || !report.installed_disks.is_empty()).then(|| fstab.to_owned()))
         .chain(
             report
@@ -896,7 +911,16 @@ fn prepare_disk_resources(
     let result = (|| -> io::Result<()> {
         if report.installing {
             if let Some(config) = &config {
-                report.installed_disks = disks::installed_entries(config, &bundle.manifest.host)?;
+                let (entries, directories) =
+                    disks::installed_entries(config, &bundle.manifest.host)?;
+                report.installed_disks = entries;
+                prepare_disk_directories(
+                    directories,
+                    &BTreeSet::new(),
+                    desired,
+                    source.as_ref(),
+                    report,
+                )?;
             }
             return Ok(());
         }
@@ -923,7 +947,9 @@ fn prepare_disk_resources(
         let system_unit_dir = systemd::Manager::system().unit_dir();
         let declared_mounts = units
             .keys()
-            .filter(|(uid, name)| uid.is_none() && name.ends_with(".mount"))
+            .filter(|(uid, name)| {
+                uid.is_none() && (name.ends_with(".mount") || name.ends_with(".automount"))
+            })
             .map(|(_, name)| name.clone());
         let declared_mount_files = desired.keys().filter_map(|path| {
             let parent = path.parent()?;
@@ -937,7 +963,8 @@ fn prepare_disk_resources(
                     )
                 );
             let name = path.file_name()?.to_str()?;
-            (known_dir && name.ends_with(".mount")).then(|| name.to_owned())
+            (known_dir && (name.ends_with(".mount") || name.ends_with(".automount")))
+                .then(|| name.to_owned())
         });
         let plan = disks::plan(
             config.as_ref(),
@@ -951,6 +978,18 @@ fn prepare_disk_resources(
                 "/etc/fstab changed during disks preflight; rerun dotm plan",
             ));
         }
+        let directory_activations = plan
+            .starts
+            .iter()
+            .filter_map(|entry| entry.mountpoint.as_deref())
+            .collect();
+        prepare_disk_directories(
+            plan.directory_plan()?,
+            &directory_activations,
+            desired,
+            source.as_ref(),
+            report,
+        )?;
         for target in plan
             .starts
             .iter()
@@ -1012,6 +1051,51 @@ fn prepare_disk_resources(
             report.errors.push(issue(error.to_string()));
         }
     }
+}
+
+fn prepare_disk_directories(
+    mut directories: disks::DirectoryPlan,
+    activations: &BTreeSet<&str>,
+    desired: &BTreeMap<PathBuf, Option<resolve::ResolvedResource>>,
+    source: Option<&Source>,
+    report: &mut Plan,
+) -> io::Result<()> {
+    let Some(source) = source else {
+        return Ok(());
+    };
+    for path in directories.paths() {
+        if path == Path::new(disks::FSTAB)
+            || path.starts_with(crate::state::originals::SYSTEM_ORIGINALS)
+            || desired.contains_key(&path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "disk directory {} conflicts with another resource",
+                    path.display()
+                ),
+            ));
+        }
+        if let Some(parent) = path.ancestors().skip(1).find(|parent| {
+            matches!(
+                desired.get(*parent),
+                Some(Some(resolve::ResolvedResource::Complete(resource)))
+                    if resource.kind.kind() != ResourceKind::Directory
+            )
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "disk directory {} has a non-directory resource at {}",
+                    path.display(),
+                    parent.display()
+                ),
+            ));
+        }
+    }
+    directories.inspect(activations, source, report)?;
+    report.disk_directories = directories;
+    Ok(())
 }
 
 struct SensitiveBackup<'a> {

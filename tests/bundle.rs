@@ -1600,3 +1600,144 @@ fn disks_cache_rejects_a_layout_link_retargeted_outside_the_workspace() {
         "{diagnostic}"
     );
 }
+
+#[test]
+fn disk_directories_survive_ruby_evaluation_and_bundle_verification() {
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(workspace.path(), "hosts/lab/host.rb", "# lab\n");
+    put(
+        workspace.path(),
+        "hosts/lab/disks.rb",
+        r#"
+disk :lab, device: :runtime do
+  gpt do
+    partition :archive, size: "512MiB" do
+      filesystem :ext4, mountpoint: "/archive" do
+        directory ".", owner: 12001, group: "users", mode: 0o2750
+        directory "jobs/ready"
+      end
+    end
+    partition :scratch, size: "512MiB" do
+      filesystem :xfs, mountpoint: "/scratch" do
+        directory "cache", group: 93
+      end
+    end
+    partition :single, size: "512MiB" do
+      filesystem :btrfs, mountpoint: "/single" do
+        directory "build", mode: 0o700
+      end
+    end
+    partition :multi, size: :remaining do
+      filesystem :btrfs do
+        subvolume "@documents", mountpoint: "/documents" do
+          directory "notes", owner: "alice"
+        end
+        subvolume "@backup", mountpoint: "/backup" do
+          directory "daily"
+        end
+        subvolume "@untouched", mountpoint: "/untouched"
+      end
+    end
+  end
+end
+"#,
+    );
+    let result = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
+    assert_eq!(
+        bundle
+            .manifest
+            .required_capabilities
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["disks_directories", "disks_fstab"].into_iter().collect()
+    );
+    let declaration = bundle
+        .manifest
+        .declarations
+        .iter()
+        .find(|decl| decl.kind == "disks")
+        .unwrap();
+    let partitions = declaration.attributes["disks"][0]["partitions"]
+        .as_array()
+        .unwrap();
+    let mount = |path: &str| {
+        partitions
+            .iter()
+            .flat_map(|part| part["mounts"].as_array().unwrap())
+            .find(|mount| mount["path"] == path)
+            .unwrap()
+    };
+    let archive = mount("/archive")["directories"].as_array().unwrap();
+    let root = archive.iter().find(|dir| dir["path"] == ".").unwrap();
+    assert_eq!(root["owner"], 12001);
+    assert_eq!(root["group"], "users");
+    assert_eq!(root["mode"], 0o2750);
+    let ready = archive
+        .iter()
+        .find(|dir| dir["path"] == "jobs/ready")
+        .unwrap();
+    assert!(ready["mode"].is_null() && ready["owner"].is_null() && ready["group"].is_null());
+    assert_eq!(mount("/scratch")["directories"][0]["group"], 93);
+    assert_eq!(mount("/single")["subvol"], "@single");
+    assert_eq!(mount("/single")["directories"][0]["path"], "build");
+    assert_eq!(mount("/documents")["directories"][0]["owner"], "alice");
+    assert_eq!(mount("/backup")["directories"][0]["path"], "daily");
+    assert!(mount("/untouched").get("directories").is_none());
+}
+
+#[test]
+fn bundle_receiver_rejects_invalid_disk_directory_metadata() {
+    use serde_json::json;
+
+    let workspace = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    put(
+        workspace.path(),
+        "hosts/lab.rb",
+        r#"
+disks do
+  disk :storage, device: :runtime do
+    gpt do
+      partition :data, size: :remaining do
+        filesystem :ext4, mountpoint: "/data" do
+          directory ".", mode: 0o750
+          directory "jobs/ready", owner: "alice"
+        end
+      end
+    end
+  end
+end
+"#,
+    );
+    let result = info(build(workspace.path(), home.path(), false));
+    let bundle = read_verified(&fs::read(result.path).unwrap(), &result.sha256).unwrap();
+    let manifest = serde_json::to_value(bundle.manifest).unwrap();
+    let mut altered = manifest.clone();
+    altered["required_capabilities"] = json!(["disks_fstab"]);
+    assert!(bundle_assertions::read_with_blobs(&altered, []).is_err());
+
+    let mount = "/declarations/0/attributes/disks/0/partitions/0/mounts/0";
+    for directories in [
+        json!([{"path":"/absolute"}]),
+        json!([{"path":"../escape"}]),
+        json!([{"path":"a/./b"}]),
+        json!([{"path":"."}, {"path":"."}]),
+        json!([{"path":"a", "mode": 0o10000}]),
+        json!([{"path":"a", "owner": 4294967295u32}]),
+        json!([{"path":"a", "group": ""}]),
+        json!([{"path":"a", "source":"unexpected"}]),
+    ] {
+        let mut altered = manifest.clone();
+        altered.pointer_mut(mount).unwrap()["directories"] = directories.clone();
+        assert!(
+            bundle_assertions::read_with_blobs(&altered, []).is_err(),
+            "receiver accepted {directories}"
+        );
+    }
+    let mut read_only = manifest;
+    read_only.pointer_mut(mount).unwrap()["options"] = json!(["ro"]);
+    assert!(bundle_assertions::read_with_blobs(&read_only, []).is_err());
+}

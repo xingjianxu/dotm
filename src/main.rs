@@ -52,6 +52,7 @@ fn run() -> io::Result<u8> {
         | Command::Daemon
         | Command::BuildImage { .. }
         | Command::DiskProvision
+        | Command::InitializeDiskDirectories
         | Command::ReloadDaemon
         | Command::InstallApply { .. }
         | Command::Complete {
@@ -116,6 +117,7 @@ fn run() -> io::Result<u8> {
         Command::Daemon => dotm::daemon::server::serve_production().map(|()| 0),
         Command::BuildImage { output } => install_cli::serve_build_image(output),
         Command::DiskProvision => disk_cli::serve_provision(),
+        Command::InitializeDiskDirectories => dotm::target::run_disk_directory_initialization(),
         Command::ReloadDaemon => reload_daemon(),
         Command::InstallApply { .. } => plan_cli::install(),
         Command::ActionEnvExec(options) => options.run(true),

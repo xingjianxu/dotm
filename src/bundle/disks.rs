@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +11,16 @@ use crate::build::{Declaration, SourceLocation, systemd_path_escape};
 pub struct DisksConfig {
     pub source: SourceLocation,
     pub disks: Vec<DisksDisk>,
+}
+
+impl DisksConfig {
+    pub(crate) fn uses_directories(&self) -> bool {
+        self.disks
+            .iter()
+            .flat_map(|disk| &disk.partitions)
+            .flat_map(|partition| &partition.mounts)
+            .any(|mount| !mount.directories.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -38,6 +48,37 @@ pub struct DisksMount {
     pub path: Option<String>,
     pub subvol: Option<String>,
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<DisksDirectory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisksDirectory {
+    /// Normalized path relative to the mountpoint, or "." for the mount root.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<DirectoryIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<DirectoryIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum DirectoryIdentity {
+    Name(String),
+    Id(u32),
+}
+
+impl DirectoryIdentity {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Name(name) => !name.is_empty() && !name.contains('\0'),
+            Self::Id(id) => *id != u32::MAX,
+        }
+    }
 }
 
 pub(super) fn read_disks_config<C>(
@@ -79,7 +120,8 @@ pub(super) fn read_disks_config<C>(
     let disks = Vec::<DisksDisk>::deserialize(attributes)
         .map_err(|error| issue(&format!("invalid disks attributes: {error}")))?;
     let paths = validate_disks(&disks).map_err(|error| issue(&error))?;
-    check_conflicts(declarations, paths).map_err(|error| issue(&error))?;
+    let directories = validate_directories(&disks, &paths).map_err(|error| issue(&error))?;
+    check_conflicts(declarations, paths, &directories).map_err(|error| issue(&error))?;
     Ok(Some(DisksConfig {
         source: source.clone(),
         disks,
@@ -178,9 +220,78 @@ fn validate_disks(disks: &[DisksDisk]) -> Result<BTreeSet<&str>, String> {
     Ok(paths)
 }
 
+fn validate_directories(
+    disks: &[DisksDisk],
+    mounts: &BTreeSet<&str>,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let mut paths = BTreeSet::new();
+    for partition in disks.iter().flat_map(|disk| &disk.partitions) {
+        for mount in partition
+            .mounts
+            .iter()
+            .filter(|mount| !mount.directories.is_empty())
+        {
+            let Some(mountpoint) = mount.path.as_deref() else {
+                return Err("directories require a mounted filesystem".into());
+            };
+            if !matches!(partition.fs.as_str(), "ext4" | "xfs" | "btrfs")
+                || mount.options.iter().any(|option| option == "ro")
+            {
+                return Err(format!(
+                    "directories at {mountpoint:?} require a writable ext4, XFS or Btrfs filesystem"
+                ));
+            }
+            let root = Path::new(mountpoint);
+            for directory in &mount.directories {
+                let relative = directory.path.as_str();
+                if relative != "."
+                    && (relative
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
+                        || relative.chars().any(char::is_control))
+                {
+                    return Err(format!(
+                        "invalid directory path {relative:?} at {mountpoint:?}"
+                    ));
+                }
+                if directory.mode.is_some_and(|mode| mode > 0o7777)
+                    || [&directory.owner, &directory.group]
+                        .into_iter()
+                        .flatten()
+                        .any(|identity| !identity.valid())
+                {
+                    return Err(format!(
+                        "invalid attributes for directory {relative:?} at {mountpoint:?}"
+                    ));
+                }
+
+                let path = if relative == "." {
+                    root.to_owned()
+                } else {
+                    root.join(relative)
+                };
+                for ancestor in path.ancestors().take_while(|&path| path != root) {
+                    if ancestor.to_str().is_some_and(|path| mounts.contains(path)) {
+                        return Err(format!(
+                            "directory {relative:?} at {mountpoint:?} crosses mount {ancestor:?}"
+                        ));
+                    }
+                }
+                if !paths.insert(path) {
+                    return Err(format!(
+                        "duplicate directory {relative:?} at {mountpoint:?}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(paths)
+}
+
 fn check_conflicts<C>(
     declarations: &[Declaration<C>],
     paths: BTreeSet<&str>,
+    directories: &BTreeSet<PathBuf>,
 ) -> Result<(), String> {
     let mut mount_units = BTreeMap::new();
     for path in paths {
@@ -203,6 +314,11 @@ fn check_conflicts<C>(
         };
         let collision = match entry.kind.as_str() {
             "file" | "directory" | "symlink" if Path::new(argument) == Path::new("/etc/fstab") => {
+                Some(format!("{} {argument:?}", entry.kind))
+            }
+            "file" | "directory" | "directory_tree" | "symlink"
+                if directories.contains(Path::new(argument)) =>
+            {
                 Some(format!("{} {argument:?}", entry.kind))
             }
             "systemd_unit_file"
