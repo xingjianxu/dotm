@@ -119,11 +119,12 @@ impl LiveMounts {
         if self.mounted_entry(entry)?.is_none() {
             return Err(invalid("mount point is no longer mounted"));
         }
+        let options_arg = remount_options_arg(&entry.device.fs, before, after);
         let output = mount_command()
             .args([
                 "--options-source=fstab",
                 "-o",
-                "remount",
+                &options_arg,
                 "--target",
                 &entry.target,
             ])
@@ -571,6 +572,39 @@ fn mount_command() -> Command {
     command
 }
 
+fn remount_options_arg(fs: &str, before: &[String], after: &[String]) -> String {
+    let before_set: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+    let after_set: BTreeSet<&str> = after.iter().map(String::as_str).collect();
+    let mut args = vec!["remount"];
+
+    let has_after_atime = after_set
+        .iter()
+        .any(|option| matches!(*option, "noatime" | "relatime" | "strictatime" | "atime"));
+    let has_after_compress = after_set
+        .iter()
+        .any(|option| option.starts_with("compress=") || option.starts_with("compress-force="));
+
+    for option in before_set.difference(&after_set) {
+        match *option {
+            "ro" if !after_set.contains("rw") => args.push("rw"),
+            "noatime" if !has_after_atime => args.push("relatime"),
+            "nodev" => args.push("dev"),
+            "nosuid" => args.push("suid"),
+            "noexec" => args.push("exec"),
+            _ if fs == "btrfs"
+                && !has_after_compress
+                && (option.starts_with("compress=") || option.starts_with("compress-force=")) =>
+            {
+                args.push("compress=none");
+            }
+            _ => {}
+        }
+    }
+
+    args.dedup();
+    args.join(",")
+}
+
 fn verify_remount_options(
     live_options: &str,
     fs: &str,
@@ -938,6 +972,38 @@ mod tests {
         assert_eq!(
             std::fs::read(root.path().join("media/keep")).unwrap(),
             b"local file"
+        );
+    }
+
+    #[test]
+    fn builds_explicit_negation_options_for_removed_flags() {
+        let s = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            remount_options_arg("btrfs", &[], &s(&["compress=zstd:3"])),
+            "remount"
+        );
+        assert_eq!(
+            remount_options_arg(
+                "btrfs",
+                &s(&[
+                    "compress=zstd:3",
+                    "noatime",
+                    "nodev",
+                    "nosuid",
+                    "noexec",
+                    "ro"
+                ]),
+                &[],
+            ),
+            "remount,compress=none,relatime,dev,exec,suid,rw"
+        );
+        assert_eq!(
+            remount_options_arg(
+                "btrfs",
+                &s(&["compress=zstd:3", "noatime"]),
+                &s(&["compress=zstd:1", "strictatime"]),
+            ),
+            "remount"
         );
     }
 
