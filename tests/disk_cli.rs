@@ -1881,7 +1881,7 @@ fn rejects_invalid_disk_directory_declarations_in_both_build_entry_points() {
         "filesystem(:vfat, mountpoint: '/data') { directory 'fat' }",
         "filesystem(:ext4) { directory 'no-mount' }",
         "filesystem(:btrfs) { subvolume '@a', mountpoint: '/data' do; directory 'other/hidden'; end; subvolume '@b', mountpoint: '/data/other' }",
-        "filesystem(:btrfs) { subvolume '@a', mountpoint: '/data', snapper: true do; directory '.snapshots/subdir'; end }",
+        "filesystem(:btrfs) { subvolume '@a', mountpoint: '/data', snapper: {name: :archive} do; directory '.snapshots/subdir'; end }",
     ] {
         workspace.disks(&format!(
             "disk :lab, device: :runtime do\n  gpt do\n    partition :data, size: :remaining do\n      {filesystem}\n    end\n  end\nend\n"
@@ -1894,10 +1894,14 @@ fn rejects_invalid_disk_directory_declarations_in_both_build_entry_points() {
             workspace.generate("directory-layout.sh", &[]),
         ] {
             assert_eq!(output.status.code(), Some(2), "{filesystem}: {output:?}");
+            let error = String::from_utf8_lossy(&output.stderr);
             assert!(
-                String::from_utf8_lossy(&output.stderr).contains("hosts/lab/disks.rb:4"),
+                error.contains("hosts/lab/disks.rb:4"),
                 "{filesystem}: {output:?}"
             );
+            if filesystem.contains("other/hidden") || filesystem.contains(".snapshots/subdir") {
+                assert!(error.contains("crosses mount"), "{filesystem}: {error}");
+            }
         }
         assert!(!workspace.path().join("directory-layout.sh").exists());
     }

@@ -44,23 +44,23 @@ fn run() -> io::Result<u8> {
     if matches!(cli.command, Command::Update) {
         return run_update();
     }
-    let internal = match &cli.command {
+    let internal = matches!(
+        &cli.command,
         Command::Target(_)
-        | Command::Inspect { .. }
-        | Command::SyncRead { .. }
-        | Command::InitializeState
-        | Command::Daemon
-        | Command::BuildImage { .. }
-        | Command::DiskProvision
-        | Command::InitializeDiskDirectories
-        | Command::ReloadDaemon
-        | Command::InstallApply { .. }
-        | Command::Complete {
-            kind: completion_cli::Kind::Syntax,
-        }
-        | Command::ActionEnvExec(_) => true,
-        _ => false,
-    };
+            | Command::Inspect { .. }
+            | Command::SyncRead { .. }
+            | Command::InitializeState
+            | Command::Daemon
+            | Command::BuildImage { .. }
+            | Command::DiskProvision
+            | Command::InitializeDiskDirectories
+            | Command::ReloadDaemon
+            | Command::InstallApply { .. }
+            | Command::Complete {
+                kind: completion_cli::Kind::Syntax,
+            }
+            | Command::ActionEnvExec(_)
+    );
     let color = cli.global.color.unwrap_or_default();
     let ctx = match RuntimeContext::resolve(cli.global, internal) {
         Ok(ctx) => ctx,

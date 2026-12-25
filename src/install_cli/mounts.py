@@ -63,6 +63,7 @@ class Layout:
         self.mount_ancestors = {str(parent) for path in self.by_path for parent in PurePosixPath(path).parents}
         self.options = [set(row["options"].split(",")) for row in self.mounts]
         self.snapshots = data["snapshots"]
+        self.mutable_mount_roots = data.get("mutable_mount_roots", [])
 
     def index(self, path):
         while path not in self.by_path:
@@ -107,6 +108,20 @@ class Layout:
                     f"挂载点 {self.mounts[idx]['path']!r} 需要 Unix 文件系统以承载 {path!r}")
         for path in REQUIRED_EXEC:
             self.check(self.index(path), "noexec", path)
+        require(isinstance(self.mutable_mount_roots, list), "可更改属主或写权限的挂载点列表无效")
+        for idx in self.mutable_mount_roots:
+            require(type(idx) is int and 0 <= idx < len(self.mounts), "目录声明对应的挂载点无效")
+            mount = self.mounts[idx]["path"]
+            require(mount in self.by_path, "普通目录只能声明在文件系统挂载点")
+            critical = next((path for path in (*writes, *REQUIRED_EXEC) if underneath(path, mount)), None)
+            if critical is None:
+                critical = next((path for path in ("/etc", "/usr", "/boot") if underneath(mount, path)), None)
+            require(critical is None,
+                    f"挂载点 {mount!r} 承载安装路径 {critical!r}，"
+                    "directory '.' 须保持 root 所有且禁止组和其他用户写入")
+            require(mount not in self.mount_ancestors,
+                    f"挂载点 {mount!r} 承载其他挂载点，"
+                    "directory '.' 须保持 root 所有且禁止组和其他用户写入")
 
 
 @contextmanager

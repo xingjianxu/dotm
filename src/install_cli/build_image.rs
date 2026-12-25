@@ -25,10 +25,10 @@ use super::BuildImageArgs;
 use super::generate::{
     DEFAULT_ARCH_MIRROR, DSL, MODULES, REPOSITORY_ARCHIVE, SYSTEM_UNIT_ROOTS, bash, boot_query,
     check_inputs, check_repository_inputs, check_resource_conflicts, checked, create_staged_file,
-    default_esp_masks, file_sha256, lock_publication, native_arch, normalize_arch_mirror,
-    prepare_resources, recheck_evaluators, recheck_repository, record_repository,
-    replaceable_output, report_bundle_error, repository_identity, requirements, secret_blobs,
-    set_boot_options, validate_repository, write_json,
+    default_esp_masks, file_sha256, installation_layout_json, lock_publication, native_arch,
+    normalize_arch_mirror, prepare_resources, recheck_evaluators, recheck_repository,
+    record_repository, replaceable_output, report_bundle_error, repository_identity, requirements,
+    secret_blobs, set_boot_options, validate_repository, write_json,
 };
 use super::repository::RepositoryPayload;
 use crate::disk_cli::{self, DiskError, Layout, ScriptSources};
@@ -216,7 +216,14 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
             let secret_stage = create_sensitive_tempdir()?;
             let description = secret_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
-            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            stage_description(
+                &description,
+                &mut scripts,
+                layout,
+                &install,
+                &built.verified,
+                &built.bytes,
+            )?;
             copy_repository(&repository_archive, &description)?;
             let boot_packages = validate_description(
                 &description,
@@ -293,7 +300,14 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
                 .tempdir()?;
             let description = client_stage.path().join("description");
             DirBuilder::new().mode(0o700).create(&description)?;
-            stage_description(&description, &mut scripts, layout, &install, &built.bytes)?;
+            stage_description(
+                &description,
+                &mut scripts,
+                layout,
+                &install,
+                &built.verified,
+                &built.bytes,
+            )?;
             copy_repository(&repository_archive, &description)?;
             let _boot_packages = validate_description(
                 &description,
@@ -653,7 +667,14 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
     install["dotm_channel"] = json!(&request.channel);
 
     let mut scripts = ScriptSources::default();
-    stage_description(&description, &mut scripts, &layout, &install, &bundle_bytes)?;
+    stage_description(
+        &description,
+        &mut scripts,
+        &layout,
+        &install,
+        &verified,
+        &bundle_bytes,
+    )?;
     let boot_packages =
         validate_description(&description, &verified, &layout, "disk layout declaration")?;
 
@@ -771,6 +792,7 @@ fn stage_description(
     scripts: &mut ScriptSources,
     layout: &Layout,
     install: &Value,
+    verified: &VerifiedBundle,
     bundle_bytes: &[u8],
 ) -> io::Result<()> {
     for (name, path) in MODULES {
@@ -780,8 +802,7 @@ fn stage_description(
     create_staged_file(&description.join("build_image.py"))?
         .write_all(scripts.read(BUILD_IMAGE_PY)?.as_bytes())?;
 
-    let mut layout_json = serde_json::to_value(layout)?;
-    layout_json["schema"] = json!(1);
+    let layout_json = installation_layout_json(layout, verified)?;
     write_json(&description.join("layout.json"), &layout_json)?;
     write_json(&description.join("install.json"), install)?;
     create_staged_file(&description.join("bundle.tar.zst"))?.write_all(bundle_bytes)?;

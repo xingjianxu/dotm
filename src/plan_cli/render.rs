@@ -697,6 +697,10 @@ fn disks(disk: &Value, phase: Phase, succeeded: bool) -> Vec<Row> {
         let (mark, title) = match directory["status"].as_str() {
             Some("applied") => (Mark::Success, format!("已配置磁盘目录 {path}")),
             Some("mount_pending") => (Mark::Pending, format!("挂载后检查磁盘目录 {path}")),
+            Some("remount_pending") => (
+                Mark::Pending,
+                format!("重新挂载为可写后配置磁盘目录 {path}"),
+            ),
             Some("identity_pending") => (Mark::Pending, format!("账号就绪后检查磁盘目录 {path}")),
             Some("first_boot_pending") => (Mark::Pending, format!("首次启动后配置磁盘目录 {path}")),
             _ => (Mark::Update, format!("配置磁盘目录 {path}")),

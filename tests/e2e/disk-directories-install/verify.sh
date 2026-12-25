@@ -17,7 +17,7 @@ jq -e --arg partuuid "$partuuid" '
     .disk == "system" and .partition == "archive" and .fs == "ext4" and .partuuid == $partuuid)
 ' /var/lib/dotm/disk-binding.json
 [[ $(stat -c '%u:%g %a' /var/lib/dotm511-system) == '0:0 700' ]]
-[[ $(stat -c '%u:%g %a' /archive) == '0:0 750' ]]
+[[ $(stat -c '%u:%g %a' /archive) == '29151:0 770' ]]
 [[ $(stat -c '%u:%g %a' /archive/jobs) == '0:0 755' ]]
 [[ $(stat -c '%u:%g %a' /archive/jobs/ready) == '29151:0 700' ]]
 

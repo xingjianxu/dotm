@@ -835,18 +835,20 @@ read_exact_mount() {
 }
 
 assert_safe_path() {
-  local path=$1 parent mode data owner
+  local path=$1 mounted_leaf=${2:-0} parent mode data owner
   valid_absolute_path "$path" || die "路径须为非根目录的规范绝对路径: $path"
   parent=$path
   while [[ $parent ]]; do
     [[ ! -L $parent ]] || die "挂载或安装路径包含符号链接: $parent"
     if [[ -e $parent ]]; then
       [[ -d $parent ]] || die "路径不是目录: $parent"
-      data=$(stat -c '%u %a' -- "$parent") || die "无法检查 $parent 的属主"
-      read -r owner mode <<< "$data"
-      [[ $mode =~ ^[0-7]{3,4}$ && $owner == 0 ]] || die "目录必须归 root 所有: $parent"
-      if (( (8#$mode & 0022) != 0 )) && { (( (8#$mode & 01000) == 0 )) || [[ $parent == "$path" ]]; }; then
-        die "目录 $parent 对同组或其他用户可写"
+      if [[ $parent != "$path" || $mounted_leaf != 1 ]]; then
+        data=$(stat -c '%u %a' -- "$parent") || die "无法检查 $parent 的属主"
+        read -r owner mode <<< "$data"
+        [[ $mode =~ ^[0-7]{3,4}$ && $owner == 0 ]] || die "目录必须归 root 所有: $parent"
+        if (( (8#$mode & 0022) != 0 )) && { (( (8#$mode & 01000) == 0 )) || [[ $parent == "$path" ]]; }; then
+          die "目录 $parent 对同组或其他用户可写"
+        fi
       fi
     fi
     parent=${parent%/*}
@@ -920,11 +922,19 @@ check_mount_options() {
 }
 
 verify_mount() {
-  local root=$1 i=$2 part=${M_PART[$2]} target fsroot number permissions
+  local root=$1 i=$2 mutable_mount_roots=${3:-} part=${M_PART[$2]} target fsroot number permissions
+  local mounted_leaf=0
   target=$(mount_path "$root" "$i")
-  assert_safe_path "$target"
+  if [[ " $mutable_mount_roots " == *" $i "* ]]; then
+    mounted_leaf=1
+  else
+    assert_safe_path "$target"
+  fi
   read_exact_mount "$target"
-  ((MOUNT_PRESENT)) || return 1
+  if ((!MOUNT_PRESENT)); then
+    if ((mounted_leaf)); then assert_safe_path "$target"; fi
+    return 1
+  fi
   fsroot=/
   [[ ! ${M_SUBVOL[i]} ]] || fsroot="/${M_SUBVOL[i]}"
   number=$MOUNT_DEVICE
@@ -933,6 +943,9 @@ verify_mount() {
   fi
   [[ $number == "${VERIFIED_NUMBER[part]}" && $MOUNT_TYPE == "${P_FS[part]}" && $MOUNT_FSROOT == "$fsroot" ]] ||
     die "$target 存在非预期挂载（$MOUNT_SOURCE，$MOUNT_TYPE，根 $MOUNT_FSROOT）"
+  # The full installer may have configured the root of this exact filesystem.
+  # Check for symlinks throughout and keep the same protection on its ancestors.
+  if ((mounted_leaf)); then assert_safe_path "$target" 1; fi
   check_mount_options "$target" "${M_OPTS[i]}"
   if [[ ${M_STORE[i]} == 1 ]]; then
     permissions=$(stat -c '%u:%g:%a' -- "$target") || die "无法检查 $target 的属主和权限"
@@ -979,11 +992,11 @@ check_submounts() {
 }
 
 ensure_existing_mounts() {
-  local root=$1 required=$2 i
+  local root=$1 required=$2 mutable_mount_roots=${3:-} i
   check_submounts "$root"
   for i in "${!M_PATH[@]}"; do
     [[ ${P_FS[${M_PART[i]}]} != swap ]] || continue
-    if ! verify_mount "$root" "$i" && ((required)); then
+    if ! verify_mount "$root" "$i" "$mutable_mount_roots" && ((required)); then
       die "缺少必需的挂载: $(mount_path "$root" "$i")"
     fi
   done
@@ -992,14 +1005,14 @@ ensure_existing_mounts() {
 # Preserve previously mounted filesystems. Only mounts opened by this invocation
 # are rolled back by the EXIT handler on failure.
 apply_mounts() {
-  local root=$1 i part path options test_file resolved number
+  local root=$1 mutable_mount_roots=${2:-} i part path options test_file resolved number
   local -a files=()
   check_submounts "$root"
   CLEANUP_ROOT=$root
   for i in "${!M_PATH[@]}"; do
     part=${M_PART[i]}
     [[ ${P_FS[part]} != swap ]] || continue
-    if verify_mount "$root" "$i"; then
+    if verify_mount "$root" "$i" "$mutable_mount_roots"; then
       continue
     fi
     path=$(mount_path "$root" "$i")
@@ -1026,7 +1039,7 @@ apply_mounts() {
     # cannot leave it untracked. Cleanup verifies which mount actually appeared.
     CLEANUP_MOUNTS+=("$i ${VERIFIED_NUMBER[part]}")
     mount -t "${P_FS[part]}" -o "$options" -- "${VERIFIED_PATH[part]}" "$path" || die "无法挂载 $path"
-    verify_mount "$root" "$i" || die "无法核验新建挂载 $path"
+    verify_mount "$root" "$i" "$mutable_mount_roots" || die "无法核验新建挂载 $path"
     MOUNT_DONE+="${MOUNT_DONE:+；}$path"
     printf '  %s 已将 %s 挂载至 %s\n' "$(_disk_paint 1 '32' '[完成]')" "${VERIFIED_PATH[part]}" "$path"
   done

@@ -230,6 +230,30 @@ pub struct Difference {
     pub after: Value,
 }
 
+/// Compare only requested POSIX metadata attributes.
+fn attribute_differences(
+    metadata: Option<&Metadata>,
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> impl Iterator<Item = Difference> {
+    [
+        ("mode", metadata.map(|entry| entry.mode() & 0o7777), mode),
+        ("owner", metadata.map(MetadataExt::uid), uid),
+        ("group", metadata.map(MetadataExt::gid), gid),
+    ]
+    .into_iter()
+    .filter_map(|(attribute, before, after)| {
+        after
+            .filter(|&after| before != Some(after))
+            .map(|after| Difference {
+                attribute,
+                before: json!(before),
+                after: json!(after),
+            })
+    })
+}
+
 #[derive(Debug)]
 pub struct ResourcePlan {
     pub desired: DesiredResource,
@@ -917,6 +941,7 @@ fn prepare_disk_resources(
                 prepare_disk_directories(
                     directories,
                     &BTreeSet::new(),
+                    &BTreeSet::new(),
                     desired,
                     source.as_ref(),
                     report,
@@ -983,9 +1008,15 @@ fn prepare_disk_resources(
             .iter()
             .filter_map(|entry| entry.mountpoint.as_deref())
             .collect();
+        let directory_remounts = plan
+            .remounts
+            .iter()
+            .map(|entry| entry.mountpoint.as_str())
+            .collect();
         prepare_disk_directories(
             plan.directory_plan()?,
             &directory_activations,
+            &directory_remounts,
             desired,
             source.as_ref(),
             report,
@@ -1056,6 +1087,7 @@ fn prepare_disk_resources(
 fn prepare_disk_directories(
     mut directories: disks::DirectoryPlan,
     activations: &BTreeSet<&str>,
+    remounts: &BTreeSet<&str>,
     desired: &BTreeMap<PathBuf, Option<resolve::ResolvedResource>>,
     source: Option<&Source>,
     report: &mut Plan,
@@ -1093,7 +1125,7 @@ fn prepare_disk_directories(
             ));
         }
     }
-    directories.inspect(activations, source, report)?;
+    directories.inspect(activations, remounts, source, report)?;
     report.disk_directories = directories;
     Ok(())
 }
@@ -1348,33 +1380,16 @@ fn compare(
         .metadata
         .as_ref()
         .filter(|_| existing == Some(wanted));
-    for (attribute, before, after) in [
-        (
-            "mode",
-            comparable.map(|metadata| metadata.mode() & 0o7777),
-            resource.mode,
-        ),
-        ("owner", comparable.map(MetadataExt::uid), resource.uid),
-        (
-            "group",
-            comparable.map(MetadataExt::gid),
-            if comparable.is_some() {
-                resource.gid
-            } else {
-                resource.new_entry_gid()
-            },
-        ),
-    ] {
-        if let Some(after) = after
-            && before != Some(after)
-        {
-            diff.push(Difference {
-                attribute,
-                before: json!(before),
-                after: json!(after),
-            });
-        }
-    }
+    diff.extend(attribute_differences(
+        comparable,
+        resource.mode,
+        resource.uid,
+        if comparable.is_some() {
+            resource.gid
+        } else {
+            resource.new_entry_gid()
+        },
+    ));
 
     let change = if existing.is_none() {
         Change::Add

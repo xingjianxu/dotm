@@ -80,7 +80,7 @@ RUBY
 }
 
 ext4_directories=$' do\n        directory ".", mode: 0o750, owner: "dotm511owner", group: 0\n        directory "jobs/ready", mode: 0o700, owner: "dotm511owner"\n        directory "keep"\n      end'
-printf "account 'dotm511owner', uid: 29151, primary_group: 0, create_home: false\n" >"$workspace/hosts/$host/host.rb"
+printf "account 'dotm511owner', uid: 29151, primary_group: \"users\", create_home: false\n" >"$workspace/hosts/$host/host.rb"
 layout "$ext4_directories" >"$disk_file"
 record check 0 dotm check --build -H "$host"
 cp -- /etc/fstab "$evidence/original.fstab"
@@ -112,7 +112,10 @@ udevadm settle
 
 dotm config set host "$host"
 record preview 0 dotm plan --json
-grep -F "$ext4/jobs/ready" "$evidence/preview.out"
+jq -e --arg path "$ext4/jobs/ready" '
+  any(.hosts[0].disks.directories[];
+      .path == $path and .status == "mount_pending" and .mode == 448 and .owner == "dotm511owner")
+' "$evidence/preview.out"
 for path in "$ext4" "$xfs" "$single" "$multi" "$backup"; do
     [[ ! -e $path ]]
 done
@@ -160,12 +163,17 @@ with open(sys.argv[1]) as source:
     host, = json.load(source)["hosts"]
 assert all(change["change"] == "unchanged" for change in host["changes"]), host
 assert host["disks"]["activations"] == [], host
+assert not host["disks"].get("directories"), host
 PY
 chmod 0755 -- "$ext4/jobs/ready"
 chown 0 -- "$ext4/jobs/ready"
 chgrp 1 -- "$ext4/jobs/ready"
 record drift 0 dotm plan --json
-grep -F "$ext4/jobs/ready" "$evidence/drift.out"
+jq -e --arg path "$ext4/jobs/ready" '
+  .hosts[0].disks.directories as $dirs |
+  ($dirs | length) == 1 and $dirs[0].path == $path and
+  ($dirs[0].diff | map(.attribute) | sort) == ["mode", "owner"]
+' "$evidence/drift.out"
 record repair 0 dotm apply --json
 [[ $(stat -c '%u:%g %a' "$ext4/jobs/ready") == '29151:1 700' ]]
 

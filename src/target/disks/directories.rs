@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open, openat};
 use nix::sys::stat::Mode;
+use nix::sys::statvfs::{FsFlags, fstatvfs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -202,6 +203,10 @@ struct MountedRoot {
 }
 
 impl MountedRoot {
+    fn is_read_only(&self) -> io::Result<bool> {
+        Ok(fstatvfs(&self.root)?.flags().contains(FsFlags::ST_RDONLY))
+    }
+
     fn directory(&self, path: &str, create: bool) -> io::Result<Option<File>> {
         let mut directory = self.root.try_clone()?;
         if path == "." {
@@ -224,8 +229,7 @@ impl MountedRoot {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     crate::apply::create_disk_directory(&directory, name, |staged| {
                         self.check_mount(staged)
-                    })?;
-                    open_dir(&directory, name)?
+                    })?
                 }
                 Err(error) => return Err(error),
             };
@@ -323,42 +327,29 @@ fn identity_error(error: resolve::AttributeError) -> io::Error {
 }
 
 fn differences(existing: Option<&File>, attrs: &Attributes) -> io::Result<Vec<Difference>> {
-    let Some(existing) = existing else {
-        let mut changes = vec![Difference {
+    let metadata = existing.map(File::metadata).transpose()?;
+    let mut changes = Vec::new();
+    let (mode, uid, gid) = if metadata.is_none() {
+        changes.push(Difference {
             attribute: "type",
             before: Value::Null,
             after: json!("directory"),
-        }];
-        for (attribute, after) in [
-            ("mode", attrs.mode.unwrap_or(0o755)),
-            ("owner", attrs.uid.unwrap_or(0)),
-            ("group", attrs.gid.unwrap_or(0)),
-        ] {
-            changes.push(Difference {
-                attribute,
-                before: Value::Null,
-                after: json!(after),
-            });
-        }
-        return Ok(changes);
+        });
+        (
+            Some(attrs.mode.unwrap_or(0o755)),
+            Some(attrs.uid.unwrap_or(0)),
+            Some(attrs.gid.unwrap_or(0)),
+        )
+    } else {
+        (attrs.mode, attrs.uid, attrs.gid)
     };
-    let stat = existing.metadata()?;
-    Ok([
-        ("mode", stat.permissions().mode() & 0o7777, attrs.mode),
-        ("owner", stat.uid(), attrs.uid),
-        ("group", stat.gid(), attrs.gid),
-    ]
-    .into_iter()
-    .filter_map(|(attribute, before, after)| {
-        after
-            .filter(|&after| after != before)
-            .map(|after| Difference {
-                attribute,
-                before: json!(before),
-                after: json!(after),
-            })
-    })
-    .collect())
+    changes.extend(crate::target::attribute_differences(
+        metadata.as_ref(),
+        mode,
+        uid,
+        gid,
+    ));
+    Ok(changes)
 }
 
 impl DirectoryPlan {
@@ -463,6 +454,7 @@ impl DirectoryPlan {
     pub(crate) fn inspect(
         &mut self,
         starts: &BTreeSet<&str>,
+        remounts: &BTreeSet<&str>,
         source: &Source,
         report: &mut Plan,
     ) -> io::Result<()> {
@@ -478,6 +470,11 @@ impl DirectoryPlan {
                         ready.task.mountpoint
                     )));
                 }
+                let read_only = root
+                    .as_ref()
+                    .map(MountedRoot::is_read_only)
+                    .transpose()?
+                    .unwrap_or(false);
                 for directory in &ready.task.directories {
                     let mut row = DirectoryReport::new(&ready.task, directory, "mount_pending");
                     let (attrs, deferred) = plan_identities(directory, &row.path, source, report)?;
@@ -492,6 +489,16 @@ impl DirectoryPlan {
                         };
                         if row.diff.is_empty() && !deferred {
                             continue;
+                        }
+                        if read_only {
+                            if !remounts.contains(ready.task.mountpoint.as_str()) {
+                                return Err(invalid(format!(
+                                    "{}: the mounted filesystem at {} is read-only",
+                                    row.path.display(),
+                                    ready.task.mountpoint
+                                )));
+                            }
+                            row.status = "remount_pending";
                         }
                     }
                     reports.push(row);
@@ -563,6 +570,7 @@ fn apply_task(
             task.mountpoint
         ))
     })?;
+    let read_only = root.is_read_only()?;
     let mut directories: Vec<_> = task.directories.iter().collect();
     directories.sort_unstable_by(|a, b| {
         let count = |path: &str| {
@@ -592,6 +600,13 @@ fn apply_task(
         row.diff = path_result(&row.path, differences(existing.as_ref(), &attrs))?;
         if row.diff.is_empty() {
             continue;
+        }
+        if read_only {
+            return Err(invalid(format!(
+                "{}: the mounted filesystem at {} is read-only",
+                row.path.display(),
+                task.mountpoint
+            )));
         }
         let handle = match existing {
             Some(handle) => handle,
@@ -672,4 +687,75 @@ pub(crate) fn apply_pending_disk_directories(
         apply_task(&ready, &mounts, None, &mut reports)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn mounted_root(path: &Path) -> MountedRoot {
+        let root = open(path, DIRECTORY_FLAGS, Mode::empty()).unwrap().into();
+        let id = mount_id(&root).unwrap();
+        MountedRoot { root, id }
+    }
+
+    #[test]
+    fn directory_preview_stays_within_the_verified_mount() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = mounted_root(temp.path());
+        symlink("/", temp.path().join("outside")).unwrap();
+        assert!(root.directory("missing/child", false).unwrap().is_none());
+        assert!(!temp.path().join("missing").exists());
+        for path in ["outside", "outside/tmp", "../outside", "/tmp"] {
+            assert_eq!(
+                root.directory(path, false).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{path}"
+            );
+        }
+        let filesystem_root = mounted_root(Path::new("/"));
+        let other_mount = filesystem_root.directory("proc", false).unwrap_err();
+        assert!(other_mount.to_string().contains("crosses another mount"));
+    }
+
+    #[test]
+    fn installation_proof_matches_the_kernel_mount_id_and_uuid() {
+        let root = mounted_root(Path::new("/"));
+        let record = |id, target: &str, uuid| Mounted {
+            id,
+            target: target.to_owned(),
+            uuid,
+            fstype: "ext4".into(),
+            fsroot: "/".into(),
+        };
+        let task = DiskDirectoryTask {
+            disk: "local".into(),
+            partition: "data".into(),
+            mountpoint: "/".into(),
+            filesystem: "ext4".into(),
+            subvol: None,
+            partuuid: None,
+            directories: Vec::new(),
+        };
+        let mounts = Mounts {
+            filesystems: vec![record(root.id, "/", None)],
+        };
+        let uuid = "61bab7e6-bb21-4a3e-bdd0-a955fc3a694d";
+        let proof = |id| Mounts {
+            filesystems: vec![record(id, "/mnt", Some(uuid.into()))],
+        };
+        assert!(
+            mounts
+                .open(&task, uuid, Some(&proof(root.id)))
+                .unwrap()
+                .is_some()
+        );
+        assert!(mounts.open(&task, uuid, Some(&proof(root.id + 1))).is_err());
+        assert!(
+            mounts
+                .open(&task, "another-uuid", Some(&proof(root.id)))
+                .is_err()
+        );
+    }
 }

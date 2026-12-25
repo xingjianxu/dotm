@@ -12,7 +12,7 @@ disk :system, device: :runtime do
     end
     partition :archive, size: :remaining, label: "DOTM511ARCHIVE" do
       filesystem :ext4, mountpoint: "/archive" do
-        directory ".", owner: "root", group: 0, mode: 0o750
+        directory ".", owner: "dotm511owner", group: 0, mode: 0o770
         directory "jobs/ready", owner: "dotm511owner", group: 0, mode: 0o700
       end
     end

@@ -1485,7 +1485,7 @@ pub(crate) fn create_disk_directory(
     parent: &File,
     name: &OsStr,
     verify: impl FnOnce(&File) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<File> {
     let mut staged = Staged::prepare(parent, &DesiredKind::Directory)?;
     let stat = fstat(&staged.file)?;
     if stat.st_mode & 0o077 != 0 {
@@ -1496,7 +1496,8 @@ pub(crate) fn create_disk_directory(
     let synced_parent = readable_parent(parent)?;
     synced_parent.sync_all()?;
     staged.publish(name, None, None)?;
-    synced_parent.sync_all()
+    synced_parent.sync_all()?;
+    staged.file.try_clone()
 }
 
 pub(crate) fn set_directory_attributes(
