@@ -1096,6 +1096,12 @@ fn prepare_disk_directories(
         return Ok(());
     };
     for path in directories.paths() {
+        if let Some(reason) = resolve::reserved_workspace_path(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("disk directory {}: {reason}", path.display()),
+            ));
+        }
         if path == Path::new(disks::FSTAB)
             || path.starts_with(crate::state::originals::SYSTEM_ORIGINALS)
             || desired.contains_key(&path)

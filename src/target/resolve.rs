@@ -249,6 +249,11 @@ pub(crate) fn check_resource_declarations(bundle: &VerifiedBundle) -> Vec<Issue>
     report.errors
 }
 
+pub(super) fn reserved_workspace_path(path: &Path) -> Option<&'static str> {
+    (path == Path::new(SYSTEM_WORKSPACE) || path.starts_with(SYSTEM_CURRENT))
+        .then_some("the installed workspace root and its .current directory are reserved")
+}
+
 fn collect_resources(
     bundle: &VerifiedBundle,
     key: Option<&TargetKey>,
@@ -381,14 +386,8 @@ fn collect_resources(
             );
             continue;
         };
-        if path == Path::new(SYSTEM_WORKSPACE) || path.starts_with(SYSTEM_CURRENT) {
-            invalid(
-                report,
-                declaration,
-                Some(&path),
-                "path",
-                "the installed workspace root and its .current directory are reserved",
-            );
+        if let Some(reason) = reserved_workspace_path(&path) {
+            invalid(report, declaration, Some(&path), "path", reason);
             continue;
         }
         by_path.entry(path).or_default().push(Located {
