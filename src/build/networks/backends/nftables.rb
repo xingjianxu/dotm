@@ -2,11 +2,14 @@ module Dotm
   module Networks
     module Backends
       class Nftables
+        attr_reader :implementation
+
         def initialize(registry, evaluation)
           @registry = registry
           @evaluation = evaluation
           @rules = {}
           @sites = {}
+          @rule_candidates = []
           @snapshots = {masquerades: [], forwards: [], allow_inputs: [], port_forwards: []}
         end
 
@@ -37,9 +40,12 @@ module Dotm
           args.merge!(@rules)
           args[:extra_config] = fw.extra_config unless fw.extra_config.nil?
 
-          site = fw.site
-          call = ModuleCall.new(site, [], nil, nil, args, [site], true)
-          @evaluation.modules.add("network/nftables", nil, call)
+          @implementation = @registry.generate_module(:firewall, name: :firewall, arguments: args,
+            sites: fw.sites, legacy_module: "network/nftables", dependency: !@registry.explicit_firewall?)
+          @rule_candidates.each do |kind, key, entry, site, auto|
+            @registry.generate_module(:firewall, name: :firewall, arguments: {kind => {key => entry}},
+              sites: [site], legacy_module: "network/nftables", dependency: auto)
+          end
 
           # Report the generated call before any per-host use_module overrides.
           @snapshots.merge(
@@ -52,17 +58,21 @@ module Dotm
         private
 
         def add_rule(kind, key, rule, entry)
-          table = (@rules[kind] ||= {})
-          if table.key?(key)
-            return if table[key] == entry
+          if @registry.dsl_v2?
+            @rule_candidates << [kind, key, entry, rule.site, rule.respond_to?(:auto) && rule.auto]
+          else
+            table = (@rules[kind] ||= {})
+            if table.key?(key)
+              return if table[key] == entry
 
-            previous = @registry.format_location(@sites.fetch([kind, key]))
-            hint = [:allow_input, :port_forward].include?(kind) ? "distinct positional names" : "distinct name: values"
-            raise EvaluationError, "#{@registry.format_location(rule.site)}: firewall #{kind} key #{key.inspect} conflicts with #{previous}; use #{hint}"
+              previous = @registry.format_location(@sites.fetch([kind, key]))
+              hint = [:allow_input, :port_forward].include?(kind) ? "distinct positional names" : "distinct name: values"
+              raise EvaluationError, "#{@registry.format_location(rule.site)}: firewall #{kind} key #{key.inspect} conflicts with #{previous}; use #{hint}"
+            end
+
+            table[key] = entry
+            @sites[[kind, key]] = rule.site
           end
-
-          table[key] = entry
-          @sites[[kind, key]] = rule.site
           details = entry.merge(name: key, site: @registry.format_location(rule.site))
           case kind
           when :forward, :ipv6_forward

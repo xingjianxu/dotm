@@ -7,7 +7,7 @@ module Dotm
           @evaluation = evaluation
         end
 
-        def compile!
+        def compile!(pppoe_implementation: nil)
           return unless @registry.needs_dnsmasq?
 
           pools = build_pools
@@ -28,7 +28,7 @@ module Dotm
           if dns.upstream_network
             pppoe = @registry.resolve_pppoe(dns.upstream_network)
             if pppoe
-              entry = @evaluation.module_entry("network/pppoe")
+              entry = @evaluation.module_entry(pppoe_implementation)
               args[:resolv_file] = ModuleOutputRef.new(entry, nil, :dns_resolv_file, dns.upstream_site)
             end
           elsif dns.upstream_ips
@@ -37,12 +37,43 @@ module Dotm
             args[:upstreams] = dns.nameservers
           end
 
-          site = @registry.dnsmasq_site
-          call = ModuleCall.new(site, [], nil, nil, args, [site], true)
-          @evaluation.modules.add("network/dnsmasq", nil, call)
+          return compile_intents(args, pools) if @registry.dsl_v2?
+
+          @registry.generate_module(:dns, name: :dns, arguments: args, sites: [@registry.dnsmasq_site],
+            legacy_module: "network/dnsmasq")
         end
 
         private
+
+        def compile_intents(arguments, pools)
+          dns = @registry.dns
+          service_sites = [dns.upstream_site, dns.domain_site, dns.search_site, *dns.record_sites.values].compact
+          service_args = arguments.reject { |key, _| [:pools, :hosts, :forward_zones].include?(key) }
+          implementations = pools.flat_map do |name, pool|
+            network = @registry.networks.fetch(name)
+            options = {pools: {name => pool}}
+            options.merge!(service_args) if service_sites.empty?
+            pool_site = network.dhcp&.site || network.ra.site
+            capability = network.dhcp ? :dhcp : :ra
+            result = [@registry.generate_module(capability, name: name, arguments: options,
+              sites: [pool_site, network.ra&.site, *network.sites], legacy_module: "network/dnsmasq")]
+            if network.dhcp && network.ra
+              result << @registry.generate_module(:ra, name: name, arguments: {},
+                sites: [network.ra.site, *network.sites], legacy_module: "network/dnsmasq")
+            end
+            result
+          end
+          unless service_sites.empty?
+            implementations << @registry.generate_module(:dns, name: :dns, arguments: service_args,
+              sites: service_sites, legacy_module: "network/dnsmasq",
+              dependency: dns.upstream_inferred && dns.domain.nil? && dns.search.nil? && dns.record_sites.empty?)
+            dns.record_candidates.each do |kind, name, addresses, site|
+              @registry.generate_module(:dns, name: :dns, arguments: {kind => {name => addresses}},
+                sites: [site], legacy_module: "network/dnsmasq")
+            end
+          end
+          implementations.first
+        end
 
         def build_pools
           pools = {}

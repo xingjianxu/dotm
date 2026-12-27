@@ -7,18 +7,19 @@
 
 ## 声明主机的布局
 
-用 `hosts/lab/disks.rb` 保存 `lab` 的磁盘布局。主机入口仍可以是 `hosts/lab.rb` 或 `hosts/lab/host.rb`。
+用 `hosts/lab/disks.rb` 保存 `lab` 的磁盘布局。下面的快照示例使用新版 DSL。在 `hosts/lab.rb` 或 `hosts/lab/host.rb` 的首条有效语句写 `dsl 2`。独立布局继承主机版本。
 
 ```ruby
 # hosts/lab/disks.rb
 disk :system, device: :runtime, preset: :gpt_btrfs,
-  snapper: { root: true, home: true }
+  snapshots: { root: true, home: true }
 ```
 
 也可以把磁盘语句写在主机配置的顶层 `disks` 块中。内联和独立文件二选一。
 
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
 
 disks do
@@ -60,7 +61,7 @@ GPT 系统盘预设默认把 ESP 挂载到 `/boot`，供 Arch 原生内核和 in
 
 ```ruby
 disk :system, device: :runtime, preset: :gpt_btrfs,
-  snapper: {
+  snapshots: {
     root: { timeline: true, keep: { hourly: 6, daily: 7, weekly: 4 } },
     home: { timeline: false }
   }
@@ -79,7 +80,7 @@ disk :data, device: :runtime do
     partition :projects, size: :remaining, label: "PROJECTS" do
       filesystem :btrfs, label: "DATA", mount_options: ["compress=zstd:3"] do
         subvolume "@projects", mountpoint: "/srv/projects",
-          snapper: {
+          snapshots: {
             name: :projects,
             snapshots_subvolume: "@project_history",
             also_mount_at: "/history/projects",

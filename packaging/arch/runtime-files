@@ -1,9 +1,12 @@
 scripts/release/channel.sh
 src/build/accounts.rb
+src/build/arch.rb
 src/build/content.rb
 src/build/context.rb
+src/build/dsl_version.rb
 src/build/evaluate.rb
 src/build/evaluation.rb
+src/build/login.rb
 src/build/modules.rb
 src/build/networks/address.rb
 src/build/networks/backends/dae.rb
@@ -28,10 +31,14 @@ src/build/parameters.rb
 src/build/ports.rb
 src/build/prelude.rb
 src/build/queries.rb
+src/build/resolution.rb
 src/build/secret_path.rb
+src/build/sysctl.rb
 src/build/systemd.rb
 src/build/systemd_resources.rb
+src/build/tasks.rb
 src/build/validator.rb
+src/build/web.rb
 src/disk_cli/declarations.rb
 src/disk_cli/evaluate.rb
 src/disk_cli/layout.rb
@@ -43,6 +50,7 @@ src/import_cli/inspect.rb
 src/install_cli/apply.sh
 src/install_cli/boot.py
 src/install_cli/boot.sh
+src/install_cli/boot_declaration.rb
 src/install_cli/build_image.py
 src/install_cli/declarations.rb
 src/install_cli/install_state.py

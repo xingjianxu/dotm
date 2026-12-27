@@ -43,8 +43,8 @@ module Dotm
             args[:dhcpv6_pd] = {downstream: downstream.sort.to_h}
           end
 
-          call = ModuleCall.new(pppoe.site, [], nil, nil, args, [pppoe.site], true)
-          @evaluation.modules.add("network/pppoe", nil, call)
+          @registry.generate_module(:pppoe, name: pppoe.name, arguments: args,
+            sites: pppoe.sites + pppoe.delegates.map(&:site), legacy_module: "network/pppoe")
         end
       end
     end

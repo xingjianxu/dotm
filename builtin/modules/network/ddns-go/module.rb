@@ -1,6 +1,7 @@
 scope :system
 
 param :updates, merge: :by_key, default: {}
+param :credentials, merge: :by_key, default: {}
 param :extra_config, merge: :by_key, default: {}
 param :package, default: "ddns-go", values: ["ddns-go", nil]
 
@@ -10,103 +11,88 @@ if extra.key?("lang") && !(String === extra["lang"] && extra["lang"].match?(/\A[
   raise "extra_config lang must be a language tag string"
 end
 
-https_url = lambda do |url, label|
-  match = %r{\Ahttps://(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.-]+))(?::([0-9]{1,5}))?(?:[/?][A-Za-z0-9._~:/?@!$&'()*+;=%\[\]-]*)?\z}.match(url) if String === url && url.ascii_only?
-  unless match && !url.match?(/%(?![0-9A-Fa-f]{2})/)
-    raise "#{label} must be an HTTPS URL without credentials, fragments or commas"
-  end
-
-  ipv6, host, port = match.captures
-  if ipv6
-    raise "#{label} bracketed host must be IPv6" unless ipv6.include?(":")
-
-    validate.ip(ipv6, "#{label} host")
-  elsif host.match?(/\A[0-9.]+\z/)
-    validate.ip(host, "#{label} host")
-  else
-    validate.domain(host, "#{label} host")
-  end
-  validate.port(port.to_i, "#{label} port") if port
-  url
-end
-
 default_urls = {
   ipv4: ["https://ip.3322.net/", "https://myip.ipip.net/"],
   ipv6: ["https://api6.ipify.org"]
 }
 managed = { ipv4: {}, ipv6: {} }
-updates = validate.keyed_entries(params[:updates], "updates").reject { |_name, value| value.nil? }
-raise "updates must contain at least one active update" if updates.empty?
+validate.keyed_entries(params[:updates], "updates")
+validate.keyed_entries(params[:credentials], "credentials")
+updates = params[:updates].reject { |_key, value| value.nil? }
+credentials = params[:credentials].reject { |_key, value| value.nil? }
+(credentials.keys - updates.keys).each do |key|
+  raise "credentials #{key.inspect} has no active update with the same key spelling and type"
+end
 
-dns_config = updates.sort.map do |name, update|
-  unless name.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z/)
-    raise "updates keys must be 1 to 64 letters, digits, underscores, dots or hyphens, starting with a letter or digit"
+if updates.empty?
+  unless dsl_v2? && !params[:updates].empty?
+    raise "updates must contain at least one active update"
   end
-  label = "updates #{name}"
-  options = validate.mapping(update, [:token_secret, :ipv4, :ipv6, :ttl], label, required: [:token_secret])
-  token = secret(validate.secret_name(options[:token_secret], "#{label} token_secret"), format: :json_string)
-  ttl = options.fetch(:ttl, :auto)
-  unless ttl == :auto || (Integer === ttl && (60..86400).cover?(ttl))
-    raise "#{label} ttl must be :auto or an integer in 60..86400"
-  end
-
-  entry = { "name" => name, "dns" => { "name" => "cloudflare", "secret" => token }, "ttl" => ttl == :auto ? "1" : ttl.to_s }
-  default_urls.each do |family, defaults|
-    next if options[family].nil?
-
-    family_label = "#{label} #{family}"
-    source = validate.mapping(options[family], [:domains, :interface, :urls], family_label, required: [:domains])
-    domains = validate.list(source[:domains], "#{family_label} domains", allow_single: true) do |domain, domain_label|
-      canonical = validate.domain(domain, domain_label).downcase
-      if !canonical.include?(".") || canonical.bytesize > 253 || canonical.split(".").any? { |part| part.bytesize > 63 } ||
-          canonical.match?(/\A[0-9.]+\z/)
-        raise "#{domain_label} must be a fully qualified DNS name"
-      end
-      canonical
+  systemd.disable "ddns-go.service"
+else
+  dns_config = updates.sort_by { |key, _value| key.to_s.downcase }.map do |key, update|
+    name = key.to_s.downcase
+    unless name.match?(/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z/)
+      raise "updates keys must be 1 to 64 letters, digits, underscores, dots or hyphens, starting with a letter or digit"
     end
-    domains.each do |domain|
-      other = managed.fetch(family)[domain]
-      raise "#{family_label} domain #{domain} is already managed by #{other}" if other
-
-      managed.fetch(family)[domain] = name
+    label = "updates #{name}"
+    options = validate.mapping(update, [:token_secret, :ipv4, :ipv6, :ttl], label)
+    embedded = options.key?(:token_secret)
+    from_map = credentials.key?(key)
+    if embedded == from_map
+      source = embedded ? "has duplicate credentials" : "requires a credential"
+      raise "#{label} #{source}. Provide exactly one token_secret or credentials: entry"
+    end
+    token_path = embedded ? options[:token_secret] : credentials.fetch(key)
+    token = begin
+      secret(validate.secret_name(token_path, "#{label} token_secret"), format: :json_string)
+    rescue Dotm::EvaluationError
+      raise "#{label} token_secret must resolve unambiguously inside the workspace to a relative .age path"
+    end
+    ttl = options.fetch(:ttl, :auto)
+    unless ttl == :auto || (Integer === ttl && (60..86400).cover?(ttl))
+      raise "#{label} ttl must be :auto or an integer in 60..86400"
     end
 
-    config = { "enable" => true, "domains" => domains }
-    interface = source[:interface]
-    urls = source[:urls]
-    raise "#{family_label} interface and urls are mutually exclusive" if interface && urls
+    entry = { "name" => name, "dns" => { "name" => "cloudflare", "secret" => token }, "ttl" => ttl == :auto ? "1" : ttl.to_s }
+    default_urls.each do |family, defaults|
+      next if options[family].nil?
 
-    if !interface.nil?
-      unless String === interface && interface.ascii_only? && interface.match?(/\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\z/)
-        raise "#{family_label} interface must be a Linux network interface name"
+      family_label = "#{label} #{family}"
+      source = Dotm::Networks::DdnsRecords.address_source(validate, options.fetch(family), family_label)
+      domains = source.fetch(:domains)
+      domains.each do |domain|
+        other = managed.fetch(family)[domain]
+        raise "#{family_label} domain #{domain} is already managed by #{other}" if other
+
+        managed.fetch(family)[domain] = name
       end
-      config.merge!("gettype" => "netInterface", "netinterface" => interface)
-    else
-      endpoints = if urls.nil?
-        defaults
+
+      config = { "enable" => true, "domains" => domains }
+      if source[:interface]
+        config.merge!("gettype" => "netInterface", "netinterface" => source.fetch(:interface))
       else
-        validate.list(urls, "#{family_label} urls", allow_single: true, &https_url)
+        config.merge!("gettype" => "url", "url" => (source[:urls] || defaults).join(","))
       end
-      config.merge!("gettype" => "url", "url" => endpoints.join(","))
+      entry[family.to_s] = config
     end
-    entry[family.to_s] = config
+    unless entry.key?("ipv4") || entry.key?("ipv6")
+      raise "#{label} requires ipv4 or ipv6"
+    end
+
+    entry
   end
-  unless entry.key?("ipv4") || entry.key?("ipv6")
-    raise "#{label} requires ipv4 or ipv6"
+
+  config_path = "/etc/ddns-go/config.yml"
+  config = json_content({ "dnsconf" => dns_config, "notallowwanaccess" => true }, merge: extra)
+  # ddns-go has no offline validator, and its YAML parser otherwise accepts unknown keys.
+  filter = resource_text("validate.jq").lines.map(&:strip).join(" ")
+  check = ["/usr/bin/jq", "--exit-status", "--raw-input", "--slurp", filter, "%s"]
+
+  unless params[:package].nil?
+    aur_packages params[:package]
+    packages "jq"
   end
-
-  entry
+  package_config config_path, package: params[:package], service: "ddns-go.service", content: config, validate: check
+  systemd.enable "ddns-go.service", try_restart_on: [config_path]
 end
-
-config_path = "/etc/ddns-go/config.yml"
-config = json_content({ "dnsconf" => dns_config, "notallowwanaccess" => true }, merge: extra)
-# ddns-go has no offline validator, and its YAML parser otherwise accepts unknown keys.
-filter = resource_text("validate.jq").lines.map(&:strip).join(" ")
-check = ["/usr/bin/jq", "--exit-status", "--raw-input", "--slurp", filter, "%s"]
-
-unless params[:package].nil?
-  aur_packages params[:package]
-  packages "jq"
-end
-package_config config_path, package: params[:package], service: "ddns-go.service", content: config, validate: check
-systemd.enable "ddns-go.service", try_restart_on: [config_path]

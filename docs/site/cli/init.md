@@ -15,6 +15,8 @@ dotm init <URL> [PATH] [--host <NAME>] [--aur-user <USER>]
 
 不传位置参数时在当前目录创建工作区。有指定目录时使用 `--new <PATH>`。命令生成 `hosts/<名称>.rb` 和根目录的 `.gitignore` 规则 `/.current/`。`--host` 选择生成的主机入口名，默认使用系统 hostname。可以直接进入目录运行 `dotm check`，随后修改示例并运行 `dotm plan`。
 
+新建主机入口的首条语句是 `dsl 2`。默认目标为 Arch Linux。克隆时保留仓库中的声明版本。无标记的旧主机继续使用旧语义。参见[顶层 DSL 与迁移](../top-level-dsl.md)。
+
 已有 `hosts/` 或 `hosts.rb` 时返回 `4`。已有的普通 `.gitignore` 保留内容并补上所需规则。机器设置保持原状，Git 仓库可之后自行初始化。
 
 ```bash

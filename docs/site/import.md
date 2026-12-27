@@ -73,7 +73,7 @@ dotm import "$HOME/.config/git/config" modules/git/module.rb --user "$(id -un)"
 系统配置同样使用本机路径。
 
 ```bash
-dotm import /etc/nginx/nginx.conf features/nginx.rb
+dotm import /etc/nginx/nginx.conf modules/nginx.rb
 ```
 
 当前账号无法读取来源时，`import` 会通过本机的 `dotm.socket` 读取。Ruby 声明和配套文件仍由当前账号写入工作区。 [启用本机特权服务](./usage.md#privileged-socket)

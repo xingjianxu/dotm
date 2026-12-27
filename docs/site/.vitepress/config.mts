@@ -24,6 +24,7 @@ export default defineConfig({
       {
         text: '编写与管理配置',
         items: [
+          { text: '顶层 DSL 与迁移', link: '/top-level-dsl' },
           { text: 'Ruby DSL 编写指南', link: '/ruby-api' },
           { text: '常见场景与示例', link: '/examples' },
           { text: '从 Arch LiveCD 安装', link: '/install' },
@@ -57,6 +58,7 @@ export default defineConfig({
               { text: 'dev/git', link: '/builtin/modules/dev/git' },
               { text: 'dev/js', link: '/builtin/modules/dev/js' },
               { text: 'dev/rust', link: '/builtin/modules/dev/rust' },
+              { text: 'dev/tools', link: '/builtin/modules/dev/tools' },
               { text: 'editor/neovim', link: '/builtin/modules/editor/neovim' },
               { text: 'network/caddy', link: '/builtin/modules/network/caddy' },
               { text: 'network/dae', link: '/builtin/modules/network/dae' },
@@ -74,8 +76,10 @@ export default defineConfig({
               { text: 'network/xray', link: '/builtin/modules/network/xray' },
               { text: 'package-manager/arch', link: '/builtin/modules/package-manager/arch' },
               { text: 'shell/fish', link: '/builtin/modules/shell/fish' },
+              { text: 'shell/tools', link: '/builtin/modules/shell/tools' },
               { text: 'system/base', link: '/builtin/modules/system/base' },
               { text: 'system/sudo', link: '/builtin/modules/system/sudo' },
+              { text: 'system/sysctl', link: '/builtin/modules/system/sysctl' },
               { text: 'system/users', link: '/builtin/modules/system/users' },
               { text: 'systemd/journald', link: '/builtin/modules/systemd/journald' },
               { text: 'systemd/timesyncd', link: '/builtin/modules/systemd/timesyncd' },

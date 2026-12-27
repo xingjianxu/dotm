@@ -6,14 +6,14 @@
 
 从 [GitHub Issues](https://github.com/xingjianxu/dotm/issues) 查找各项能力的任务正文和直接前置。参与开发前阅读 [AGENTS.md](AGENTS.md)。
 
-## 顶层 DSL 重设计（待实施）
+## 顶层 DSL 与 Arch Linux 后端
 
 主机声明期望状态，feature 组合能力，发起端按目标平台离线选择实现，module 负责配置具体软件，目标端校验并应用已经解析的资源。首期后端仅支持 Arch Linux。
 
-- [目标语法与各层职责](docs/spec/top-level-dsl.md#layers) · [适配、冲突与合并](docs/spec/top-level-dsl.md#resolution) · [Arch 实现与迁移](docs/spec/top-level-dsl.md#surface)
+- [新版语法与各层职责](docs/spec/top-level-dsl.md#layers) · [适配、冲突与合并](docs/spec/top-level-dsl.md#resolution) · [Arch 实现与迁移](docs/spec/top-level-dsl.md#surface)
 - [验收矩阵](docs/testing/top-level-dsl.md) · [GitHub 实施计划与依赖](https://github.com/xingjianxu/dotm/issues/525)
 
-下表仍指向当前版本的规范。各领域交付时同步更新对应章节。
+新建工作区使用 `dsl 2`。无标记入口保留历史语义。下表提供各领域的详细规范。
 
 ## 设计章节索引
 
@@ -36,6 +36,7 @@
 | `dev/git` 内置模块 | [Git 用户配置](docs/spec/dev/git.md) |
 | `dev/js` 内置模块 | [JavaScript 与 TypeScript 工具链](docs/spec/dev/js.md) |
 | `dev/rust` 内置模块 | [Rust 工具链与 Cargo 镜像](docs/spec/dev/rust.md) |
+| `dev/tools` 内置模块 | [开发附加工具](docs/spec/dev/tools.md) |
 | `editor/neovim` 内置模块 | [Neovim 与系统命令别名](docs/spec/editor/neovim.md) |
 | `network/caddy` 内置模块 | [Caddy 站点与插件包](docs/spec/network/caddy.md) |
 | `network/dae` 内置模块 | [dae 透明代理](docs/spec/network/dae.md) |
@@ -54,8 +55,10 @@
 | `package-manager/arch` 内置模块 | [Arch pacman 与 paru 配置](docs/spec/package-manager/arch.md) |
 | `shell` 内置 feature | [Fish 与命令行工具组合](docs/spec/shell.md) |
 | `shell/fish` 内置模块 | [Fish 用户启动配置、函数与补全](docs/spec/shell/fish.md) |
+| `shell/tools` 内置模块 | [终端附加工具](docs/spec/shell/tools.md) |
 | `system/base` 内置模块 | [主机基础设置、监控和管理工具](docs/spec/system/base.md) |
 | `system/sudo` 内置模块 | [Sudo 授权规则](docs/spec/system/sudo.md) |
+| `system/sysctl` 内置模块 | [内核参数与路由设置](docs/spec/system/sysctl.md) |
 | `system/users` 内置模块 | [本地账号、附加组、登录 shell 与密码状态](docs/spec/system/users.md) |
 | `systemd/journald` 内置模块 | [系统日志存储、容量与保留期](docs/spec/systemd/journald.md) |
 | `systemd/timesyncd` 内置模块 | [授时来源与启停保护](docs/spec/systemd/timesyncd.md) |

@@ -1,6 +1,6 @@
 # 顶层 DSL 与 Arch Linux 自动适配
 
-> **目标规范，分阶段实施。** [实施计划 #525](https://github.com/xingjianxu/dotm/issues/525) 跟踪各项能力。本文中的 `dsl 2` 及其示例供实现和验收使用。当前版本的可用语法见 [Ruby 声明](declarations.md)和[网络声明](networks.md)。本文定义新版契约，已发布的语法和配置包不会随本文发布而改变。
+> **DSL 2 规范。** 以 `dsl 2` 开头的主机采用本规则。无标记主机保留原有语义。工作区可以混合两种主机。参见 [Ruby 声明](declarations.md)、[网络声明](networks.md)和[迁移步骤](#migration)。
 
 用户决定主机应当提供什么能力。dotm 按目标平台选择实现。具体软件的配置由 module 管理。判断一个选项能否进入顶层 DSL 时，先问更换实现后是否还能原样表达、验证和撤回同一个需求。例如 DHCP 地址范围可以，dnsmasq 配置行只能传给对应 module。
 
@@ -9,7 +9,7 @@
 ## 从一台网关看各层如何协作
 
 ```ruby
-# hosts/gateway.rb，目标语法
+# hosts/gateway.rb，DSL 2
 dsl 2
 default_user "alice"
 
@@ -132,7 +132,7 @@ flowchart TD
 
 [网络与路由](#network) · [站点](#web) · [软件包与服务](#packages) · [账号与登录](#identity) · [启动、磁盘与安装](#storage) · [迁移](#migration)
 
-以下各节约定首期支持的最小集合。未列出的软件专用选项走显式 module。每个领域上线时同步更新对应现行规范、站点和实际入口测试。在对应实现就绪前，新版入口对未支持的领域明确报错，不得退回旧解释器执行部分配置。接收端平台校验就绪前禁止新版出包，安装流程接入完成前禁止生成新版安装产物。
+以下各节列出 Arch 后端支持的能力。软件专用选项由显式 module 调用提供。无法满足约束时拒绝该主机，不回退到旧语法。
 
 ### 组合和通用资源
 
@@ -150,7 +150,7 @@ flowchart TD
 | `ethernet`、`lan`、`wan`、`endpoint`、地址、路由和主机 DNS | [network/networkmanager](network/networkmanager.md) | 保留逻辑网络、接口、地址和连接策略。原生连接节及 `extra_config` 只在 module 设置。endpoint 自身不创建网卡 |
 | `pppoe`、前缀委派、运营商 DNS | [network/pppoe](network/pppoe.md) | 保留协议、凭据引用和委派目标。经模块输出连接拨号 DNS 文件。原生拨号参数留在 module |
 | `dhcp`、`ra`、DNS 服务 | [network/dnsmasq](network/dnsmasq.md) | 区分主机解析器和 DNS 服务。仅声明主机 DNS 不启动服务。保持回环检查 |
-| `router`、转发所需内核参数 | 新的 `system/sysctl` | 专门汇总内核键，不安装监控或管理工具。现有 `system/base` 与生成调用经同一写入方合并，避免两个模块各写一份配置 |
+| `router`、转发所需内核参数 | [system/sysctl](system/sysctl.md) | 专门汇总内核键，不安装监控或管理工具。现有 `system/base` 与生成调用经同一写入方合并，避免两个模块各写一份配置 |
 | `firewall`、`internet_via`、NAT、端口转发 | [network/nftables](network/nftables.md) | 保持显式授权、地址族、策略和匹配条件。原生规则片段只在 module 配置 |
 | `mesh :office` | [network/easytier](network/easytier.md) | 逻辑名、地址、接口、远端网段和对外共享网段属拓扑。软件网络名、密钥、节点 URI、监听和原生开关由 module 提供 |
 | `proxy :office` | [network/dae](network/dae.md) | 逻辑名、上下行、直连目标和本地 DNS 关联属拓扑。节点、订阅、Geo 数据、原生规则及日志参数交给 module |
@@ -159,7 +159,7 @@ flowchart TD
 沿用[网络编译规则](networks.md)中的接口解析、路由角色判定、端口冲突和规则键校验。路由所需内核设置由单一模块管理 `/etc/sysctl.d/60-dotm-system.conf`。新版的 `system/base` 仅将明确请求的内核参数交给该模块，基础工具由显式选择的组合提供。应保留既有显式包清单和其合并语义。禁止通过生成 `package: nil` 抹去其他调用方的选择。
 
 ```ruby
-# 目标语法，软件密钥由模块提供
+# DSL 2，软件密钥由模块提供
 dsl 2
 networks do
   mesh :office do
@@ -180,7 +180,7 @@ use_module "network/ddns-go", credentials: { home: "@/secrets/dns.age" }
 ```
 
 - `mesh` 支持 `interface`、`address`、`dhcp`、`remote_subnet`、`proxy_network`。`proxy` 支持 `lan`、`wan`、`direct`、`dns :local`。名称为逻辑 Symbol。Arch 每主机各限一个 mesh、一个透明代理和一个 PPPoE。只在需要时校验对应实现的必填参数。`proxy :dae` 的名字没有选择后端的效力。
-- `ddns` 生成按名称合并的 `updates:`，保留 `ipv4:`、`ipv6:`、`domains:`、`interface:` 和 `urls:`。给模块增加独立的 `credentials:` 映射，以相同类型、拼写的更新键关联密文。解析逻辑出口后在 module 内配对，避免两次按键合并覆盖整条记录。支持直接模块调用既有的完整条目。每项启用的记录须恰有一个凭据来源。缺失、重复或孤立的凭据须定位到声明位置。撤回时一并移除凭据，最后一项按模块停用规程处理。
+- `ddns` 生成按名称合并的 `updates:`，保留 `ipv4:`、`ipv6:`、`domains:`、`interface:` 和 `urls:`。模块用独立的 `credentials:` 映射，以相同类型、拼写的更新键关联密文。解析逻辑出口后在 module 内配对，避免两次按键合并覆盖整条记录。支持直接模块调用既有的完整条目。每项启用的记录须恰有一个凭据来源。缺失、重复或孤立的凭据须定位到声明位置。撤回时一并移除凭据，最后一项按模块停用规程处理。
 - `backend`、`proxy ... module:` 及任意选项透传迁至显式的 `use_module "@/..."`。需要拓扑值时，在相关网络声明完成后用 `net(:home).interface` 等只读查询传参。自定义模块自行承担其负责的功能，不同时声明会触发互斥实现的高层意图。
 
 <a id="web"></a>
@@ -196,7 +196,7 @@ use_module "network/ddns-go", credentials: { home: "@/secrets/dns.age" }
 新版主机和 feature 的 `packages` 接受非空的逻辑 Symbol 列表，按主机取并集。首批映射为 `:http_client` → `curl`、`:archive` → `libarchive`、`:json_query` → `jq`。映射要求提供对应能力，不承诺相同命令行。未知名、字符串或混合列表报错。精确指定软件、仓库、包组或 AUR 来源时用内置或工作区 module。禁止按拼写猜测包名或自动回退到 AUR。实际包事务、虚拟提供项、构建账号及撤回遵循[软件包管理规则](system-resources.md#packages)。
 
 ```ruby
-# 目标语法，运行主机自备的程序
+# DSL 2，运行主机自备的程序
 dsl 2
 packages :http_client, :json_query
 service :collector, command: ["/opt/lab/collect"], enabled: true
@@ -220,7 +220,7 @@ schedule :rotate, command: ["/opt/lab/rotate"], every: :daily
 ### 启动、磁盘与安装
 
 ```ruby
-# 目标语法
+# DSL 2
 dsl 2
 boot do
   kernel :lts
@@ -246,6 +246,6 @@ end
 2. 在旧版记录 `check --build`、`build --json`、端口、网络和实际 `plan`。将原生软件配置移入 module，按上表替换旧入口。旧 `caddy.host address, **options` 可直接改成 `use_module "network/caddy", hosts: {address => options}`。原有 `systemd.*` 和 `action` 可原样移入相应作用域的工作区 module。
 3. 在同一次迁移中显式确定管理员授权。需要保留旧免密行为时，必须给最终非 root 账号写出 `admin: :passwordless`。此前的 `nopasswd: false` 对应 `:none`。核对组、密钥和其他授权来源。先保留独立管理通道，再预览旧授权的撤回。不能通过启用某个 feature 恢复隐式授权。
 4. 加入 `dsl 2`，重新执行上述检查。新版拒绝已迁走的语法并提示具体替代写法、文件和行号。对比最终文件内容、端口、包来源、服务、动作及撤回候选，区分预期的权限和工具清单变化与非预期差异。出现冲突先修正声明。未应用时可恢复原工作区并重建。已应用时还需预览恢复及撤回，不承诺回滚全部外部状态。
-5. 全部领域交付后才切换新建工作区的 `init` 示例。已有仓库、克隆和导入保留原版本。导入只修改能静态定位的资源，保留版本标记。反向同步仅在能定位唯一来源并证明重新渲染等价时写回。对自动生成或多来源配置给出只读诊断，不把原生配置反推成意图。
+5. `dotm init` 为新建工作区写入版本标记。已有仓库、克隆和导入保留原版本。导入只修改能静态定位的资源，保留版本标记。反向同步仅在能定位唯一来源并证明重新渲染等价时写回。对自动生成或多来源配置给出只读诊断，不把原生配置反推成意图。
 
 各领域的可观察结果与迁移对照见[验收矩阵](../testing/top-level-dsl.md)。本期没有其他发行版后端，也不承诺已装软件之间的自动切换。

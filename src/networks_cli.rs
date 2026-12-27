@@ -385,6 +385,27 @@ fn write_summary(
                 writeln!(out, "    {module}  ← {reason} ({site})")?;
             }
         }
+        if let Some(entries) = snap.get("overrides").and_then(Value::as_array)
+            && !entries.is_empty()
+        {
+            writeln!(out, "  主机裁决:")?;
+            for item in entries {
+                let module = item["implementation"].as_str().unwrap_or("-");
+                let key = item["key"].as_str().unwrap_or("-");
+                let action = if item["withdrawn"] == true {
+                    "撤回"
+                } else {
+                    "覆盖"
+                };
+                if let Some(sources) = item["sources"].as_array() {
+                    for site in sources {
+                        let path = site["path"].as_str().unwrap_or("-");
+                        let line = &site["line"];
+                        writeln!(out, "    {module}  {action} {key} ({path}:{line})")?;
+                    }
+                }
+            }
+        }
     }
 
     Ok(())

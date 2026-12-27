@@ -11,9 +11,16 @@ use crate::state::WithdrawalRecords;
 
 use super::environment::{PathRule, ResolvedLayer};
 use super::resolve::ResolvedResource;
+use super::systemd::Manager;
 use super::{DesiredKind, DesiredResource, Issue, Plan, ResourceKind, Source, resolve};
 
 const SERVICES: [&str; 5] = ["login", "sshd", "lightdm", "sddm", "gdm-password"];
+const DISPLAY_MANAGER: &str = "display-manager.service";
+const DESKTOP_SERVICES: [(&str, &str); 3] = [
+    ("gdm.service", "gdm-password"),
+    ("lightdm.service", "lightdm"),
+    ("sddm.service", "sddm"),
+];
 const LOCAL: &str = "/etc/pam.d";
 const VENDOR: &str = "/usr/lib/pam.d";
 pub(super) use crate::config::SYSTEM_PAM_ENVIRONMENT as DATA;
@@ -30,6 +37,7 @@ pub(crate) struct Edit {
     pub expected: Option<String>,
     vendor: Option<(PathBuf, String)>,
     references: BTreeSet<PathBuf>,
+    desktop: bool,
     pub block: String,
     pub remove: bool,
 }
@@ -43,7 +51,32 @@ pub(super) fn resources(
 ) -> BTreeSet<PathBuf> {
     let mut reserved = BTreeSet::new();
     let mut services = BTreeMap::<&str, Vec<Source>>::new();
+    let mut desktop_sources = Vec::new();
     for declaration in &bundle.manifest.declarations {
+        if declaration.kind == "login_scenarios" {
+            let source = resolve::source(declaration, None);
+            // Bundle verification fixes the handler and validates the shape.
+            for scenario in &declaration.arguments {
+                let service = match scenario.as_str() {
+                    Some("console") => "login",
+                    Some("ssh") => "sshd",
+                    Some("desktop") => {
+                        desktop_sources.push(source.clone());
+                        continue;
+                    }
+                    _ => {
+                        report.errors.push(issue(
+                            Path::new(LOCAL),
+                            "unsupported login scenario",
+                            std::slice::from_ref(&source),
+                        ));
+                        continue;
+                    }
+                };
+                services.entry(service).or_default().push(source.clone());
+            }
+            continue;
+        }
         if declaration.kind != "login_env" {
             continue;
         }
@@ -106,21 +139,56 @@ pub(super) fn resources(
         }
     }
     let has_retained_blocks = history.is_some_and(|history| !history.pam_blocks.is_empty());
-    if services.is_empty() && !has_retained_blocks {
+    if services.is_empty() && desktop_sources.is_empty() && !has_retained_blocks {
         return reserved;
     }
-    let sources: Vec<_> = services.values().flatten().cloned().collect();
-    if !fs::read_to_string("/etc/os-release").is_ok_and(|data| {
+    let arch_check = if bundle.manifest.target_platform.is_some() {
+        bundle.check_target_platform()
+    } else if fs::read_to_string("/etc/os-release").is_ok_and(|data| {
         data.lines()
             .any(|line| matches!(line, "ID=arch" | "ID=\"arch\""))
     }) {
-        report.errors.push(issue(
-            Path::new("/etc/os-release"),
+        Ok(())
+    } else {
+        Err(io::Error::other(
             "PAM automatic integration requires an Arch Linux target",
-            &sources,
-        ));
+        ))
+    };
+    if let Err(error) = arch_check {
+        let sources: Vec<_> = services
+            .values()
+            .flatten()
+            .chain(&desktop_sources)
+            .cloned()
+            .collect();
+        let problem = issue(Path::new("/etc/os-release"), &error.to_string(), &sources);
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            report.incomplete(problem, true);
+        } else {
+            report.errors.push(problem);
+        }
         return reserved;
     }
+    let desktop = if desktop_sources.is_empty() {
+        None
+    } else {
+        match desktop_service(report.installing) {
+            Ok(service) => {
+                services.entry(service).or_default().extend(desktop_sources);
+                Some(service)
+            }
+            Err(error) => {
+                let path = Path::new("/etc/systemd/system").join(DISPLAY_MANAGER);
+                let problem = issue(&path, &error.to_string(), &desktop_sources);
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    report.incomplete(problem, true);
+                } else {
+                    report.errors.push(problem);
+                }
+                return reserved;
+            }
+        }
+    };
     if let Some(history) = history {
         for (path, record) in &history.pam_blocks {
             let service = path.file_name().and_then(|name| name.to_str());
@@ -146,6 +214,7 @@ pub(super) fn resources(
         check_planned_paths(&protected, desired, report);
         return reserved;
     }
+    let sources: Vec<_> = services.values().flatten().cloned().collect();
     let ssh_config = Path::new("/etc/ssh/sshd_config");
     let ssh_config_deferred = report
         .deferred_resources
@@ -158,7 +227,8 @@ pub(super) fn resources(
             desired.get(ssh_config),
             ssh_config_deferred,
         ) {
-            Ok((path, bytes, edit)) => {
+            Ok((path, bytes, mut edit)) => {
+                edit.desktop = desktop == Some(service);
                 add_generated(&path, bytes, &sources, desired, report);
                 protected.insert(path.clone());
                 protected.extend(edit.references.iter().cloned());
@@ -192,6 +262,86 @@ pub(super) fn resources(
     protected.insert(PathBuf::from(SESSION));
     check_planned_paths(&protected, desired, report);
     reserved
+}
+
+fn desktop_service(installing: bool) -> io::Result<&'static str> {
+    let manager = Manager::system_for_mode(installing);
+    let mut candidates = BTreeSet::new();
+    if let Some((unit, _)) = display_manager_unit(&manager, DISPLAY_MANAGER)? {
+        let service = desktop_pam_service(&unit).ok_or_else(|| {
+            io::Error::other(format!("unsupported desktop login manager {unit:?}"))
+        })?;
+        candidates.insert(service);
+    }
+    for (unit, _) in DESKTOP_SERVICES {
+        if let Some((id, true)) = display_manager_unit(&manager, unit)? {
+            let service = desktop_pam_service(&id).ok_or_else(|| {
+                io::Error::other(format!("unsupported desktop login manager {id:?}"))
+            })?;
+            candidates.insert(service);
+        }
+    }
+    match candidates.len() {
+        0 => Err(io::Error::other(
+            "no supported desktop login manager is active or selected",
+        )),
+        1 => Ok(*candidates.first().unwrap()),
+        _ => Err(io::Error::other(format!(
+            "ambiguous desktop login managers: {candidates:?}"
+        ))),
+    }
+}
+
+fn desktop_pam_service(unit: &str) -> Option<&'static str> {
+    DESKTOP_SERVICES
+        .iter()
+        .find_map(|(id, service)| (*id == unit).then_some(*service))
+}
+
+fn display_manager_unit(manager: &Manager, name: &str) -> io::Result<Option<(String, bool)>> {
+    let output = manager
+        .command(false)?
+        .args([
+            "show",
+            "--property=Id,LoadState,ActiveState,NeedDaemonReload",
+            "--",
+            name,
+        ])
+        .output()?;
+    let properties: BTreeMap<_, _> = std::str::from_utf8(&output.stdout)
+        .map_err(io::Error::other)?
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    // systemctl reports an absent unit using LoadState even when it exits with
+    // a nonzero status. A connection failure does not supply these properties.
+    let state = properties.get("ActiveState").copied();
+    let load = properties.get("LoadState").copied();
+    if load == Some("not-found") && state == Some("inactive") {
+        return Ok(None);
+    }
+    if !output.status.success() || properties.get("NeedDaemonReload") != Some(&"no") {
+        return Err(io::Error::other(format!(
+            "cannot confirm desktop login manager unit {name:?}"
+        )));
+    }
+    // Masked candidates with no live service are unavailable. A masked
+    // display-manager.service alias is a deliberate configuration, so fail.
+    if name != DISPLAY_MANAGER && load == Some("masked") && state == Some("inactive") {
+        return Ok(None);
+    }
+    if load == Some("loaded")
+        && let Some(id) = properties.get("Id").filter(|id| !id.is_empty())
+    {
+        match state {
+            Some("active" | "reloading" | "refreshing") => return Ok(Some(((*id).into(), true))),
+            Some("inactive" | "failed") => return Ok(Some(((*id).into(), false))),
+            _ => (),
+        }
+    }
+    Err(io::Error::other(format!(
+        "desktop login manager unit {name:?} is unavailable or changing state"
+    )))
 }
 
 fn add_layer(
@@ -564,6 +714,7 @@ fn prepare_service(
             expected,
             vendor,
             references,
+            desktop: false,
             block: digest,
             remove: false,
         },
@@ -616,6 +767,7 @@ fn prepare_removal(
             expected: Some(expected),
             vendor: None,
             references,
+            desktop: false,
             block: record.digest.clone(),
             remove: true,
         },
@@ -1002,6 +1154,11 @@ pub(crate) fn publication_order(path: &Path, edits: &BTreeMap<PathBuf, Edit>) ->
 
 impl Edit {
     pub(crate) fn check_vendor(&self) -> io::Result<()> {
+        if self.desktop && desktop_service(false)? != self.service {
+            return Err(io::Error::other(
+                "desktop login manager changed since preflight",
+            ));
+        }
         if let Some((path, expected)) = &self.vendor {
             let actual = read_trusted(path)?.map(|bytes| crate::bundle::sha256(&bytes));
             if actual.as_ref() != Some(expected) {

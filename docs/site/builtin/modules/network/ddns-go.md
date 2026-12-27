@@ -86,7 +86,7 @@ dotm apply --host home
 
 ### 多个 feature 协作
 
-让每个 feature 声明独立的 `updates:` 条目。主机可替换其中一条，例如部署到只有 IPv4 的网络时移除该条目的 `ipv6:`，并保留原 Token 和 IPv4 声明。
+在新版网络块中使用 `ddns :home, ipv4: {domains: "home.example.net"}` 声明更新，通过 `use_module "network/ddns-go", credentials: {home: "@/secrets/cloudflare.home.age"}` 提供凭据。feature 可以分别声明不同更新，主机可以按键替换更新或凭据。[新版网络示例](../../../networks.md#家庭路由器示例)
 
 ## 安全边界、迁移与撤回
 

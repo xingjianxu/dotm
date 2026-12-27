@@ -37,6 +37,7 @@ module Dotm
       @inspect_imports = mode == "import"
       @compile_disks = mode == "build"
       @install_connections = {} if mode == "install"
+      @install_rust = [] if mode == "install"
       @workspace = Dir.pwd
       @declarations = []
       @account_sudo = Hash.new { |hash, user| hash[user] = [] }
@@ -60,6 +61,8 @@ module Dotm
         end
         ports.close_catalog!
         if @initial_calls.empty?
+          source = read_code(@entry.path).dup.force_encoding(Encoding::UTF_8)
+          @resolution = Resolution.new(modules) if DotmDsl.version(source, @entry.path) == 2
           precollect_ports
           disks = disks_declaration if @compile_disks
           Context.new(self, @entry, @initial_calls, @initial_user).evaluate(default_boot: !@install_connections.nil?)
@@ -73,24 +76,34 @@ module Dotm
         networks.resolve!
         networks.validate!
         networks.compile!
+        @resolution&.compile!
         modules.evaluate
+        validate_task_conflicts! if dsl_v2?
         declare_account_sudo
         declare_account_ssh
         declare(disks) if disks
         port_entries = ports.finalize!(check_conflicts: !@inspect_imports)
       end
+      report = @resolution&.report
+      topology = networks.snapshot
+      if topology && report
+        generated = topology.fetch(:generated_modules).map { |entry| entry.fetch(:module) }
+        topology[:overrides] = report[:overrides].select { |item| generated.include?(item[:implementation]) }
+      end
       {
         host: host,
+        resolution: report,
         default_user: default_user,
         declarations: @declarations,
         ports: port_entries,
-        networks: networks.snapshot,
+        networks: topology,
         active_features: @active_features.keys,
         workspace_module_entries: @inspect_imports ? @unit_entries.values.filter_map { |entry|
           entry.path if entry.path.start_with?("modules/")
         } : [],
         workspace_includes: @workspace_includes.keys,
         install_connections: @install_connections,
+        install_rust: @install_rust,
         inputs: {ruby_files: @ruby_files.keys.sort, resource_reads: @resource_reads.keys.sort,
           workspace_resource_reads: @workspace_resource_reads.keys.sort,
           read_files: @read_files.sort.to_h, missing_paths: @missing_paths.keys.sort,
@@ -103,11 +116,22 @@ module Dotm
       independent = path if present?(path)
       source = read_code(@entry.path).dup.force_encoding(Encoding::UTF_8)
       files = DotmDisk::Files.new(evaluation: self)
-      _, config = DotmDisk.declared_layout(host, files, @entry.path, source, independent)
+      layout, config = DotmDisk.declared_layout(host, files, @entry.path, source, independent,
+        dsl_version: dsl_v2? ? 2 : 1)
       return unless config
 
+      if dsl_v2?
+        resolve_resource(:disks, name: :disks, site: config.fetch(:source))
+        layout.fetch(:snapshots).each do |snapshot|
+          resolve_resource(:snapshots, name: snapshot.fetch(:name), site: config.fetch(:source))
+        end
+      end
       {kind: "disks", arguments: [], attributes: {disks: config.fetch(:disks)},
         target_user: nil, source: config.fetch(:source), feature_calls: []}
+    end
+
+    def record_install_rust(config, user)
+      @install_rust << config.merge(account: user || "root") if @install_rust
     end
 
     def record_install_connections(connections)
@@ -481,7 +505,7 @@ module Dotm
         winner = select_account_sudo(user, entries)
         next unless winner[:value]
 
-        Validator.new(self).unix_name(user, "#{format_location(winner[:source])}: account nopasswd username")
+        Validator.new(self).unix_name(user, "#{format_location(winner[:source])}: account #{dsl_v2? ? "admin" : "nopasswd"} username")
         [user, winner]
       end
       return if enabled.empty?
@@ -506,7 +530,7 @@ module Dotm
         candidates = entries.select { |entry| entry[:priority] == rank }
         if candidates.any? { |entry| entry[:value] != winner[:value] }
           sites = candidates.map { |entry| format_location(entry[:source]) }.uniq
-          raise EvaluationError, "account #{user.inspect} nopasswd: conflicting forced values at #{sites.join(', ')}"
+          raise EvaluationError, "account #{user.inspect} #{dsl_v2? ? "admin" : "nopasswd"}: conflicting forced values at #{sites.join(', ')}"
         end
       elsif (rank == "normal" && !winner[:feature_calls].empty?) ||
           (%w[normal default].include?(rank) && winner[:module_origin])
@@ -519,7 +543,7 @@ module Dotm
         end
         if modules.values.map { |entry| entry[:value] }.uniq.length > 1
           sites = modules.values.map { |entry| format_location(entry[:source]) }.uniq.sort
-          raise EvaluationError, "account #{user.inspect} nopasswd: conflicting module values at #{sites.join(', ')}; declare the final value in the host"
+          raise EvaluationError, "account #{user.inspect} #{dsl_v2? ? "admin" : "nopasswd"}: conflicting module values at #{sites.join(', ')}; declare the final value in the host"
         end
       end
       winner
@@ -601,7 +625,9 @@ module Dotm
         case identifier[1]
         when "router", "dhcp", "ra", "upstream", "domain", "search", "hosts", "forward_zones"
           precollect_unit_ports("use_module", "network/dnsmasq", seen)
-        when "easytier"
+        when "easytier", "mesh"
+          next if (identifier[1] == "mesh") != dsl_v2?
+
           precollect_unit_ports("use_module", "network/easytier", seen)
         when "proxy"
           precollect_unit_ports("use_module", "network/dae", seen)

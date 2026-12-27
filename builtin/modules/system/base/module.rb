@@ -1,7 +1,7 @@
 scope :system
 
 tools = %w[bind btop inetutils iperf3 lm_sensors nmap smartmontools usbutils wget]
-param :package, merge: :set, default: tools
+param :package, merge: :set, default: (dsl_v2? ? nil : tools)
 param :hostname
 param :sysctl, merge: :by_key, default: {}
 param :timezone
@@ -33,103 +33,13 @@ unless hostname.nil?
     on_install: :skip, command: ["/usr/bin/hostnamectl", "--no-ask-password", "--transient", "hostname", ""]
 end
 
-default_sysctl = {
-  "net.ipv4.ip_forward" => true,
-  "net.ipv4.conf.all.send_redirects" => false,
-}
-ipv4_forwarding = %w[net/ipv4/ip_forward net/ipv4/conf/all/forwarding]
-seen = {}
-normalize_key = lambda do |key, label|
-  unless key.ascii_only? && key.match?(%r{\A[A-Za-z0-9_][A-Za-z0-9_./-]*\z})
-    raise "#{label} requires a literal sysctl key"
+unless dsl_v2?
+  rendered = Dotm::Sysctl.render(validate, params[:sysctl], params[:extra_config], legacy: true)
+  if rendered
+    content, command = rendered
+    file Dotm::Sysctl::PATH, content: content, owner: "root", group: "root", mode: 0o644
+    action "apply-system-sysctl", watch: Dotm::Sysctl::PATH, on_install: :skip, command: command
   end
-  # systemd interchanges the separators when the first separator is a dot.
-  path = key[%r{[./]}] == "." ? key.tr("./", "/.") : key
-  components = path.split("/", -1)
-  if components.size < 2 || components.any? { |part| part.empty? || part == "." || part == ".." }
-    raise "#{label} requires a sysctl key with nonempty path components"
-  end
-  normalized = path.downcase
-  raise "#{label}: use hostname: to set kernel.hostname" if normalized == "kernel/hostname"
-  normalized = ipv4_forwarding.first if ipv4_forwarding.include?(normalized)
-  [path, normalized]
-end
-register_key = lambda do |key, label|
-  path, normalized = normalize_key.call(key, label)
-  raise "#{label} has duplicate sysctl key #{key.inspect}" if seen.key?(normalized)
-
-  seen[normalized] = true
-  path
-end
-
-entries = validate.keyed_entries(params[:sysctl], "sysctl", case_insensitive: false).filter_map do |key, value|
-  label = "sysctl #{key.inspect}"
-  path = register_key.call(key, label)
-  next if value.nil?
-
-  text = case value
-  when Integer then value.to_s
-  when true then "1"
-  when false then "0"
-  when String then validate.extra_lines([value], label).first.strip
-  else raise "#{label} must be an integer, boolean, single-line string or nil"
-  end
-  [path, "#{path.tr('./', '/.')} = #{text}"]
-end
-default_sysctl.each do |key, value|
-  label = "sysctl #{key.inspect}"
-  path, normalized = normalize_key.call(key, label)
-  next if seen.key?(normalized)
-
-  seen[normalized] = true
-  entries << [path, "#{path.tr('./', '/.')} = #{value ? '1' : '0'}"]
-end
-# Changing IPv4 forwarding can reset related settings.
-entries.sort_by! { |path, _| [ipv4_forwarding.include?(path) ? 0 : 1, path] }
-paths = entries.map(&:first)
-extra = validate.extra_lines(params[:extra_config]).map do |line|
-  directive = line.strip
-  next line if directive.empty? || directive.start_with?("#")
-  next line.sub(/\A([ \t]*);/, '\1#') if directive.start_with?(";")
-
-  key, value = directive.split("=", 2)
-  raise "extra_config requires a literal sysctl assignment" if value.nil?
-
-  raw_key = key.strip.delete_prefix("-")
-  path, normalized = normalize_key.call(raw_key, "extra_config")
-  if ipv4_forwarding.include?(path.downcase)
-    raise "extra_config: configure IPv4 forwarding in sysctl: so it is applied first"
-  end
-  raise "extra_config has duplicate sysctl key #{raw_key.inspect}" if seen.key?(normalized)
-
-  seen[normalized] = true
-  paths << path
-  line
-end
-unless paths.empty?
-  dropin = "/etc/sysctl.d/60-dotm-system.conf"
-  content = [header, *entries.map(&:last), *extra].join("\n") + "\n"
-  file dropin, content: content, owner: "root", group: "root", mode: 0o644
-  load_sysctl = <<~'SH'
-    for option do
-      case "$option" in
-        --prefix=*)
-          prefix=${option#--prefix=}
-          if test -d "/proc/sys$prefix"; then
-            printf 'Expected a sysctl parameter, found directory /proc/sys%s\n' "$prefix" >&2
-            exit 1
-          fi
-          ;;
-      esac
-    done
-    exec /usr/lib/systemd/systemd-sysctl "$@"
-  SH
-  if paths.any? { |path| ipv4_forwarding.include?(path) }
-    paths |= ipv4_forwarding
-  end
-  prefixes = paths.map { |path| "--prefix=/#{path}" }
-  action "apply-system-sysctl", watch: dropin,
-    on_install: :skip, command: ["/usr/bin/sh", "-eu", "-c", load_sysctl, "dotm-sysctl", "--strict", *prefixes]
 end
 
 timezone = params[:timezone]

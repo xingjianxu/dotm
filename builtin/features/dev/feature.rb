@@ -7,7 +7,10 @@ param :js, default: {}
 param :git, default: {}
 param :gh, default: {}
 
-unless params[:package].nil?
+if dsl_v2?
+  options = param_provided?(:package) ? {package: params[:package]} : {}
+  use_module "dev/tools", **options
+elsif !params[:package].nil?
   requested = validate.list(params[:package], "package", allow_single: true) do |name, label|
     validate.enum(name, tools, label)
   end

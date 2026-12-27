@@ -154,8 +154,8 @@ module Dotm
       attr_accessor :nameservers, :nameservers_site,
         :domain, :domain_site,
         :search, :search_site,
-        :upstream_network, :upstream_ips, :upstream_site
-      attr_reader :hosts, :forward_zones, :record_sites
+        :upstream_network, :upstream_ips, :upstream_site, :upstream_inferred
+      attr_reader :hosts, :forward_zones, :record_sites, :record_candidates
 
       def initialize
         @nameservers = nil
@@ -168,6 +168,7 @@ module Dotm
         @upstream_ips = nil
         @upstream_site = nil
         @record_sites = {}
+        @record_candidates = []
         @hosts = {}
         @forward_zones = {}
       end

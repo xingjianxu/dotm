@@ -18,6 +18,19 @@ module Dotm
 
         @registry.source_location
       end
+
+      def require_legacy_option!(option, module_name, site)
+        return unless @registry.dsl_v2?
+
+        raise EvaluationError, "#{@registry.format_location(site)}: #{option} belongs in use_module #{module_name.inspect} under dsl 2"
+      end
+
+      def method_missing(method, *)
+        return super unless @registry.dsl_v2?
+
+        site = @registry.source_location
+        raise EvaluationError, "#{@registry.format_location(site)}: #{method} is unavailable inside this network block"
+      end
     end
 
     class DSL < Block
@@ -79,7 +92,7 @@ module Dotm
         DnsDSL.new(@registry, @context).instance_eval(&block)
       end
 
-      def ddns(name, token_secret:, ipv4: nil, ipv6: nil, ttl: :auto, &block)
+      def ddns(name, token_secret: Context::UNSET, ipv4: nil, ipv6: nil, ttl: Context::UNSET, &block)
         site = @registry.source_location
         label = "#{@registry.format_location(site)}: ddns"
         Networks.validate_name(name, "#{label} name")
@@ -88,12 +101,26 @@ module Dotm
         raise EvaluationError, "#{label} requires ipv4 or ipv6" if ipv4.nil? && ipv6.nil?
 
         validator = @context.validate
-        options = {token_secret: ddns_token_secret(token_secret, site, label), ttl: ttl}
+        options = {}
+        if @registry.dsl_v2?
+          unless token_secret.equal?(Context::UNSET) && ttl.equal?(Context::UNSET)
+            raise EvaluationError, "#{label} accepts record and address options under dsl 2. Pass credentials: or updates: to use_module \"network/ddns-go\""
+          end
+        else
+          raise ArgumentError, "missing keyword: :token_secret" if token_secret.equal?(Context::UNSET)
+
+          options[:token_secret] = ddns_token_secret(token_secret, site, label)
+          options[:ttl] = ttl.equal?(Context::UNSET) ? :auto : ttl
+        end
         {ipv4: ipv4, ipv6: ipv6}.each do |family, config|
           next if config.nil?
 
           family_label = "#{label} #{family}"
-          source = validator.mapping(config, [:domains, :interface, :urls], family_label, required: [:domains])
+          source = if @registry.dsl_v2?
+            DdnsRecords.address_source(validator, config, family_label, logical_interfaces: true)
+          else
+            validator.mapping(config, [:domains, :interface, :urls], family_label, required: [:domains])
+          end
           interface = source[:interface]
           if !interface.nil? && !(Symbol === interface)
             source[:interface] = Networks.validate_interface(interface, "#{family_label} interface")
@@ -113,14 +140,39 @@ module Dotm
 
       def easytier(name, &block)
         site = @registry.source_location
+        if @registry.dsl_v2?
+          raise EvaluationError, "#{@registry.format_location(site)}: easytier moved to mesh under dsl 2. Pass software settings to use_module \"network/easytier\""
+        end
         entry = @registry.ensure_easytier(name, site)
         EasyTierDSL.new(@registry, @context, entry, @secret_source, @secret_references).instance_eval(&block) if block
         entry
       end
 
-      def proxy(name, module: nil, **options, &block)
+      def mesh(name, &block)
+        site = @registry.source_location
+        unless @registry.dsl_v2?
+          raise EvaluationError, "#{@registry.format_location(site)}: mesh requires dsl 2. Use easytier in an unversioned host"
+        end
+
+        entry = @registry.ensure_easytier(name, site)
+        MeshDSL.new(@registry, @context, entry).instance_eval(&block) if block
+        entry
+      end
+
+      def proxy(name, module: Context::UNSET, **options, &block)
         site = @registry.source_location
         mod_path = binding.local_variable_get(:module)
+        if @registry.dsl_v2?
+          unless mod_path.equal?(Context::UNSET) && options.empty?
+            raise EvaluationError, "#{@registry.format_location(site)}: proxy module: and software options moved to use_module under dsl 2"
+          end
+
+          entry = @registry.ensure_proxy(name, site)
+          ProxyTopologyDSL.new(@registry, @context, entry).instance_eval(&block) if block
+          return entry
+        end
+
+        mod_path = nil if mod_path.equal?(Context::UNSET)
         entry = @registry.ensure_proxy(name, site, module_path: mod_path)
         entry.options.merge!(options)
         ProxyDSL.new(@registry, @context, entry, @secret_source, @secret_references).instance_eval(&block) if block
@@ -129,6 +181,9 @@ module Dotm
 
       def backend(module_path, **options, &block)
         site = @registry.source_location
+        if @registry.dsl_v2?
+          raise EvaluationError, "#{@registry.format_location(site)}: backend moved to use_module under dsl 2. Pass topology from net(...)"
+        end
         @registry.add_custom_backend(module_path, options, block, site)
       end
 

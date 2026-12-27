@@ -11,6 +11,7 @@ module Dotm
   end
 
   class Context
+    include BootDeclaration
     UNSET = Object.new.freeze
     BOOT_KERNEL_PARAMS_MAX_BYTES = 1536
 
@@ -41,7 +42,7 @@ module Dotm
     def evaluate(default_boot: false)
       evaluate_file(@entry.path)
       declare_default_account if @default_user_site
-      declare_boot(["linux"], [], path: @entry.path, line: 1) if default_boot && !@boot_site
+      declare_default_boot if default_boot && !@boot_site
 
       if @unit_scope && !@unit_scope_executed
         raise EvaluationError, "#{@entry.path}:#{@unit_scope[:line]}: scope #{@unit_scope[:value].inspect} must execute once"
@@ -62,12 +63,6 @@ module Dotm
             message += ". Move user SSH keys to default_user, account or system/users"
           end
           raise EvaluationError, message
-        end
-        if @entry.builtin && @module_origin[:name] == "builtin/network/networkmanager"
-          site = secret_source(path: @entry.path, line: 1, builtin: true)
-          @evaluation.record_install_connections(params[:connections]) do |path|
-            SecretPath.resolve_at(path, site, references: @secret_references).first
-          end
         end
       else
         unknown = @arguments.keys - @provided_params.keys
@@ -99,47 +94,15 @@ module Dotm
       nil
     end
 
-    def boot(bootloader:, kernels: [:linux], kernel_params: [])
-      site = source_location
-      location = @evaluation.format_location(site)
-      unless @entry.path.start_with?("hosts/") && site[:path] == @entry.path &&
-          @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override && !block_given?
-        raise EvaluationError, "#{location}: boot requires a call in the host entry"
+    def dsl(version, platform: :arch)
+      unless dsl_v2? && version == 2 && platform == :arch && !block_given? &&
+          !@dsl_declared && !@module_origin && @feature_calls.empty? && source_location[:path] == @entry.path
+        raise EvaluationError, "dsl 2 must be the first literal statement in the host entry"
       end
-      if @boot_site
-        raise EvaluationError, "#{location}: boot already declared at #{@evaluation.format_location(@boot_site)}"
-      end
-      unless bootloader == :systemd_boot
-        raise EvaluationError, "#{location}: boot bootloader: must be :systemd_boot"
-      end
-      supported_kernels = %i[linux linux_lts linux_zen linux_hardened]
-      unless Array === kernels && !kernels.empty? && kernels.uniq == kernels &&
-          kernels.all? { |kernel| supported_kernels.include?(kernel) }
-        raise EvaluationError, "#{location}: boot kernels: requires an array of distinct :linux, :linux_lts, :linux_zen or :linux_hardened"
-      end
-      unless Array === kernel_params
-        raise EvaluationError, "#{location}: boot kernel_params: requires an array of strings"
-      end
-      parameter_bytes = kernel_params.sum do |parameter|
-        unless String === parameter && parameter.ascii_only? &&
-            /\A[A-Za-z0-9][A-Za-z0-9_.-]*(?:=[A-Za-z0-9_.,:\/@%+=-]+)?\z/.match?(parameter)
-          raise EvaluationError, "#{location}: boot kernel_params: invalid parameter #{parameter.inspect}"
-        end
-        name = parameter.split("=", 2).first
-        if %w[root rootflags rootfstype ro rw initrd].include?(name)
-          raise EvaluationError, "#{location}: boot kernel_params: #{name} is managed by the boot configuration"
-        end
-        parameter.bytesize + 1
-      end
-      if parameter_bytes > BOOT_KERNEL_PARAMS_MAX_BYTES
-        raise EvaluationError, "#{location}: boot kernel_params exceeds #{BOOT_KERNEL_PARAMS_MAX_BYTES} bytes including separators"
-      end
-
-      @boot_site = site
-      names = kernels.map { |kernel| kernel.to_s.tr("_", "-") }
-      declare_boot(names, kernel_params, site)
-      nil
+      @dsl_declared = true
     end
+
+    def dsl_v2? = @evaluation.dsl_v2?
 
     def host_id
       @evaluation.host
@@ -192,6 +155,7 @@ module Dotm
         STDERR.puts "warning: #{location}: networks is system-only; ignoring for_user #{@user_override.inspect} and evaluating in system scope"
       end
       @evaluation.networks.apply(
+        feature_calls: @feature_calls,
         context: self, site: site,
         secret_source: secret_source(site),
         secret_references: @secret_references,
@@ -300,6 +264,7 @@ module Dotm
     end
 
     def caddy
+      module_only!(:caddy, 'web or use_module "network/caddy", hosts: ...')
       raise EvaluationError, "caddy.host is available in hosts and features. Use a top-level use_module with hosts: in modules" if @module_origin
 
       CaddySites.new(self)
@@ -370,23 +335,24 @@ module Dotm
 
     def packages(*names)
       raise EvaluationError, "packages does not accept a block" if block_given?
+      if dsl_v2? && !@module_origin
+        names = names.flatten
+        unless !names.empty? && names.all? { |name| Symbol === name }
+          raise EvaluationError, "packages expects logical Symbols in dsl 2. Declare exact package names inside a module"
+        end
+        list = @evaluation.resolution.packages(names, source_location)
+        declare("packages", list, {}, nil, nil) unless list.empty?
+        return
+      end
       list = flatten_nonempty_strings(names, "packages")
       declare("packages", list)
     end
 
     def aur_packages(*names)
+      module_only!(:aur_packages, 'aur_packages inside a module')
       raise EvaluationError, "aur_packages does not accept a block" if block_given?
       list = flatten_nonempty_strings(names, "aur_packages")
       declare("aur_packages", list)
-    end
-
-    def login_env(*services)
-      raise EvaluationError, "login_env does not accept a block" if block_given?
-      unless @feature_calls.empty? && !@module_origin && @user_override.nil?
-        raise EvaluationError, "login_env must be declared in host scope (not inside for_user, features, or modules)"
-      end
-      list = flatten_nonempty_strings(services, "login_env")
-      declare("login_env", list, {}, nil, nil)
     end
 
     def env(name, value = UNSET, scope: nil, prepend: UNSET, append: UNSET)
@@ -437,6 +403,7 @@ module Dotm
     end
 
     def action(name, watch:, command:, timeout: 120, scope: nil, on_install: :skip)
+      module_only!(:action, 'action inside a module')
       raise EvaluationError, "action does not accept a block" if block_given?
       unless name.is_a?(String) && !name.empty? && !name.include?("\0")
         raise EvaluationError, "action name must be a nonempty string"
@@ -500,6 +467,7 @@ module Dotm
     end
 
     def package_config(path, package:, service: nil, source: UNSET, content: UNSET, validate: UNSET, backup: UNSET)
+      module_only!(:package_config, 'package_config inside a built-in module')
       raise EvaluationError, "package_config does not accept a block" if block_given?
       unless @entry.builtin && source_location[:builtin]
         raise EvaluationError, "package_config is only available in built-in modules and features"
@@ -626,6 +594,12 @@ module Dotm
     end
 
     private
+
+    def module_only!(name, alternative)
+      if dsl_v2? && !@module_origin
+        raise EvaluationError, "#{name} is unavailable here in dsl 2. Use #{alternative}"
+      end
+    end
 
     def secret_at(path, format, site)
       relative, origin = SecretPath.resolve_at(path, secret_source(site), references: @secret_references)
@@ -818,6 +792,7 @@ module Dotm
 
     def evaluate_file(path)
       code = @evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8)
+      DotmDsl.version(code, path, host: false) unless @entry.path == path && path.start_with?("hosts/")
       instance_eval(code, path, 1)
     end
 
@@ -887,12 +862,6 @@ module Dotm
       return path.delete_suffix(".rb") if %r{\A(?:hosts|features|modules)/[^/]+\.rb\z}.match?(path)
 
       File.dirname(path)
-    end
-
-    def declare_boot(kernels, kernel_params, site)
-      declare("boot", [], {bootloader: "systemd_boot", kernels: kernels, kernel_params: kernel_params},
-        nil, nil, site)
-      declare("packages", ["systemd", "mkinitcpio", *kernels], {}, nil, nil, site)
     end
 
     def declare(kind, arguments, attributes = {}, content = nil, target_account = target_user, site = source_location)

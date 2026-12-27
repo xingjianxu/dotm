@@ -1,6 +1,6 @@
 # 常见场景与示例
 
-本页提供几个贴近真实使用场景的完整配置范例，你可以直接复制并改成自己的主机名、账号和路径。
+以下主机示例采用 `dsl 2`。把示例中的主机名、账号和路径换成实际值。合并多份示例时，每台主机只在入口第一行写一次版本标记。feature 和 module 的示例分别放在其对应入口。[版本与迁移](./top-level-dsl.md#migration)
 
 ## 场景 1：用 Feature 和 ERB 模板管理个人配置
 
@@ -21,7 +21,8 @@ dotfiles/
 `hosts/arch-laptop.rb`：
 
 ```ruby
-default_user "alice", nopasswd: false
+dsl 2
+default_user "alice"
 use_feature "editor", theme: "dark"
 ```
 
@@ -95,6 +96,7 @@ dotm import '~/.config/nvim' features/editor/feature.rb --user alice --exclude .
 新增 `hosts/lab.rb`：
 
 ```ruby
+dsl 2
 default_user "alice"
 use_feature "editor", theme: "light"
 ```
@@ -116,12 +118,11 @@ dotm plan -H lab,workstation
 dotm apply -H lab -H workstation
 ```
 
-## 场景 4：安装软件 + 配置服务 + 改配置后自动重载
+## 场景 4：管理 Nginx 的安装、配置与重载 {#nginx-module}
 
-这个例子展示如何用 `packages`、`file`、`systemd.enable` 和 `action` 组合管理一个系统服务（以 Nginx 为例）：
+用系统级 module 集中管理 Nginx 的软件包、原生配置和服务。把以下代码放在 `modules/nginx/module.rb`。
 
 ```ruby
-# features/nginx/feature.rb
 scope :system
 
 packages "nginx"
@@ -130,31 +131,40 @@ file "/etc/nginx/nginx.conf",
      source: "nginx.conf",
      owner: "root",
      group: "root",
-     mode: 0o644
+     mode: 0o644,
+     validate: ["/usr/bin/nginx", "-t", "-c", "%s"]
 
-file "/etc/nginx/conf.d/site.conf",
-     content: template("site.conf.erb"),
-     owner: "root",
-     group: "root",
-     mode: 0o644
-
-# 在 scope :system 单元内，systemd 与 action 默认均为系统作用域
 systemd.enable "nginx.service"
-
-# 当任一配置文件内容变化时，自动重载 nginx
 action "reload-nginx",
-       watch: ["/etc/nginx/nginx.conf", "/etc/nginx/conf.d/site.conf"],
+       watch: "/etc/nginx/nginx.conf",
        command: ["systemctl", "reload", "nginx.service"]
 ```
 
-因为 `features/nginx/feature.rb` 在顶层声明了 `scope :system`，主机入口在设置了 `default_user` 后可直接启用它，无需外层包裹 `for_system`：
+把要管理的原生配置放在 `modules/nginx/nginx.conf`。以下示例在本机回环地址返回一行文本。
+
+```nginx
+events {}
+
+http {
+    server {
+        listen 127.0.0.1:8080;
+        location / {
+            return 200 "Managed by dotm\n";
+        }
+    }
+}
+```
+
+在主机入口启用 module。`scope :system` 让 Nginx 按系统级求值，其他声明仍可按默认用户运行。
 
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
-use_feature "editor", theme: "dark"
-use_feature "nginx"
+use_module "@/nginx"
 ```
+
+应用前用 `dotm plan` 核对受管配置和服务。应用完成后可在目标机执行 `curl http://127.0.0.1:8080/`。接管已有 Nginx 时，从实际配置开始修改，并先核对受管文件内容及正在使用的端口。只需声明简单站点时可用 `web` 让 Arch 自动选用模块。[站点与反向代理](./ruby-api.md#web)
 
 ## 场景 5：管理环境变量、`PATH` 与登录会话
 
@@ -162,10 +172,10 @@ use_feature "nginx"
 
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
 
-# 声明要接入登录环境的白名单 PAM 服务（主机顶层任意位置均可调用）
-login_env "login", "sshd"
+login_env :console, :ssh
 
 env "EDITOR", "vim", scope: :system
 env "PATH", prepend: "/opt/lab/bin", scope: :system
@@ -183,14 +193,29 @@ dotm env
 dotm env -- printenv EDITOR PATH
 ```
 
-## 场景 6：新建专用账号并运行 systemd 定时任务
+## 场景 6：运行服务和定时任务
 
-下面演示一个可以直接在本机试跑的完整例子：安装 `git`、创建一个自定义 systemd 定时器，并检查它是否生效。
+### 新版主机的定时任务
 
-新建 `features/systemd-demo.rb`：
+在新版主机入口为 `backup` 用户声明每小时运行的任务。此例运行 Arch 自带的 `/usr/bin/date`。设置 `keep_user_services: true` 后，账号登出时用户管理器继续运行。
 
 ```ruby
-packages "git"
+dsl 2
+account "backup", keep_user_services: true
+
+for_user "backup" do
+  schedule :demo, command: ["/usr/bin/date"], every: :hourly
+end
+```
+
+用 `dotm plan` 核对账号和两个单元，再用 `dotm apply` 应用。切到 `backup` 的用户会话，运行 `systemctl --user list-timers dotm-demo.timer` 核对下次触发。撤回时先添加 `enabled: false` 并应用，再移除声明并核对删除候选。
+
+### 从原生定时器迁移
+
+原有定时器的触发器、环境或其他设置若需要保留，可移到 workspace module。下面的例子把原生单元集中在 `modules/systemd-demo.rb`。带标记和无标记的主机均可用 `use_module "@/systemd-demo"` 引用它。
+
+```ruby
+scope :system
 
 systemd scope: :system do
   service "dotm-demo.service" do
@@ -208,48 +233,15 @@ systemd scope: :system do
 end
 ```
 
-在主机入口加入 `use_feature "systemd-demo"` 后执行：
-
-```bash
-dotm plan
-dotm apply
-```
-
-验证结果：
-
-```bash
-pacman -Q git
-systemctl is-enabled dotm-demo.timer   # 预期输出 enabled
-systemctl is-active dotm-demo.timer    # 预期输出 active
-```
-
-如果你想为某个专用后台账号创建**用户级**定时任务，只需搭配 `account` 和 `for_user`：
-
-```ruby
-account "backup", linger: true
-
-for_user "backup" do
-  systemd.service "backup.service" do
-    type "oneshot"
-    exec_start ["/usr/local/bin/backup"]
-  end
-
-  systemd.timer "backup.timer", enabled: true do
-    on_calendar "daily"
-    persistent true
-    wanted_by "timers.target"
-  end
-end
-```
-
-> [!TIP]
-> 演示结束后想彻底停掉 `dotm-demo.timer`，记得先改用 `systemd.disable "dotm-demo.timer", scope: :system`（或将 `enabled:` 改为 `false`）运行一次 `dotm apply`，然后再从主机配置中移除 `use_feature "systemd-demo"` 并在下一次 `apply` 时确认删除两个 unit 文件。
+若改用同名 `schedule :demo`，先应用原 timer 的 `enabled: false`，再移除原声明并预览新版计划。同一作用域同一服务的完整原生单元与新版任务不能同时由两处接管。
 
 ### 为系统级服务指定运行账号 {#systemd-service-users}
 
-下面的两个服务使用不同的身份。将程序和参数替换成目标机上的实际入口。
+在 `modules/workers.rb` 声明两个采用不同身份的服务，然后在主机入口启用 `use_module "@/workers"`。将程序和参数替换成目标机上的实际入口。
 
 ```ruby
+scope :system
+
 systemd.service "cache-worker.service", scope: :system, enabled: true do
   dynamic_user true
   exec_start ["/usr/local/bin/cache-worker"]
@@ -276,6 +268,7 @@ end
 
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
 use_feature "development"
 use_feature "operations"
@@ -325,6 +318,7 @@ end
 
 ```ruby
 # hosts/workstation.rb
+dsl 2
 default_user "alice", identity_secret: "@/secrets/alice.age"
 use_module "network/ssh",
   hosts: {build: {hostname: "build.example.org", user: "alice", port: port(:sshd, host: "build")}},
@@ -337,10 +331,14 @@ use_module "network/ssh",
 
 ```ruby
 # hosts/build.rb
+dsl 2
 default_user "alice", authorized_keys_files: "keys/ssh/alice.pub"
 ports sshd: [22, 2222]
-use_module "network/nftables", role: :host,
-  allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
+networks do
+  firewall do
+    allow_input :ssh, protocol: :tcp, ports: port(:sshd)
+  end
+end
 use_module "network/sshd", extra_config: "ClientAliveInterval 60"
 ```
 
@@ -361,6 +359,7 @@ dotm ports get sshd --host build
 
 ```ruby
 # hosts/edge.rb
+dsl 2
 default_user "ops"
 use_module "network/xray", role: :server,
   uuid_secret: "@/secrets/xray.uuid.age",
@@ -381,6 +380,7 @@ use_module "network/xray", role: :client, server: "example.com",
 
 ```ruby
 # hosts/desktop.rb
+dsl 2
 default_user "ops"
 use_feature "xray-client"
 ```
@@ -389,6 +389,7 @@ use_feature "xray-client"
 
 ```ruby
 # hosts/ros.rb
+dsl 2
 default_user "ops"
 use_feature "xray-client"
 use_module "network/xray", listen: "10.0.0.1", tproxy_port: 5200, tproxy_network: :tcp_udp
@@ -407,6 +408,7 @@ dotm apply --host desktop --host ros
 ## 场景 10：为运维组声明 sudo 权限 {#sudo-module}
 
 ```ruby
+dsl 2
 use_module "system/sudo",
   defaults: {env_keep: "EDITOR"},
   rules: {
@@ -424,14 +426,30 @@ use_module "system/sudo",
 
 网关和 DHCP 客户端都查询 `10.0.0.1:53`。dnsmasq 在 LAN 和回环接口上提供本地解析，并将公网域名转发给显式声明的上游 DNS。
 
-各模块使用一致的网关地址和上游策略。
+```ruby
+dsl 2
+networks do
+  wan :internet, interface: "enp1s0" do
+    pppoe do
+      username "example@isp"
+      password_secret "@/secrets/pppoe-password.age"
+    end
+  end
 
-| 内置模块 | 配置 |
-| --- | --- |
-| [`network/pppoe`](./builtin/modules/network/pppoe.md) | 设置 `use_peer_dns: :file`，将运营商下发的 IPv4 DNS 原子写入 `/run/dotm-<name>-dns.conf`（默认 `/run/dotm-pppoe-dns.conf`），并导出 `:dns_resolv_file`，不改写网关的 `/etc/resolv.conf`；若改用固定上游则保持默认 `:none`。 |
-| [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | 使用 `role: :router` 在 LAN 池发布网关和 DNS 地址。用 `resolv_file: module_output("network/pppoe", :dns_resolv_file)` 自动跟随 PPPoE 连接（包括自定义 `name:`）的动态上游 DNS。固定上游使用 `upstreams:`。 |
-| [`network/networkmanager`](./builtin/modules/network/networkmanager.md) | 用 `static_nameservers: "10.0.0.1"` 让网关本机也使用这条 DNS 路径。 |
-| [`network/nftables`](./builtin/modules/network/nftables.md) | 按 PPPoE 的虚拟接口名 `ifname:` 设置 `mss_clamp:`，例如默认接口可用 `mss_clamp: "ppp0"`，按路由 MTU 钳制转发 TCP MSS。启用 `input_policy: :drop` 时，在 LAN 接口放行 TCP 和 UDP 53，以及 DHCPv4 使用的 UDP 67。 |
+  lan :home, interface: "enp2s0" do
+    address "10.0.0.1/24"
+    dhcp 50..200, lease: "24h"
+    internet_via :internet
+  end
+
+  dns do
+    nameservers "10.0.0.1"
+    upstream :internet
+  end
+end
+```
+
+`nameservers` 配置网关本机的解析地址。`upstream :internet` 让网关的 DNS 服务跟随拨号连接提供的上游。改用固定上游时可写 `upstream "192.0.2.53"` 并换成目标网段可达的解析器。核对实际规则和转发前，保留现有的 SSH 管理通道。[网络声明与查看推导](./networks.md)
 
 网关同时使用 [dae](./builtin/modules/network/dae.md) 做透明代理时，在 dae 流量规则中为发往网关 DNS 地址的查询和 dnsmasq 发出的上游查询设置 `must_direct`。这些查询由 dnsmasq 和直连上游 DNS 处理。
 
@@ -446,6 +464,7 @@ use_module "system/sudo",
 
 ```ruby
 # hosts/ros.rb
+dsl 2
 use_module "network/pppoe",
   interface: "enp1s0", ifname: "ppp0",
   username_secret: "@/secrets/pppoe-user.age",
@@ -471,7 +490,7 @@ use_module "network/nftables",
     lan_to_wan: { in_interface: "eno3", out_interface: "ppp0" }
   }
 
-use_module "system/base",
+use_module "system/sysctl",
   sysctl: { "net.ipv6.conf.all.forwarding" => true },
   extra_config: "-net/ipv6/conf/ppp0/accept_ra = 2"
 ```

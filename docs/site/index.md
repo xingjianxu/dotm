@@ -36,6 +36,7 @@ dotm 能帮你统一管理：
 | 页面 | 适合什么时候看 |
 | --- | --- |
 | [Ruby DSL 编写指南](./ruby-api.md) | 查阅所有 Ruby 配置语法：文件、目录、模板、软件、服务、环境变量和动作。 |
+| [顶层 DSL 与迁移](./top-level-dsl.md) | 声明站点、网络、账号与任务，查看 Arch 实现和主机裁决。 |
 | [常见场景与示例](./examples.md) | 直接参考或复制多主机部署、Nginx 自动重载、整目录管理、定时任务等实用例子。 |
 | [磁盘布局、挂载与 Snapper](./disks.md) | 预览和重建本机硬盘、管理日常挂载，或为离线目标机生成磁盘脚本。 |
 | [导入现有配置](./import.md) | 将本机已有的文件、目录或符号链接导入配置仓库。 |
@@ -55,6 +56,7 @@ dotm 能帮你统一管理：
 | [`dev/git`](./builtin/modules/dev/git.md) | 安装 Git 并管理用户的全局配置和 HTTPS 凭据。 |
 | [`dev/js`](./builtin/modules/dev/js.md) | 通过 pacman 安装全机共享的 TypeScript、pnpm 等开发工具，可选 Bun。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | 用 rustup 安装指定版本的 Rust 工具链，配置 Rust 和 Cargo 镜像。 |
+| [`dev/tools`](./builtin/modules/dev/tools.md) | 按主机选装 CMake、Ninja、jq 等开发工具。 |
 | [`editor/neovim`](./builtin/modules/editor/neovim.md) | 安装 Neovim，默认提供全机共享的 `vi` 和 `vim` 命令。 |
 | [`network/caddy`](./builtin/modules/network/caddy.md) | 通过原生 Caddyfile 和站点快捷入口部署反向代理、静态网站以及带插件的 Caddy。 |
 | [`network/dae`](./builtin/modules/network/dae.md) | 为本机或下游 LAN 部署 dae 透明代理，按域名、GeoSite 或 GeoIP 分流，支持自动更新的内置 Geo 数据。 |
@@ -73,8 +75,10 @@ dotm 能帮你统一管理：
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | 管理 Arch 主机上的 pacman 和 paru 系统配置。 |
 | [`shell`](./builtin/features/shell.md) | 为目标用户组合 Fish、文本搜索、文件浏览和目录跳转工具。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | 管理用户的 Fish 启动环境、交互快捷命令、函数和命令补全。 |
+| [`shell/tools`](./builtin/modules/shell/tools.md) | 按主机选装 ripgrep、fd、fzf 等终端工具。 |
 | [`system/base`](./builtin/modules/system/base.md) | 管理主机基础设置，安装温度、磁盘健康与系统管理工具。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | 管理 `/etc/sudoers.d/50-<dropin>` 授权规则与默认项，落盘前由 `visudo -cf` 校验。 |
+| [`system/sysctl`](./builtin/modules/system/sysctl.md) | 汇总并应用显式的内核参数。 |
 | [`system/users`](./builtin/modules/system/users.md) | 创建和管理本地账号、SSH 密钥、附加组、登录 shell、linger、免密 sudo 与密码哈希。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | 管理系统日志的持久化、容量上限和保留期。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | 管理 NTP 服务器和 systemd-timesyncd 服务，启用时检查其他授时服务。 |

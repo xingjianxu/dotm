@@ -25,6 +25,7 @@ pub(super) use provision::serve as serve_provision;
 
 const RUBY_API: &[&str] = &[
     "src/disk_cli/declarations.rb",
+    "src/build/dsl_version.rb",
     "src/disk_cli/layout.rb",
     "src/disk_cli/source.rb",
 ];

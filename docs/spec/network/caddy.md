@@ -5,11 +5,20 @@
 `scope :system`，每台主机汇总为一个 Caddy 实例。通过原生 Caddyfile 或快捷声明配置 HTTP 站点，沿用所选软件包提供的 `caddy.service`。管理完整可组合的 Caddyfile，允许定义全局选项，避免接管系统服务定义。
 
 ```ruby
-caddy.host "api.example.com", reverse_proxy: "127.0.0.1:3000"
-caddy.host "docs.example.com", file_server: "/srv/docs"
+use_module "network/caddy"
+```
+
+通过 `hosts:` 配置站点，或通过 `caddyfile:` 提供现有原生配置。下面是单站点的写法。
+
+```ruby
+use_module "network/caddy", hosts: {
+  "api.example.com" => {reverse_proxy: "127.0.0.1:3000"}
+}
 ```
 
 [内置软件包文件维护规则](../builtin.md#package-owned-files) · [Issue #140](https://github.com/xingjianxu/dotm/issues/140)
+
+新版主机和 feature 可通过 `web` 声明反向代理和静态目录。Arch 适配后的站点进入本模块的 `hosts:`，继续与显式 `use_module "network/caddy"` 合并。插件、原生 Caddyfile 和站点正文使用显式模块参数。[顶层站点声明](../top-level-dsl.md#web)
 
 ## 参数与逃生舱
 
@@ -25,7 +34,7 @@ caddy.host "docs.example.com", file_server: "/srv/docs"
 
 ### `caddy.host` 和 `hosts:`
 
-在主机或 feature 的声明（含拆分文件）中调用 `caddy.host(address, **site)`，等价于 `use_module "network/caddy", hosts: { address => site }`。在工作区 module 中用后一种形式声明静态依赖。站点地址为单个字符串，支持域名、通配子域、IP、括号内的 IPv6、`:端口` 及可选的 `http://` 或 `https://`。带路径或多个地址的站点使用原生 Caddyfile。字面地址大小写变体视为冲突。
+无版本标记的主机和 feature（含拆分文件）可调用 `caddy.host(address, **site)`，等价于 `use_module "network/caddy", hosts: { address => site }`。新版主机和 feature 可显式传入 `hosts:` 调整单站点，工作区 module 可用同样的方式声明静态依赖。模块的站点地址为单个字符串，支持域名、通配子域、IP、括号内的 IPv6、`:端口` 及可选的 `http://` 或 `https://`。带路径或多个地址的站点使用原生 Caddyfile。字面地址大小写变体视为冲突。
 
 每条站点声明恰含以下一项：
 

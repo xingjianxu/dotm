@@ -201,10 +201,11 @@ module Dotm
         end
 
         @registry.pppoes.each do |name, pppoe|
-          if pppoe.username.nil? == pppoe.username_secret.nil?
+          chosen_user_count = [pppoe.username, pppoe.username_secret].count { |value| !value.nil? }
+          if chosen_user_count > 1 || (!@registry.dsl_v2? && chosen_user_count.zero?)
             raise EvaluationError, "#{loc(pppoe.site)}: pppoe #{name.inspect} must specify exactly one of username or username_secret"
           end
-          if pppoe.password_secret.nil?
+          if pppoe.password_secret.nil? && !@registry.dsl_v2?
             raise EvaluationError, "#{loc(pppoe.site)}: pppoe #{name.inspect} requires password_secret"
           end
 
@@ -245,28 +246,43 @@ module Dotm
       def validate_easytiers
         if @registry.easytiers.size > 1
           sites = @registry.easytiers.values.map { |et| "#{et.name} (#{loc(et.site)})" }
-          raise EvaluationError, "only one easytier network is supported per host; found: #{sites.join(', ')}"
+          raise EvaluationError, "only one #{@registry.mesh_label} network is supported per host; found: #{sites.join(', ')}"
         end
 
         @registry.easytiers.each do |name, et|
-          if et.network_name.nil?
-            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_name"
+          unless @registry.dsl_v2?
+            if et.network_name.nil?
+              raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_name"
+            end
+            if et.network_key_secret.nil?
+              raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_key_secret"
+            end
+            if et.peers.empty? && et.listeners.empty?
+              raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires at least one peer or listen"
+            end
+          else
+            if et.address && et.dhcp == true
+              raise EvaluationError, "#{loc(et.dhcp_site)}: mesh #{name.inspect} cannot combine dhcp true and a static address at #{loc(et.address_site)}"
+            elsif !et.address && et.dhcp == false
+              raise EvaluationError, "#{loc(et.dhcp_site)}: mesh #{name.inspect} dhcp false requires a static address"
+            elsif et.address && !(1..31).cover?(et.address.prefix)
+              raise EvaluationError, "#{loc(et.address_site)}: mesh #{name.inspect} address requires an IPv4 prefix in 1..31"
+            end
           end
-          if et.network_key_secret.nil?
-            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires network_key_secret"
-          end
-          if et.peers.empty? && et.listeners.empty?
-            raise EvaluationError, "#{loc(et.site)}: easytier #{name.inspect} requires at least one peer or listen"
-          end
-          if et.interface && @registry.networks.values.any? { |net| net.interface == et.interface }
-            raise EvaluationError, "#{loc(et.interface_site)}: easytier #{name.inspect} interface #{et.interface.inspect} conflicts with an existing network interface"
+          if et.interface && (@registry.networks.values.any? { |net| net.interface == et.interface } ||
+              (@registry.dsl_v2? && @registry.pppoes.values.any? { |peer| peer.ifname == et.interface }))
+            raise EvaluationError, "#{loc(et.interface_site)}: #{@registry.mesh_label} #{name.inspect} interface #{et.interface.inspect} conflicts with an existing network interface"
           end
         end
       end
 
       def validate_proxies
+        if @registry.dsl_v2? && @registry.proxies.size > 1
+          sites = @registry.proxies.values.map { |proxy| "#{proxy.name} (#{loc(proxy.site)})" }
+          raise EvaluationError, "only one proxy is supported per Arch host; found: #{sites.join(', ')}"
+        end
         @registry.proxies.each do |name, proxy|
-          if proxy.module_path.nil? && name != :dae
+          if !@registry.dsl_v2? && proxy.module_path.nil? && name != :dae
             raise EvaluationError, "#{loc(proxy.site)}: unknown built-in proxy #{name.inspect}; use :dae or pass module: \"@/...\""
           end
           if proxy.module_path && !proxy.module_path.start_with?("@/")
@@ -285,6 +301,9 @@ module Dotm
             if Symbol === item
               unless @registry.networks.key?(item) || @registry.easytiers.key?(item)
                 raise EvaluationError, "#{loc(proxy.site)}: proxy #{name.inspect} direct references undeclared network #{item.inspect}"
+              end
+              if @registry.dsl_v2? && !@registry.networks[item]&.addresses&.any? && !@registry.target_subnets(item)&.any?
+                raise EvaluationError, "#{loc(proxy.site)}: proxy #{name.inspect} direct #{item.inspect} requires a declared subnet"
               end
             else
               Address.parse(item, "#{loc(proxy.site)}: proxy #{name.inspect} direct", route: true)
@@ -315,6 +334,9 @@ module Dotm
           if dns.nameservers.any? { |ip| loopback?(ip) }
             raise EvaluationError, "#{loc(dns.nameservers_site)}: dns nameservers contains a loopback address while dnsmasq has no upstream; specify dns { upstream ... } to avoid a DNS loop"
           end
+        end
+        if @registry.dsl_v2? && dns.upstream_ips&.any? { |ip| loopback?(ip) }
+          raise EvaluationError, "#{loc(dns.upstream_site)}: dns upstream contains a loopback address, which would point to the local DNS service"
         end
       end
 
@@ -355,10 +377,12 @@ module Dotm
           end
         end
 
-        resolved_nat.group_by { |item| [item[:in_iface], item[:out_iface]] }.each_value do |items|
-          items.combination(2).each do |left, right|
-            if cidr_overlap?(left[:source], right[:source]) && cidr_overlap?(left[:destination], right[:destination])
-              raise EvaluationError, "#{loc(right[:rule].site)}: firewall masquerade overlaps with rule at #{loc(left[:rule].site)} on #{left[:in_iface]} -> #{left[:out_iface]}"
+        unless @registry.dsl_v2?
+          resolved_nat.group_by { |item| [item[:in_iface], item[:out_iface]] }.each_value do |items|
+            items.combination(2).each do |left, right|
+              if cidr_overlap?(left[:source], right[:source]) && cidr_overlap?(left[:destination], right[:destination])
+                raise EvaluationError, "#{loc(right[:rule].site)}: firewall masquerade overlaps with rule at #{loc(left[:rule].site)} on #{left[:in_iface]} -> #{left[:out_iface]}"
+              end
             end
           end
         end

@@ -1,6 +1,6 @@
 # `system/base` {#builtin-system-base}
 
-`system/base` 管理 Arch 主机的主机名、时区、locale、虚拟控制台、本地名称表和内核设置，并安装系统监控与管理工具。
+`system/base` 管理 Arch 主机的主机名、时区、locale、虚拟控制台、本地名称表和内核设置，并按需安装系统监控与管理工具。新版主机的内核设置交给 [system/sysctl 模块](sysctl.md)。
 
 <BuiltinMeta
   kind="Module"
@@ -73,7 +73,7 @@ use_module "system/base", package: %w[lm_sensors smartmontools]
 
 ### 为单台机器覆盖共享参数或关闭默认 sysctl
 
-模块默认启用 `net.ipv4.ip_forward` 并关闭 `net.ipv4.conf.all.send_redirects`。若某台工作站需要关闭默认转发或完全撤回这两项默认值，在主机里显式覆盖或传 `nil`：
+未标记的主机默认启用 `net.ipv4.ip_forward` 并关闭 `net.ipv4.conf.all.send_redirects`。若某台工作站需要关闭默认转发或完全撤回这两项默认值，在主机里显式覆盖或传 `nil`：
 
 ```ruby
 use_module "system/base", sysctl: {
@@ -104,6 +104,7 @@ use_module "system/base", sysctl: {
 ## 相关页面
 
 - [内置配置单元](../../index.md)
+- [内核参数模块](sysctl.md)
 - [Ruby DSL 参考](../../../ruby-api.md)
 - [使用示例](../../../examples.md)
 - [权威规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system/base.md)

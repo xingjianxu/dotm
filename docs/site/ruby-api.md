@@ -2,7 +2,7 @@
 
 dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配置写在 `hosts/<名称>.rb`（或 `hosts/<名称>/host.rb`），可复用的功能组合写在 `features/<名称>.rb`（或 `features/<名称>/feature.rb`），独立配置单元写在 `modules/<名称>.rb`（或 `modules/<名称>/module.rb`）。
 
-本页介绍当前版本的可用语法。[新版顶层 DSL 设计](https://github.com/xingjianxu/dotm/blob/master/docs/spec/top-level-dsl.md)和[实施进度](https://github.com/xingjianxu/dotm/issues/525)供提前了解。请等对应功能发布后再迁移主机配置。
+新主机用 `dsl 2` 作为入口的首条有效语句，默认选择 Arch Linux。主机和 feature 描述所需的网络、站点和服务。dotm 离线选择实现，具体软件配置在 module 中维护。无标记主机沿用旧语法，feature 和拆分文件随调用主机使用同一版本。[顶层 DSL 与迁移](./top-level-dsl.md)
 
 > [!WARNING]
 > Ruby 配置会在管理机的当前用户权限下执行，请只运行你信任的配置仓库。求值时 dotm 会自动传入 `--disable-gems` 并清理 `RUBYOPT`/`GEM_*`/`BUNDLE_*`，避免本机 Ruby 开发环境干扰配置结果。
@@ -12,11 +12,13 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 - [核心心智模型与全量速查](#核心心智模型与全量速查)
 - [上下文、作用域与 SSH 地址](#上下文作用域与-ssh-地址)
 - [磁盘布局与快照](#disks)
+- [站点和反向代理](#web)
 - [统一端口表](#ports)
 - [复用与拆分：Feature、Module 与 include_file](#reuse-configuration)
 - [构建期校验](#core-dsl-helpers)
 - [文件、目录、符号链接与 ERB 模板](#文件目录符号链接与-erb-模板)
 - [软件包与系统账号](#软件包与系统账号)
+- [自定义服务和定时任务](#tasks)
 - [systemd 与变更动作](#systemd-与变更动作)
 - [环境变量与登录会话](#环境变量与登录会话)
 - [敏感配置与密钥授权](#敏感配置与密钥授权)
@@ -29,8 +31,8 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 | 配置入口 | 可使用的组合方式 |
 | --- | --- |
-| 主机入口 `hosts/<host>.rb`（最高优先级） | 使用 `feature`、`module` 或 `include_file`。 |
-| `use_feature` 加载 `features/<name>.rb`（按引用独立展开） | 嵌套其他 `feature`，使用 `module` 或 `include_file`。 |
+| 主机入口 `hosts/<host>.rb`（最高优先级） | 声明主机期望状态，组合 feature 和 module，裁决配置冲突。 |
+| `use_feature` 加载 `features/<name>.rb`（按引用独立展开） | 组合领域意图和 module，或继续组合其他 feature。 |
 | `use_module` 按名称加载内置或工作区模块（按主机和用户合并参数） | 引用其他 `module`。 |
 | `include_file` | 在当前上下文加载工作区内的 `.rb` 文件。 |
 
@@ -42,10 +44,10 @@ dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配�
 
 ### 2. 统一作用域模型（System vs User）
 
-dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一套无歧义规则**：
+带作用域的声明（例如 `env`、`service`、`schedule`）遵循相同的账号推断规则。module 中的 `action` 和 `systemd` 也使用这套规则。
 
 - **上下文切换与单元固有作用域**：
-  - `default_user "alice"`：在主机入口顶层设置默认目标用户（同时作为 `aur_user` 回退值）。最终默认用户通过 `account` 声明确保存在，默认获得免密 sudo 权限。
+  - `default_user "alice"` 在主机入口顶层设置默认目标用户，同时作为 `aur_user` 回退值，并确保最终默认账号存在。已有入口沿用默认免密授权。DSL 2 用 `account` 显式选择管理授权。
   - `for_user("bob") { ... }`：在块内临时切换到用户 `"bob"`，退出后自动恢复。
   - `for_system { ... }`：在块内临时切换到系统上下文（`target_user == nil`），退出后自动恢复。`default_user` 影响后续声明。使用 `for_user` 或 `for_system` 可在块内明确指定作用域，退出时恢复外层设置。
   - `scope :system` / `scope :user`：在 `module` 或 `feature` 入口顶层静态声明该配置单元的固有作用域（最多一次）。`scope :system` 的单元在 `default_user` 下可直接调用而无需包裹 `for_system`（若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:`）；`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错。
@@ -58,7 +60,8 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 
 | 分类 | API | 作用域 | 说明 |
 | --- | --- | --- | --- |
-| 上下文 | `default_user(user, nopasswd: ..., password_hash: ...)` | 仅主机顶层 | 设置默认目标用户，创建缺少的账号，控制免密 sudo 及密码哈希 |
+| 版本 | `dsl 2` 或 `dsl 2, platform: :arch` | 主机入口首条有效语句 | 启用新版 DSL 并声明目标平台 |
+| 上下文 | `default_user(user, password_hash: ...)` | 仅主机顶层 | 设置默认目标用户，创建缺少的账号，管理密码哈希。无版本标记的主机也支持 `nopasswd:` |
 | 上下文 | `for_user(user) { ... }` / `for_system { ... }` | 任意 | 临时切换用户 / 系统上下文 |
 | 上下文 | `scope :system` / `scope :user` | Feature / Module 顶层 | 静态声明配置单元的固有作用域（`:system` 免包裹 `for_system`） |
 | 上下文 | `host_id` / `target_user` / `params` | 只读 | 当前逻辑主机名、目标用户、参数哈希 |
@@ -81,13 +84,16 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 文件 | `workspace_resource_bytes(path)` | 主机 / Feature / Module | 相对工作区根目录读取原始字节 |
 | 文件 | `template(name, **locals)` / `concat(*values)` | 随上下文 | 渲染 ERB 模板 / 安全拼接字符串与 `secret` |
 | 文件 | `json_content(object, merge: nil)` | 主机 / Feature / Module 及其中的 ERB 模板 | 渲染确定性 JSON，支持深合并与敏感占位 |
-| 软件包 | `packages(*names)` / `aur_packages(*names)` | 主机全局 | 声明官方包 / AUR 包（支持变参或数组） |
-| 账号 | [`account(name, ...)`](#account) | 主机全局 | 创建或复用本地账号，管理组、家目录、密码状态、linger 与 SSH 密钥 |
-| 账号 | `login_shell(path, on_withdrawal:)` | `:user` | 设置目标账号的登录 shell，可选撤回路径 |
-| systemd | `systemd(scope:) { ... }` / `systemd.*` | `:system` / `:user` | 管理 `service`、`timer`、`mount`、`automount`、`tmpfiles`、`dropin`、`enable`、`disable`、`env` |
-| 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | `:system` / `:user` | 监听文件内容变化或确认撤回后执行命令 |
+| 站点 | [`web { site(address) { ... } }`](#web) | 系统级主机和 feature | 声明反向代理或静态目录，由 Arch 后端选择模块 |
+| 软件包 | `packages(*capabilities)` | 主机和 feature | 声明要安装的能力，例如 `:http_client` |
+| 软件包 | `packages(*names)` / `aur_packages(*names)` | Module | 请求确切的 Arch 官方包和 AUR 包 |
+| 账号 | [`account(name, ...)`](#account) | 主机全局 | 管理本地账号、权限、组、密码、SSH 密钥与跨登出运行 |
+| 账号 | `login_shell(path, on_withdrawal:)` | 用户级 module | 设置目标账号的登录 shell，可选撤回路径 |
+| 任务 | `service(name, command:, enabled:, scope:)` / `schedule(name, command:, every:, enabled:, scope:)` | 主机和 feature，系统或用户级 | 管理自定义常驻进程和周期任务 |
+| systemd | `systemd(scope:) { ... }` / `systemd.*` | 系统或用户级 module | 管理原生的单元、drop-in、启停和环境 |
+| 动作 | `action(name, watch:, command:, timeout: 120, scope:, on_install:)` | 系统或用户级 module | 监听文件内容变化或确认撤回后执行命令 |
 | 环境 | `env(name, value, scope:, prepend:, append:)` | `:system` / `:user` | 声明系统/用户环境变量与 `PATH` 规则 |
-| 环境 | `login_env(*services)` | 仅主机顶层 | 接入 Arch 白名单 PAM 登录会话环境 |
+| 环境 | `login_env(*entries)` | 主机顶层，DSL 2 系统 module | 主机用登录场景或旧版 PAM 服务名，系统 module 用具体服务名 |
 | 敏感 | `secret(path, format: :raw)` | 路径来源文件目录或 `@/` | 引用加密敏感项，按指定格式填入 |
 | 修饰符 | `default(v)` / `force(v)` / `first(v)` / `last(v)` | 任意 | 属性优先级与 `PATH` 列表排序 |
 
@@ -98,7 +104,8 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 如果日常账号不需要免密 sudo，可以这样写一台开发机的入口。
 
 ```ruby
-default_user "alice", nopasswd: false
+dsl 2
+default_user "alice"
 use_feature "builtin/shell", login_shell: nil
 use_module "dev/git", editor: "nvim"
 ```
@@ -109,24 +116,25 @@ use_module "dev/git", editor: "nvim"
 
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
 
 use_feature "builtin/shell"                         # 显式选择内置功能组，目标用户为 alice
 
-account "backup", linger: true
+account "backup", keep_user_services: true
 for_user "backup" do
   use_feature "backup-client"                       # 目标用户为 backup
 end
 
 for_system do
-  use_feature "nginx"                               # 系统上下文（target_user 为 nil）
-  file "/etc/sysctl.d/99-custom.conf", content: "vm.swappiness = 10\n", mode: 0o644
+  use_module "@/nginx"                             # 系统上下文（target_user 为 nil）
+  file "/etc/motd", content: "Managed by dotm\n", mode: 0o644
 end
 
 file "~/.bashrc.local", source: "bashrc.local"      # 自动恢复为 alice
 ```
 
-- `default_user(user, nopasswd: ..., password_hash: ...)`：**只能在主机入口顶层调用**。每次设置影响随后的声明，最终默认用户名用于 `account`。省略 `nopasswd:` 时，最终默认用户默认可免密执行任意 sudo 命令。传入 `nopasswd: false` 可关闭账号声明授予的免密。传入 `password_hash:` 时原样转发给底层 `account` 处理（支持 `default(...)` / `force(...)` 与 Linux `crypt(3)` 哈希校验）。升级后，重新构建并应用已有的默认用户声明时也会采用新行为。
+- `default_user(user, password_hash: ...)` 只能在主机入口顶层调用。每次设置影响随后的声明，最终默认用户名用于 `account`。无版本标记时，最终账号默认可免密执行任意 sudo 命令，可用 `nopasswd: false` 关闭。DSL 2 用 `account "alice", admin: :passwordless` 明确授予免密权限。传入 `password_hash:` 时按底层 `account` 的校验与优先级规则处理。
 - `for_user(user) { ... }`：在代码块内临时切换目标用户，退出块后自动恢复。
 - `for_system { ... }`：在代码块内临时切回系统上下文（`target_user == nil`），退出块后自动恢复，支持与 `for_user` 任意嵌套。
 - `scope :system` / `scope :user`：**只能在 feature 或 module 入口文件顶层静态声明一次**。`scope :system` 单元（如 `sshd`）会自动在系统上下文求值并合并到唯一系统实例，在 `default_user` 下可直接调用而无需包裹 `for_system`；直接写在显式 `for_user` 块内时仍归一化到系统作用域并输出 `warning:`。`scope :user` 单元（如 `shell/fish`）在无目标用户上下文调用时构建报错。用户级 module 可依赖 `scope :system` module；`scope :system` module 依赖 `scope :user` module 在构建阶段报错。
@@ -153,13 +161,40 @@ host "workstation"                # 省略 ip 时完全交给 OpenSSH 配置解�
 
 ## 磁盘布局与快照 {#disks}
 
-用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及 Snapper 策略。发起端在普通配置包和安装产物中求值磁盘声明。`dotm disk provision` 也可直接读取声明来[初始化本机硬盘](./disks.md#local-provision)。日常部署使用磁盘身份和挂载元数据管理目标的 `/etc/fstab`。完整语法见[磁盘布局、挂载与 Snapper](./disks.md)。
+用 `hosts/<host>/disks.rb` 或主机入口中的顶层 `disks do … end` 写磁盘声明。可选择安装盘预设、用 `gpt` 或 `mbr` 手写 `partition`、指定 `filesystem`、Btrfs 子卷、挂载点及快照策略。新版使用 `snapshots:`，无版本标记的主机使用 `snapper:`。发起端在普通配置包和安装产物中求值磁盘声明。`dotm disk provision` 也可直接读取声明来[初始化本机硬盘](./disks.md#local-provision)。日常部署使用磁盘身份和挂载元数据管理目标的 `/etc/fstab`。完整语法见[磁盘布局、挂载与 Snapper](./disks.md)。
 
 手写可写的 ext4、XFS 或 Btrfs 挂载可以在 `filesystem` 或 `subvolume` 块内使用 `directory(path, mode:, owner:, group:)`。用 `directory "."` 设置挂载后根目录的属性，用 `directory "projects"` 创建子目录。dotm 核对实际挂载之后再处理这些目录。见[磁盘目录示例](./disks.md#disk-directories)。
 
-主机入口可用 `boot bootloader: :systemd_boot, kernels: [:linux], kernel_params: []` 管理原生 systemd-boot 菜单。`kernels:` 默认为 Arch 官方 `linux`，首项作为默认启动内核。`kernel_params:` 按声明顺序应用到各启动项，默认为空数组。自定义参数及其分隔空格合计至多 1536 字节。`dotm installer script` 与普通的 `dotm plan`、`dotm apply` 读取同一声明。省略时，安装使用默认的 `linux` 内核和空启动参数。
+新版主机用 `boot` 块声明启动策略。
 
-顶层 `install do … end` 可设置 `dotm_channel` 和 `mirror`（pacman 镜像源，默认 TUNA）。内核和启动参数由主机入口的 `boot` 声明设置。用法见[从 Arch LiveCD 安装](./install.md)。
+```ruby
+dsl 2
+boot do
+  kernel :lts
+  kernel :standard
+  params "quiet", "loglevel=4"
+end
+```
+
+首项是默认内核。Arch 将 `:standard`、`:lts`、`:desktop`、`:hardened` 分别解析为 `linux`、`linux-lts`、`linux-zen`、`linux-hardened`。启动参数按声明顺序应用到各启动项，含分隔空格合计至多 1536 字节。省略 `boot` 时，只有安装使用默认的 `linux` 内核与空参数。无版本标记的主机继续用 `boot bootloader: :systemd_boot, kernels: [:linux], kernel_params: []`。
+
+顶层 `install do … end` 可设置 `dotm_channel` 和 `mirror`（镜像源根地址，默认 TUNA）。安装生成和日常部署共用主机的 `boot` 策略。[从 Arch LiveCD 安装](./install.md)
+
+## 站点和反向代理 {#web}
+
+```ruby
+dsl 2
+web do
+  site "api.example.org" do
+    reverse_proxy "127.0.0.1:3000"
+  end
+  site "http://docs.internal:8080" do
+    file_server "/srv/docs"
+  end
+end
+```
+
+`web` 是系统级声明，主机和 feature 可添加多个站点。单站点用一个主机名或 IP，可带 HTTP(S) 协议及端口。反向代理需要单个 `主机:端口`，静态站点需要绝对目录。Arch 生成 Caddy 模块调用。主机可用 `use_module "network/caddy", hosts: { "api.example.org" => nil }` 撤回指定站点。原生正文、插件和已有 Caddyfile 也经该模块配置。防火墙许可使用单独的网络声明。[Caddy 模块参数](./builtin/modules/network/caddy.md)
 
 ## 统一端口表 {#ports}
 
@@ -206,6 +241,7 @@ file "~/.config/git/config", content: template("config.erb"), mode: 0o644
 
 ```ruby
 # hosts/laptop.rb
+dsl 2
 default_user "alice"
 use_feature "git", email: "alice@example.org", signing: true
 ```
@@ -227,6 +263,7 @@ use_feature "git", email: "alice@example.org", signing: true
 用 `use_module("@/git", editor: "nvim")` 从 host 或 feature 启用 module。module 也可以在入口文件顶层用固定字面名称引用其他 module，并用 Ruby 表达式传参，例如 `use_module "@/git", editor: params[:editor]`。
 
 - dotm 先收集所有引用，再按“解析后的 module + 主机 + 目标用户”合并参数并只展开一次。
+- 平台适配生成的 module 调用和 feature 引用同级，统一参与合并。主机直接调用可逐键裁决。
 - 不同引用提供的参数可互补，相同值合并；参数有分歧时，host 可用自己的 `use_module` 明确裁决。
 - `param :components, merge: :set` 适合无序且类型一致的字符串、Symbol 或整数列表。例如 `param :ports, type: :port, merge: :set, default: [22]` 会逐项校验端口。单值与相同的单项数组等价，数组去重再排序。不同集合仍需主机裁决。依赖顺序的列表请保持普通参数。
 - `param :aliases, merge: :by_key, default: {}` 按映射的第一层键合并，主机只覆盖显式指定的键。请保留原键类型。例如调整 `builtin/shell` 的 Fish 集成时写 `integrations: {fzf: false}`，字符串键 `"fzf"` 无法覆盖 Symbol 键 `:fzf`。
@@ -256,8 +293,9 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`dev/git`](./builtin/modules/dev/git.md) | `scope :user`。管理 `~/.gitconfig`，支持提交身份、编辑器、初始分支、按键合并的别名、HTTPS 凭据助手和原生附加配置。可从工作区 age 条目部署 `~/.git-credentials`。 |
 | [`dev/js`](./builtin/modules/dev/js.md) | `scope :system`。通过 pacman 安装 Node.js、npm、TypeScript 及开发工具。`bun: true` 加装 Bun，`package: nil` 跳过全部安装。 |
 | [`dev/rust`](./builtin/modules/dev/rust.md) | `scope :user`。用 `default_toolchain:` 和 `toolchains:` 指定默认版本及各版本的组件与编译目标。默认使用清华 TUNA，`manage_cargo: false` 保留用户的 Cargo 配置。 |
+| [`dev/tools`](./builtin/modules/dev/tools.md) | `scope :system`。按主机选装 CMake、Ninja、jq 等开发工具。 |
 | [`editor/neovim`](./builtin/modules/editor/neovim.md) | `scope :system`。安装 Neovim，`vi_alias:` 和 `vim_alias:` 默认启用，可单独关闭。 |
-| [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。通过 `caddy.host` 或现有 Caddyfile 管理站点，复用软件包提供的服务。 |
+| [`network/caddy`](./builtin/modules/network/caddy.md) | `scope :system`。管理映射后的站点和原生 Caddyfile，复用软件包提供的服务。 |
 | [`network/dae`](./builtin/modules/network/dae.md) | `scope :system`。绑定 WAN 或 LAN 接口，通过 age 节点与 HTTPS 订阅提供透明代理。`direct:` 和 `proxy:` 按域名、GeoSite 或 GeoIP 分流，`routing_rules:` 可声明优先匹配的原生规则。 |
 | [`network/ddns-go`](./builtin/modules/network/ddns-go.md) | `scope :system`。按名称合并 Cloudflare 更新条目，支持 A、AAAA 和age Token。 |
 | [`network/dnsmasq`](./builtin/modules/network/dnsmasq.md) | `scope :system`。用 `role: :dns` 配置 DNS 上游和本地记录，用 `role: :router` 增加按名称合并的 IPv4、IPv6 地址池。 |
@@ -273,8 +311,10 @@ use_feature "git", email: "alice@example.org", signing: true
 | [`network/xray`](./builtin/modules/network/xray.md) | `scope :system`。以 `:server` 或 `:client` 选择角色，`log_level:`、嗅探类型和 `tproxy_network:` 使用 Symbol。JSON `extra_config:` 按顶层键合并并保护 `inbounds`、`outbounds`。 |
 | [`package-manager/arch`](./builtin/modules/package-manager/arch.md) | `scope :system`。管理 `/etc/pacman.conf` 与 `/etc/paru.conf`，可指定官方仓库共用镜像。默认先配置 Arch Linux CN 仓库，再通过 pacman 补装 `paru`。 |
 | [`shell/fish`](./builtin/modules/shell/fish.md) | `scope :user`。配置 Fish 的交互工具、环境、PATH、函数、补全及登录 shell。 |
+| [`shell/tools`](./builtin/modules/shell/tools.md) | `scope :system`。按主机选装 ripgrep、fd、fzf 等终端工具。 |
 | [`system/base`](./builtin/modules/system/base.md) | `scope :system`。管理主机基础设置与系统监控和管理工具。`package:` 选择工具包，`sysctl:`、`locale:`、`vconsole:` 和 `hosts:` 按键合并。 |
 | [`system/sudo`](./builtin/modules/system/sudo.md) | `scope :system`。`rules:`、`defaults:` 支持按键合并，通配符用 `:all`。`env_keep` 接受单值或非空数组。文本 `extra_config:` 追加到规则文件，由 `visudo -cf` 校验。 |
+| [`system/sysctl`](./builtin/modules/system/sysctl.md) | `scope :system`。汇总并应用显式的内核参数。 |
 | [`system/users`](./builtin/modules/system/users.md) | `scope :system`。`users:` 按用户名合并，主机可覆盖或撤回继承条目。管理本地账号、SSH 密钥、附加组、登录 shell、密码状态、免密 sudo 与 linger。 |
 | [`systemd/journald`](./builtin/modules/systemd/journald.md) | `scope :system`。管理 `storage:`、持久与运行时容量上限及保留期。受控 `extra_config:` 追加到 journald 片段。 |
 | [`systemd/timesyncd`](./builtin/modules/systemd/timesyncd.md) | `scope :system`。独立管理系统和备用 NTP 来源。可通过 `enabled:` 协调服务状态，并在启用前检查其他授时服务。 |
@@ -399,7 +439,7 @@ end
 
 ### `package_config` {#package-config}
 
-内置 module 和 feature 在系统上下文使用 `package_config(path, package:, service: nil, source: ..., content: ..., validate: ..., backup: ...)` 声明原生软件包配置文件。`path` 为绝对文件路径，`package:` 接受字面包名或 `nil`，`service:` 接受具体的 `.service` 单元名、由不同单元名组成的非空数组或 `nil`。软件包安装沿用 `packages` 或 `aur_packages`。文件内容、校验与备份沿用 `file` 的规则，目标端按软件包配置基线处理未声明的归属和权限，包括敏感文件。需要从多个服务推导时，各服务的结果须一致。
+内置 module 在系统上下文使用 `package_config(path, package:, service: nil, source: ..., content: ..., validate: ..., backup: ...)` 声明原生软件包配置文件。无版本标记的主机也允许内置 feature 使用此入口。`path` 为绝对文件路径，`package:` 接受字面包名或 `nil`，`service:` 接受具体的 `.service` 单元名、由不同单元名组成的非空数组或 `nil`。软件包安装沿用 `packages` 或 `aur_packages`。文件内容、校验与备份沿用 `file` 的规则，目标端按软件包配置基线处理未声明的归属和权限，包括敏感文件。需要从多个服务推导时，各服务的结果须一致。
 
 在工作区用普通 `file` 独立设置所需属性，其余属性继续继承。已启用 EasyTier 的主机可按下例仅覆盖配置文件的权限模式。删除此声明后，下一次应用恢复该项基线。
 
@@ -502,7 +542,19 @@ file "/etc/example.json",
 
 ### `packages` 与 `aur_packages`
 
+新版主机和 feature 用 Symbol 列出软件需求。
+
 ```ruby
+dsl 2
+packages :http_client, :archive, :json_query
+```
+
+Arch 分别解析为 `curl`、`libarchive` 和 `jq`，按主机合并去重。精确包名、软件包组及 AUR 包由 module 声明。无版本标记的主机和 feature 也支持下面的字符串写法。
+
+```ruby
+# modules/desktop-tools.rb
+scope :system
+
 packages "git", "ripgrep", "neovim"
 packages %w[fd bat jq]              # 也支持直接传入数组
 aur_packages "visual-studio-code-bin"
@@ -514,6 +566,17 @@ aur_packages "visual-studio-code-bin"
 - **AUR 构建账号选择顺序**：`/etc/dotm/.current/config.toml` 的 `aur_user` → 主机 `default_user` → 目标端非 `root` 启动账号。
 
 ### `account`
+
+DSL 2 用 `admin:` 和 `keep_user_services:` 表示授权及登出后运行用户服务的需求。
+
+```ruby
+dsl 2
+default_user "alice"
+account "alice", admin: :passwordless
+account "backup", keep_user_services: true
+```
+
+如需由其他来源管理授权，可用 `admin: :none` 关闭 dotm 的账号免密规则。只声明 `default_user` 时不会生成免密规则。迁移之前保留独立管理通道，通过 `plan` 核对权限变化。下文的 `nopasswd:` 与 `linger:` 适用于无版本标记的主机及 module。
 
 ```ruby
 account "backup", linger: true
@@ -544,11 +607,14 @@ account "ops", nopasswd: true
 
 ### `login_shell`
 
+在新版主机和 feature 通过 `system/users` 的 `shell:`、`shell_on_withdrawal:` 或对应的 shell module 设置登录 shell。例如在有目标用户的上下文调用 `use_module "shell/fish", as_login_shell: true`。自定义 module 调用下述底层入口，无版本标记的主机和 feature 也支持此写法。
+
 ```ruby
+# modules/interactive-shell.rb
+scope :user
+
 packages "fish"
-for_user "alice" do
-  login_shell "/usr/bin/fish", on_withdrawal: "/usr/bin/bash"
-end
+login_shell "/usr/bin/fish", on_withdrawal: "/usr/bin/bash"
 ```
 
 - `login_shell(path, on_withdrawal: nil)` 为当前用户设置登录 shell。使用绝对路径。应用会在安装软件包和写入已校验的配置文件之后切换。目标 shell 须可执行并列在 `/etc/shells` 中。
@@ -558,7 +624,23 @@ end
 
 ## `systemd` 与变更动作 {#systemd-与变更动作}
 
+### 自定义服务和定时任务 {#tasks}
+
+```ruby
+dsl 2
+service :collector, command: ["/opt/lab/collector", "--format", "json"], enabled: true
+
+account "backup", keep_user_services: true
+for_user "backup" do
+  schedule :archive, command: ["/opt/lab/archive"], every: :daily
+end
+```
+
+命令用非空参数数组，首项是目标机上可执行程序的绝对路径。服务须明确设置 `enabled:`。定时任务可用 `:hourly`、`:daily` 或 `:weekly`，默认启用。Arch 使用每个作用域自己的管理器，创建 `dotm-<名称>.service`，并为周期任务追加启用 `.timer`。准备移除时先应用 `enabled: false`，再删除声明并核对撤回文件。
+
 ### `systemd` 命名空间与块语法
+
+新版配置在 module 内使用本节的原生 systemd 入口与变更动作。无版本标记的主机与 feature 也可以直接调用。
 
 所有 systemd 声明都统一放在 `systemd` 命名空间下，支持两种等价写法：
 
@@ -718,6 +800,9 @@ action(name, watch:, command:, timeout: 120, scope: nil, on_install: :skip)
 - `on_install:` 接受 `:skip`（默认）或 `:run`。在 Arch LiveCD 从空白根或保留家目录重装时，`:run` 会在配置就绪后每次新安装执行一次。同一次安装重试会复用已成功的动作记录，动作须能安全重试。安装时应为动作准备离线依赖。日常 `apply` 的触发条件仍由 `watch:` 决定。
 
 ```ruby
+# modules/nginx/module.rb
+scope :system
+
 file "/etc/nginx/nginx.conf", source: "nginx.conf", owner: "root", group: "root", mode: 0o644
 
 action "reload-nginx",
@@ -732,12 +817,15 @@ action "reload-nginx",
 
 dotm 用同一份声明将环境变量同步到 PAM 登录会话、systemd 用户服务与 `dotm env exec`，无需修改 `.bashrc`、`.zshrc` 或 Fish 配置。
 
+DSL 2 主机用 `login_env :console, :ssh` 接入控制台和 SSH。也可声明 `:desktop`，Arch 目标须能唯一确认已活动或选作默认入口的 GDM、LightDM 或 SDDM。`plan` 会拒绝未确认的入口及非标准 PAM 会话栈。需要指定白名单服务名时，在 DSL 2 系统 module 中调用字符串形式。
+
 ```ruby
 # hosts/lab.rb
+dsl 2
 default_user "alice"
 
-# login_env 可写在主机入口顶层任意位置（不再受 default_user 顺序限制）
-login_env "login", "sshd"
+# 登录场景在主机入口顶层声明
+login_env :console, :ssh
 
 # 系统级默认环境变量
 env "EDITOR", "vim", scope: :system
@@ -753,7 +841,7 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
   - **前插/后插**：`env "PATH", prepend: ..., append: ...`（单路径字符串或数组均可，支持 `first(...)` / `last(...)` 排序），允许多个 feature/module 协作贡献目录片段。
   - **完整替换**：`env "PATH", ["/opt/lab/bin", "/usr/bin"]`。
   - 用户级前插、后插支持 `~/.local/bin` 等路径，由目标机按账号的实际家目录展开。其余目录项使用绝对路径。所有目录项均不能含冒号。
-- **`login_env(*services)`**：为指定的 Arch 白名单 PAM 服务（如 `"login"`、`"sshd"`、`"sddm"`、`"gdm-password"`、`"lightdm"`）接入登录会话环境，支持变参或数组。必须在主机入口顶层调用（不能写在 `for_user`、feature 或 module 中）。
+- 旧版主机顶层用字符串指定 Arch 白名单 PAM 服务，例如 `login_env "login", "sshd"`，支持变参或数组。DSL 2 主机顶层采用场景 Symbol。
 - **立即验证**：使用 `dotm env exec -- printenv` 或 `dotm env exec -- <程序> [参数...]` 在已部署环境中直接启动程序。
 
 ## 敏感配置与密钥授权 {#敏感配置与密钥授权}
@@ -763,6 +851,7 @@ env "PATH", prepend: [first("~/.local/bin")], append: "/opt/alice/tools"
 ```ruby
 # hosts/lab.rb
 
+dsl 2
 default_user "alice"
 file "~/.config/backup/token", content: secret("backup.token.age"), mode: 0o600
 file "~/.config/shared.key", content: secret("shared.key.age"), mode: 0o600
@@ -819,13 +908,9 @@ file "~/.config/app.conf",
 env "PATH",
     prepend: [first("/opt/override/bin"), "/opt/tools/bin"],
     append: last("/opt/fallback/bin")
-
-# 控制 systemd 单元启停的优先级
-systemd.disable "bluetooth.service", scope: :system, priority: :default
-systemd.service "worker.service", scope: :system, enabled: force(true) do
-  exec_start ["/opt/worker/bin/worker"]
-end
 ```
+
+原生单元也支持启停优先级。例如在 module 中用 `systemd.disable "bluetooth.service", scope: :system, priority: :default`，或在 `systemd.service` 中传入 `enabled: force(true)`。
 
 ## 常见误区与推荐写法 {#常见误区与推荐写法}
 
@@ -834,8 +919,8 @@ end
 | 在 `default_user "alice"` 之后直接写 `file "/etc/nginx/nginx.conf", source: "nginx.conf"`（未写 `owner:`/`group:`） | 新建文件会继承 `target_user = "alice"` 作为默认属主 | 用 `for_system { file "/etc/nginx/nginx.conf", source: "nginx.conf" }` 或显式指定 `owner: "root", group: "root"` |
 | `"TOKEN=#{secret('app.token.age')}\n"` | 对不透明占位对象做字符串插值会在构建期报错 | `concat("TOKEN=", secret("app.token.age"), "\n")` 或在 ERB 中写 `TOKEN=<%= secret("app.token.age") %>` |
 | `instance_eval(File.read("common/a.rb"))` | 绕过 DSL 读取，静默破坏配置包缓存复用 | `include_file "common/a.rb"` |
-| `systemd.enable default("nginx.service")` | 不能用修饰符包裹资源名 | `systemd.enable "nginx.service", priority: :default` |
-| 只写 `systemd.enable "nginx.service"` 期望改配置自动重启 | `systemd.enable` 只确保自启和运行，不自动重启已有进程 | 配合 `action "reload-nginx", scope: :system, watch: "...", command: ["systemctl", "reload", "nginx.service"]` |
+| 在新版主机入口直接写 `systemd.enable "nginx.service"` | 应用自带的单元由具体软件的 module 管理 | 将启停、配置和变更动作一同放进 [Nginx module](./examples.md#nginx-module) |
+| 在新版主机入口写 `packages "curl"` | 顶层软件需求用逻辑 Symbol | `packages :http_client` |
 
 想看更底层的边界条件与规范定义，可查阅项目规范：[声明与合并](https://github.com/xingjianxu/dotm/blob/master/docs/spec/declarations.md)、[软件包与 systemd](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md)、[环境变量](https://github.com/xingjianxu/dotm/blob/master/docs/spec/environment.md)。
 

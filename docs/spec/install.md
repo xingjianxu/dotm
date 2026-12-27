@@ -6,16 +6,16 @@
 
 在 `hosts/<名称>.rb` 或 `hosts/<名称>/host.rb` 声明可选的顶层 `install do ... end`，磁盘布局继续使用内联 `disks` 或 `hosts/<名称>/disks.rb`。同一主机只能声明一块挂载到 `/` 的系统根。普通构建跳过 `install` 块，并从 `disks` 生成日常挂载声明。
 
-安装要求 x86-64 UEFI/GPT，并将本轮新建或获准重建的 FAT32 ESP 挂载到 `/boot`。默认通过[原生 systemd-boot 流程](install-boot.md#native-systemd-boot)安装 Arch 的 `linux` 内核。用主机入口的 `boot bootloader: :systemd_boot` 定制内核和启动参数，同一声明供日常 `plan` 和 `apply` 使用。安装生成器拒绝 `install` 块内的旧 `bootloader` 或 `kernel` 声明。
+安装要求 x86-64 UEFI/GPT，并将本轮新建或获准重建的 FAT32 ESP 挂载到 `/boot`。默认通过[原生 systemd-boot 流程](install-boot.md#native-systemd-boot)安装 Arch 的 `linux` 内核。用主机入口的 `boot` 块设置内核用途及启动参数，同一声明供日常 `plan` 和 `apply` 使用。无版本标记时用原有的 `boot bootloader: :systemd_boot` 语法。两个版本的 `install` 块均拒绝旧 `bootloader` 和 `kernel` 方法。
 
 | `install` 块声明 | 值 | 默认值 |
 | --- | --- | --- |
 | `dotm_channel` | `:latest`、`:stable` 或正式版本标签字符串，例如 `"v1.2.3"` | `:latest` |
-| `mirror` | HTTPS 或本地 `file:///` pacman 镜像地址（支持镜像根地址或含 `$repo`/`$arch` 模板） | `"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"` |
+| `mirror` | HTTPS 或本地 `file:///` 镜像根地址。无版本标记的主机也接受含 `$repo`/`$arch` 的 pacman 模板 | `"https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"` |
 
-`dotm installer script --mirror <URL>` 可在构建时覆盖主机声明的 `mirror`（或默认 TUNA 镜像源），同时作用于离线资源准备和联网脚本的默认镜像源。现场执行或预览导出脚本时，可通过 `--mirror <URL>` 或 `DOTM_ARCH_MIRROR` 覆盖默认镜像源（优先级：脚本 `--mirror` > `DOTM_ARCH_MIRROR` > 构建 `--mirror` > `install { mirror }` > 默认 TUNA）。`--mirror` 与 `--offline`、`--resources`、`--resume` 互斥。
+Arch 后端给镜像根地址补全 `/$repo/os/$arch`。新版主机的 pacman 模板可通过安装器的 `--mirror` 或环境选项传入。`dotm installer script --mirror <URL>` 可在构建时覆盖主机声明的 `mirror`（或默认 TUNA 镜像源），同时作用于离线资源准备和联网脚本的默认镜像源。现场执行或预览导出脚本时，可通过 `--mirror <URL>` 或 `DOTM_ARCH_MIRROR` 覆盖默认镜像源（优先级：脚本 `--mirror` > `DOTM_ARCH_MIRROR` > 构建 `--mirror` > `install { mirror }` > 默认 TUNA）。`--mirror` 与 `--offline`、`--resources`、`--resume` 互斥。
 
-生成器复用普通配置包的求值、密文验证和编码，取有效声明中的 Arch 软件、AUR 软件、内置 Rust 工具链和 NetworkManager 连接。Wi-Fi 的 `psk_secret:` 与普通构建按[同一套密文路径规则](secrets.md#secret-paths)解析，安装网络描述用配置包内对应的密文 blob 摘要标识口令。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、`/var/lib/dotm/disk-binding.json`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
+生成器复用普通配置包的求值、密文验证和编码，从有效资源取得 Arch 软件、AUR 软件、账号和引导信息。具体模块提供合并后的安装网络与 Rust 工具链数据。联网脚本、离线资源和裸盘镜像共用这些输入及包中的发行能力要求。Wi-Fi 的 `psk_secret:` 与普通构建按[同一套密文路径规则](secrets.md#secret-paths)解析，安装网络描述用配置包内对应的密文 blob 摘要标识口令。磁盘和安装选项的求值记录其读取文件。发布前复核普通包与安装描述所用的文件和声明，拒绝发布发生变更的输入。安装器拥有 `/etc/fstab`、`/var/lib/dotm/disk-binding.json`、磁盘声明中挂载点的系统 mount/automount 单元、磁盘声明所需的 Snapper 文件和引导策略的受控路径。生成时按路径组件检查冲突，并按 FAT 规则比较 ESP 内文件名的大小写。错误会列出主机声明及安装器所管理路径的来源。
 
 默认在调用者当前目录生成 `install-<名称>.sh`。若指定 `--offline`，在本机原生 Arch Linux x86_64 上按发布渠道选定并核验 dotm 发布证明和软件包 SHA-256，再准备配对资源归档。归档取脚本路径去掉末尾 `.sh` 并追加 `.tar.zst`。产物先在输出目录内新建的 `0700` 私有目录中暂存并验证，再以 `0700` 发布脚本、以 `0600` 发布归档。发布时直接替换同名的普通文件或符号链接，目录和其他类型的输出路径会导致报错。生成器输出每个产物的 SHA-256。离线资源包含签名软件和安装材料；包格式、来源及构建环境见安装资源规范。生成联网脚本时仅发布脚本，发布物的选择留到现场。
 

@@ -4,7 +4,7 @@ module DotmInstall
   class Declarations < DotmDisk::Scope
     attr_reader :options
 
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       super
       @options = {dotm_channel: "latest", arch_mirror: nil}
       @sites = {}
@@ -16,11 +16,13 @@ module DotmInstall
     end
 
     def bootloader(*)
-      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 boot bootloader: :systemd_boot 声明引导"
+      declaration = @dsl_version == 2 ? "boot do ... end" : "boot bootloader: :systemd_boot"
+      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 #{declaration} 声明引导"
     end
 
     def kernel(*)
-      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 boot 的 kernels: 参数声明内核"
+      declaration = @dsl_version == 2 ? "boot 块内的 kernel" : "boot 的 kernels: 参数"
+      raise DotmDisk::Invalid, "#{site}: 请在主机入口使用 #{declaration} 声明内核"
     end
 
     def dotm_channel(value)
@@ -83,6 +85,10 @@ module DotmInstall
 
       stripped = value.sub(%r{/+\z}, "")
       if stripped.include?("$")
+        if @dsl_version == 2
+          raise DotmDisk::Invalid, "#{location}: DSL 2 mirror requires a mirror root URL; use installer --mirror for a pacman template"
+        end
+
         remaining = path.gsub(/\$(?:repo|arch)(?![A-Za-z0-9_])/, "")
         if remaining.include?("$") || !path.match?(/\$repo(?![A-Za-z0-9_])/)
           raise DotmDisk::Invalid, "#{location}: mirror template may use only $repo and $arch and must include $repo"

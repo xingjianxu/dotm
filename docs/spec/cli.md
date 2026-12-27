@@ -91,7 +91,7 @@ dotm ports get sshd --host lab
 | `sync [diff] [-H <名称>] [--json] [路径]` | 对比上次成功部署、本次工作区内容与实机文件。省略子命令时执行比较。 |
 | `sync pull [-H <名称>] [--json] [路径]` | 将选定的实机修改写回工作区。除 `sync diff` 的选项外支持 `--dry-run`、`--delete`、`--allow-shared` 和 `--secret`。见[反向同步](import.md#pull)。 |
 | `config [--json]` | 显示 dotm 的有效设置、来源与配置文件路径。用 `get` 读取单项，用 `set` 或 `unset` 修改指定项。 |
-| `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
+| `--bundle <摘要或路径>` | 按摘要或路径选包。指定包缺失或过期时，新版 DSL 主机返回 `4`。无版本标记的主机默认提示并选用当前工作区的包。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
 | `apply --confirm`、`apply --no-confirm` | 请求在应用前审阅并确认本轮变更，或覆盖用户级确认偏好。两者互斥。 |
 | `apply --remount always\|never` | 在已挂载受管文件系统的挂载选项变更时预先指定是否执行重新挂载。省略时，交互终端会列出受影响挂载点及选项差异并询问确认；无交互终端或 `--json` 默认跳过并报告待生效挂载点。 |
@@ -202,9 +202,9 @@ confirm = false
 
 ### 初始化工作区
 
-无位置参数的 `dotm init` 在当前目录生成工作区。显式 `--new [路径]` 可在给定目录生成。入口为 `hosts/<名称>.rb`，名称来自 `--host` 或系统 hostname。有 `hosts/`、`hosts.rb` 或非普通 `.gitignore` 条目时返回 `4`。普通 `.gitignore` 的内容保留，缺少 `/.current/` 时追加。脚手架只写工作区，不初始化 Git、不更新本机配置。可在新目录直接运行 `dotm check` 和 `dotm plan`。
+无位置参数的 `dotm init` 在当前目录生成工作区。显式 `--new [路径]` 可在给定目录生成。入口为 `hosts/<名称>.rb`，名称来自 `--host` 或系统 hostname，首条有效语句为 `dsl 2`。有 `hosts/`、`hosts.rb` 或非普通 `.gitignore` 条目时返回 `4`。普通 `.gitignore` 的内容保留，缺少 `/.current/` 时追加。脚手架只写工作区，不初始化 Git、不更新本机配置。可在新目录直接运行 `dotm check` 和 `dotm plan`。
 
-有第一个位置参数且省略 `--new` 时，带协议的 Git 地址、SCP 形式或以 `.git` 结尾的地址进入克隆模式。其他路径返回 `2` 并提示如何显式选择。克隆本地仓库可使用 `file://<绝对路径>`。克隆模式保持工作区权限、本地设置及私钥初始化规则。私钥路径可用 `-i` 或 `--identity`。
+有第一个位置参数且省略 `--new` 时，带协议的 Git 地址、SCP 形式或以 `.git` 结尾的地址进入克隆模式。其他路径返回 `2` 并提示如何显式选择。克隆本地仓库可使用 `file://<绝对路径>`。克隆模式保留克隆仓库的主机 DSL 版本，沿用工作区权限、本地设置及私钥初始化规则。私钥路径可用 `-i` 或 `--identity`。
 
 `init --json` 输出 `schema_version: 1`、`command: "init"`、`mode`（`new` 或 `clone`）、`workspace`、`host`、`aur_user`、`recipient`、`repo_updated`、`written_files`、`exit_code` 和 `errors`。脚手架的 `written_files` 记录本次实际新建或更新的工作区相对路径。
 
@@ -246,7 +246,7 @@ confirm = false
 
 `dotm apply --host lab` 可以作为一台新主机的第一条操作命令。发起端按当前工作区自动构建；如果已有配置包且工作区指纹校验仍一致，可以直接复用。目标端验证包，在应用锁内读取实际状态，调用与独立 `plan` 共用的差异计算逻辑。普通交互输出先列出将要进行的变更，再报告执行结果。默认自动应用常规变更。此前手工运行过 `plan` 也要重新检查实机状态。
 
-构建失败、host 绑定冲突或必需项目预检不完整时，该主机在写入前停止。首次接管、待重试动作、撤回声明后的删除决定仍按[目标端应用](target.md#apply)、[动作重试](system-resources.md#actions)、[状态与恢复](target.md#state)处理。SSH 和本机 socket 通过隐藏的 `__target` 入口处理已选定的包，详见[配置包传输协议](bundle.md#framing)。公开 `--bundle` 接收摘要或文件路径，单独的 `-` 返回 `2`。
+构建失败、目标平台不符、host 绑定冲突或必需项目预检不完整时，该主机在写入前停止。新版 DSL 包的平台与能力校验见[配置包规范](bundle.md#bundle)。首次接管、待重试动作、撤回声明后的删除决定仍按[目标端应用](target.md#apply)、[动作重试](system-resources.md#actions)、[状态与恢复](target.md#state)处理。SSH 和本机 socket 通过隐藏的 `__target` 入口处理已选定的包，详见[配置包传输协议](bundle.md#framing)。公开 `--bundle` 接收摘要或文件路径，单独的 `-` 返回 `2`。
 
 <a id="apply-confirm"></a>
 
@@ -254,7 +254,7 @@ confirm = false
 
 `dotm apply --confirm` 先为本轮目标选包，然后用同一批包执行完整的只读预览。预览包含资源、待处理动作、首次绑定和删除候选。任一主机预检失败时，整批应用停止并返回预检失败的退出码。全部主机均无需处理时直接返回 `0`。
 
-预览发现待处理项目时，从发起端的控制终端请求一次确认。拒绝或取消时返回 `0`，保留目标状态。启用确认但没有可交互终端时返回 `3`。确认后继续使用已预览的配置包，目标端在应用锁内重新检查实际状态。删除候选继续按既有的[逐项处理规则](target.md#withdrawal)收集决定并复核指纹。
+预览发现待处理项目时，从发起端的控制终端请求一次确认。拒绝或取消时返回 `0`，保留目标状态。启用确认但没有可交互终端时返回 `3`。删除候选继续按既有的[逐项处理规则](target.md#withdrawal)收集决定并复核指纹。新版 DSL 主机在各项交互结束后复核已预览包是否仍代表当前工作区。摘要变化时本轮停止该主机的应用。正式应用使用预览过的包，目标端在锁内重新检查实际状态。
 
 用户级 `confirm = true` 默认开启此流程，`apply --no-confirm` 可覆盖。显式 `--confirm` 与 `--json` 互斥，返回 `2`。配置已开启确认的自动化调用须用 `dotm apply --no-confirm --json`。未覆盖配置时返回 `2`。
 
@@ -278,7 +278,7 @@ confirm = false
 
 所有主机成功时，批量命令返回 `0`。部分或全部失败时，按严重程度返回对应的非零码，并逐台输出结果。
 
-`build --json` 在标准输出写入一个 `command: "build"` 的对象，按请求顺序将逐主机结果置于 `hosts`。每项包含 `host`、`status`、`exit_code` 和 `errors`。成功项提供配置包 `path`、`sha256` 和 `workspace_fingerprint`。Ruby 日志写入标准错误。
+`build --json` 在标准输出写入一个 `command: "build"` 的对象，按请求顺序将逐主机结果置于 `hosts`。每项包含 `host`、`status`、`exit_code` 和 `errors`。成功项提供配置包 `path`、`sha256` 和 `workspace_fingerprint`。新版 DSL 主机另含 `resolution`，其版本、平台、适配选择、主机裁决和来源字段见[构建说明](top-level-dsl.md#delivery)。Ruby 日志写入标准错误。
 
 `plan --json` 与 `apply --json` 在标准输出写入一个 JSON 对象。诊断写入标准错误，交互提示使用发起端终端。
 

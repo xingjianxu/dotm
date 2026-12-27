@@ -21,7 +21,8 @@ use crate::runtime::RuntimeContext;
 use super::render::{self, Phase};
 use super::{
     ConfirmationSummary, Deployment, Options, Outcome, Report, TargetResponse, Terminal,
-    current_package, diagnostic, host_report, preview_report, workspace, write_json,
+    current_package, diagnostic, host_report, preview_report, verify_current_confirmation,
+    workspace, write_json,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -335,6 +336,11 @@ fn run_confirmed<'a>(
         jobs,
         |(host, _, _, _)| host.needs_prompt(),
         |(mut host, package, decisions, remount), events| {
+            if let Err(error) =
+                verify_current_confirmation(workspace, &package, &mut host.diagnostics)
+            {
+                return (host, Err((error.exit_code(), error.to_string())));
+            }
             let result = host.request_bundle(
                 &package,
                 Exchange::Apply {
@@ -638,10 +644,7 @@ impl HostRun<'_> {
         display: impl FnOnce(Value) -> io::Result<()>,
     ) -> HostResult {
         let ssh = self.connect(if apply { "apply" } else { "plan" })?;
-        let selector = options
-            .selector
-            .or_else(|| approval.map(|approved| BundleSelector::Digest(approved.bundle_sha256())));
-        let package = self.package(workspace, selector, options.strict_bundle)?;
+        let package = self.package(workspace, options.selector, options.strict_bundle)?;
         if approval.is_some_and(|approved| approved.bundle_sha256() != package.info.sha256) {
             return Err((
                 1,

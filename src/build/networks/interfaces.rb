@@ -10,6 +10,7 @@ module Dotm
 
       def name(value)
         site = statement_site(__method__, block_given?)
+        require_legacy_option!("pppoe name", "network/pppoe", site)
         set_scalar(:peer_name, value, site, "name")
       end
 
@@ -40,14 +41,18 @@ module Dotm
       %i[enabled restart_on_change persist default_route ipv6].each do |field|
         define_method(field) do |value, &block|
           raise EvaluationError, "#{field} does not accept a block" if block
+          if field == :restart_on_change
+            require_legacy_option!("pppoe #{field}", "network/pppoe", @registry.source_location)
+          end
           set_bool(field, value, field.to_s)
         end
       end
 
       %i[mtu mru auth route_metric use_peer_dns extra_config].each do |field|
         define_method(field) do |value, &block|
-          raise EvaluationError, "#{field} does not accept a block" if block
-          set_scalar(field, value, @registry.source_location, field.to_s)
+          site = statement_site(field, block)
+          require_legacy_option!("pppoe extra_config", "network/pppoe", site) if field == :extra_config
+          set_scalar(field, value, site, field.to_s)
         end
       end
 
@@ -77,6 +82,9 @@ module Dotm
         if previous_site
           previous = @pppoe.public_send(attr)
           if previous != value
+            if [:username, :username_secret, :password_secret].include?(attr)
+              raise EvaluationError, "#{loc(site)}: pppoe #{@pppoe.name.inspect} #{field} conflicts with declaration at #{loc(previous_site)}"
+            end
             raise EvaluationError, "#{loc(site)}: pppoe #{@pppoe.name.inspect} #{field} conflicts with #{previous.inspect} at #{loc(previous_site)}"
           end
         end
@@ -262,6 +270,7 @@ module Dotm
 
       def extra_config(value)
         site = statement_site(__method__, block_given?)
+        require_legacy_option!("connection extra_config", "network/networkmanager", site)
         set_scalar(:extra_config, value, site, "#{loc(site)}: network #{@network.name.inspect} extra_config")
       end
 

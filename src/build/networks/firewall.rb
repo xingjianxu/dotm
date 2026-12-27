@@ -140,8 +140,9 @@ module Dotm
       end
 
       def extra_config(value)
-        raise EvaluationError, "extra_config does not accept a block" if block_given?
-        set_scalar(:extra_config, value, @registry.source_location, "extra_config")
+        site = statement_site(__method__, block_given?)
+        require_legacy_option!("firewall extra_config", "network/nftables", site)
+        set_scalar(:extra_config, value, site, "extra_config")
       end
 
       private

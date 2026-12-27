@@ -1,14 +1,16 @@
 # 网络声明 DSL（`networks`）
 
-`networks` 提供与 `disks`、`boot` 同级的高级声明式网络配置。它把接口拓扑、地址、DHCP/DNS/RA、PPPoE、动态 DNS、EasyTier、防火墙与透明代理统一编译为现有内置模块调用，同时保留主机侧 `use_module` 覆盖能力。
+`networks` 描述接口拓扑、地址、DHCP/DNS/RA、PPPoE、动态 DNS、组网、防火墙和透明代理。dotm 为 Arch Linux 选择实现，主机可通过 `use_module` 配置软件或裁决生成的选项。
 
-本页示例使用当前版本的网络语法。计划中的[网络声明与软件配置分工](https://github.com/xingjianxu/dotm/blob/master/docs/spec/top-level-dsl.md#network)将分阶段交付。
+在主机入口的首条有效语句写 `dsl 2` 即可使用新版。无版本标记的主机沿用原有入口。详见[网络声明与 Arch 实现](https://github.com/xingjianxu/dotm/blob/master/docs/spec/top-level-dsl.md#network)。
 
 ## 在网络块内读取配置
 
 `networks` 及其子块可以读取 `host_id`、`params`、`param_provided?` 和 `port`。共享端口在块外声明，服务和防火墙就能使用相同的值。
 
 ```ruby
+dsl 2
+
 port :sshd, 2222
 use_module "network/sshd"
 networks do
@@ -21,6 +23,8 @@ end
 ## 工作站示例
 
 ```ruby
+dsl 2
+
 networks do
   ethernet :eth0, interface: "enp3s0" do
     ipv4 :dhcp, ignore_auto_dns: true
@@ -36,8 +40,10 @@ end
 ## 家庭路由器示例
 
 ```ruby
+dsl 2
+
 networks do
-  ddns :home, token_secret: "@/secrets/cloudflare.home.age",
+  ddns :home,
     ipv4: { domains: "home.example.net" },
     ipv6: { domains: "home.example.net", interface: :internet }
 
@@ -56,11 +62,13 @@ networks do
     end
   end
 end
+
+use_module "network/ddns-go", credentials: { home: "@/secrets/cloudflare.home.age" }
 ```
 
 这个配置通过 HTTPS 查询公网 IPv4 来更新 A 记录，通过 `:internet` 的 PPPoE 拨号接口取 IPv6 来更新 AAAA 记录。逻辑名可以引用后面或其他文件中声明的网络。需要直接指定网卡时传入接口名字符串。需要自定义查询端点时使用 `urls:`。域名和 Token 规则见 [`network/ddns-go`](./builtin/modules/network/ddns-go.md)。
 
-当共享配置来自 feature 时，主机可以调用 `use_module "network/ddns-go"`，在 `updates:` 中用 `home:` 替换整条配置，或用 `updates: {home: nil}` 撤回这条更新。
+当共享配置来自 feature 时，主机可以调用 `use_module "network/ddns-go"`，在 `updates:` 中按 `home:` 替换整条配置。撤回时同时设置 `updates: {home: nil}, credentials: {home: nil}`。
 
 这里的 `dhcp 50..200` 包含 .200，写成 `dhcp 50...200` 时最后一个地址是 .199。空区间会报错。只需本地解析时可以单独写 `dns { hosts "nas.home.arpa" => "192.168.10.20" }` 或 `forward_zones`。`domain` 和 `search` 需要 DHCP 或 RA 地址池。
 
@@ -71,6 +79,8 @@ end
 IPv4 的 `forward` 只按接口对放行。IPv6 要限制服务时，请同时写目的地址、协议和端口。例如下面两条规则使用不同的 `name:`，可同时保留，并允许主机按键单独覆盖。
 
 ```ruby
+dsl 2
+
 networks do
   wan :wan, interface: "enp1s0"
   lan :lan, interface: "enp2s0"
@@ -83,7 +93,7 @@ networks do
 end
 ```
 
-省略三项条件会放行这个方向的 IPv6 新连接。同键不同内容会报错。即使主机随后撤回该规则，地址、协议和端口也必须合法。`allow_input` 和 `port_forward` 的名字写在第一个位置参数。主机角色固定使用入站丢弃策略，转发策略和 `mss_clamp` 只用于网关。`networks --json` 展示网络块生成的规则，主机另外传给模块的覆盖值以最终配置文件为准。
+省略三项条件会放行这个方向的 IPv6 新连接。主机可通过 module 按键裁决不同 feature 生成的规则。裁决后仍有同键冲突时会报错。即使主机随后撤回该规则，地址、协议和端口也必须合法。`allow_input` 和 `port_forward` 的名字写在第一个位置参数。主机角色固定使用入站丢弃策略，转发策略和 `mss_clamp` 只用于网关。`networks --json` 展示网络块生成的规则，最终效果以构建内容和目标预览为准。
 
 
 上面的家庭路由器示例通过 `internet_via` 生成从 LAN 到拨号接口的 IPv6 白名单。省略策略时，有 IPv6 转发规则就使用 `:drop`，否则使用 `:unmanaged`。
@@ -103,12 +113,37 @@ end
 
 ## `net()` 查询
 
-在 `networks` 块外（以及 ERB 模板中）通过 `net(:lan)` 查询已声明网络与端点：
+在 `networks` 块外或 ERB 模板中，可以通过 `net(:lan)` 查询已声明的网络和端点。
 
 ```ruby
 iface = net(:lan).interface
 subnet = net(:lan).ipv4.subnet
 ```
+
+## 组网与透明代理
+
+```ruby
+dsl 2
+
+networks do
+  mesh :office do
+    interface "office0"
+    address "10.144.144.10/24"
+    remote_subnet "10.88.0.0/16"
+  end
+
+  proxy :outbound do
+    wan :auto
+    direct :office
+  end
+end
+
+use_module "network/easytier", network_name: "office-mesh",
+  network_key_secret: "@/secrets/office.age", peers: "tcp://peer.example.net:11010"
+use_module "network/dae", subscription_secrets: "@/secrets/outbound.age"
+```
+
+`:office` 和 `:outbound` 是逻辑名。Arch 选择 EasyTier 和 dae，代理根据 `:office` 的已声明网段生成直连规则。模块分别接收组网凭据和代理订阅。换用自定义 module 时可通过 `net(:office).interface` 等查询传入拓扑值。[EasyTier 模块](./builtin/modules/network/easytier.md) · [dae 模块](./builtin/modules/network/dae.md)
 
 ## 离线查看与解释
 
@@ -119,4 +154,4 @@ dotm networks --host lab --json
 dotm networks get lan.ipv4.subnet --host lab
 ```
 
-`--explain` 和 `--json` 可查看 DDNS 条目的声明位置、各地址族的取址方式及推导出的接口。主机覆盖后的配置以构建产物为准。快照与 CLI 输出会隐藏密文路径和凭据。完整规范见仓库 `docs/spec/networks.md`。
+`--explain` 和 `--json` 可查看生成模块、来源、DDNS 的取址方式及推导出的接口。在 DSL 2 主机上，`--explain` 会另列主机裁决，`--json` 快照在 `overrides` 中给出对应位置。所有领域的实现选择见 `dotm build --json`。快照和解释输出隐藏密文路径和凭据。完整规范见[网络声明](https://github.com/xingjianxu/dotm/blob/master/docs/spec/networks.md)。

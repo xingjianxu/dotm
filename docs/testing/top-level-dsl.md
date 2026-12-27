@@ -1,6 +1,6 @@
 # 顶层 DSL 与 Arch 后端验收矩阵
 
-以下为[目标规范](../spec/top-level-dsl.md)的预期结果。实施状态、直接前置与实测证据见[计划 #525](https://github.com/xingjianxu/dotm/issues/525)及其子任务。文档通过语法检查不能证明新入口已经可用。
+以下为[DSL 2 规范](../spec/top-level-dsl.md)的预期结果。实施状态、直接前置与实测证据见[计划 #525](https://github.com/xingjianxu/dotm/issues/525)及其子任务。文档通过语法检查不能证明新入口已经可用。
 
 ## 公共基线
 

@@ -57,15 +57,17 @@ account "bob", identity_secret: "@/secrets/bob.age",
 
 ### 账号免密 sudo
 
-`default_user "alice"` 为最终默认账号声明存在并默认授予免密 sudo。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。`default_user` 也直接支持 `password_hash:`，原样转发给底层 `account` 原语校验并按内容优先级合并。
+`default_user "alice"` 为最终默认账号声明存在。每次设置仍影响随后的用户级声明。只有最后一次设置的账号参与这项账号声明，使用同名 `account` 或 `system/users` 声明补充家目录、UID、附加组等属性。`default_user` 也直接支持 `password_hash:`，原样转发给底层 `account` 原语校验并按内容优先级合并。
 
-`default_user "alice", nopasswd: false` 显式关闭默认账号的免密权限，`true` 显式开启。该关键字显式提供时优先于同名账号的其他声明。省略时，先按 `account` 标量优先级合并其他显式值，随后才采用默认用户隐式的 `true`。其余账号仅当合并值为 `true` 时获得授权。`root` 无需生成免密规则。
+DSL 2 主机和 feature 用 `account "alice", admin: :passwordless` 声明整机免密授权。可用 `:none` 明确关闭此项授权，省略 `admin:` 继续合并其他来源提供的值，全部省略时没有账号免密规则。主机显式值按既有账号标量优先级与 `system/users` 的 `nopasswd:` 合并。`admin:` 支持 `default(...)` 与 `force(...)`。`keep_user_services: true` 让该用户的服务在退出登录后继续运行，Arch 映射到 linger。此选项也支持 `false` 和属性优先级。DSL 2 主机与 feature 使用这两个公开选项，module 中的底层 `nopasswd:` 和 `linger:` 沿用原义。
+
+无 `dsl 2` 标记的主机仍默认为最终账号授予免密 sudo。`default_user "alice", nopasswd: false` 显式关闭默认账号的免密权限，`true` 显式开启。该关键字显式提供时优先于同名账号的其他声明。省略时，先按 `account` 标量优先级合并其他显式值，随后才采用默认用户隐式的 `true`。其余账号仅当合并值为 `true` 时获得授权。`root` 无需生成免密规则。
 
 存在免密授权时，dotm 声明依赖 Arch 官方 `sudo` 软件包，并管理 `/etc/sudoers.d/50-dotm-account-sudo`。目标端核对受权账号是唯一且与 NSS 一致的本地账号。文件按账号名排序，每个账号一条 `ALL=(ALL:ALL) NOPASSWD: ALL`。目标机主配置须加载 `/etc/sudoers.d`。该文件以 `root:root`、`0440` 在 `visudo -cf` 校验后原子发布。sudo 按系统配置解析账号规则和其他 sudoers 授权。
 
 取消或撤回账号声明授予的免密，在下一次成功应用时更新规则。最后一条规则撤回后自动移除该文件。`system/sudo` 及其他文件中的授权按各自声明生效。专用路径已由其他配置占用、或生成的文件被本地修改时，预览报告冲突并保留现有文件。
 
-升级后重新从工作区构建并应用时，已有的 `default_user "alice"` 声明开始创建缺少的账号并授予免密 sudo。要保留该用户原有的 sudo 策略，可先显式设置 `nopasswd: false`。账号凭据仍由相应声明管理。
+迁移到 DSL 2 时，先保留独立的管理通道，再用 `plan` 核对账号和授权变更。需要保留账号免密时，在 `default_user "alice"` 之外写明 `account "alice", admin: :passwordless`。由其他来源管理授权时，可以使用 `account "alice", admin: :none` 关闭这项规则。已有的其他 sudo 授权仍按各自来源生效。账号凭据继续由相应声明管理。
 
 ### 比对与应用
 
@@ -76,6 +78,8 @@ account "bob", identity_secret: "@/secrets/bob.age",
 应用在主机锁内安装软件包并复核组后，用 `useradd` 创建账号，随后用 `usermod`、`chpasswd -e` 同步属性、密码和锁定状态并回读核验。创建账号或改变 UID、主组、家目录后，用实机身份重新比较同轮的依赖资源。新建用户文件默认使用该账号的 UID 和主 GID，已有文件未声明组时保留实机组。此后校正 linger，再处理文件、systemd 和变更动作。撤回 `account` 声明会保留账号、数据和实机属性。
 
 ### 登录 shell
+
+`dsl 2` 主机和 feature 通过 `system/users` 的 `shell:`、`shell_on_withdrawal:` 或对应 shell module 管理登录 shell。以下原语适用于 module 及旧版声明。
 
 `login_shell(path, on_withdrawal: nil)` 声明 `default_user` 或 `for_user` 指定账号的登录 shell。路径须为绝对路径，切换只适用于系统账号库与本地 `/etc/passwd` 对应的账号。可用 `account` 创建在 `for_user` 中引用的账号。在 `path` 上使用 `default(...)` 或 `force(...)` 可为路径和撤回设置一起指定优先级。同一账号的声明按现有属性优先级合并。`nologin: true` 与同一账号的有效登录 shell 路径互斥，允许同时使用解除管理的 `login_shell(nil)`。
 
@@ -103,7 +107,26 @@ account "bob", identity_secret: "@/secrets/bob.age",
 
 ## systemd 与文件变更动作
 
+### 顶层服务和定时任务
+
+新版主机与 feature 用 `service` 和 `schedule` 声明自定义进程。默认按当前目标账号推断作用域，可以用 `scope: :system` 指定系统管理器。显式 `scope: :user` 需要目标账号。
+
+```ruby
+dsl 2
+
+service :collector, command: ["/opt/lab/collect", "--format", "json"], enabled: true
+for_user "backup" do
+  schedule :archive, command: ["/opt/lab/archive"], every: :daily
+end
+```
+
+Arch 将 `service` 编译成 `dotm-<名称>.service`，以 `Type=exec` 运行。系统服务由 `multi-user.target` 拉起，用户服务由 `default.target` 拉起。周期任务对应同名前缀的 `.service` 和 `.timer`，采用日历触发并通过 `timers.target` 启用定时器。服务进程按作用域由系统或用户管理器运行。命令参数按字面值传递。
+
+同一作用域和账号下，同一逻辑名不得同时定义服务和周期任务。模块不能重复声明对应完整单元或其启停状态。`enabled: false` 停止并禁用常驻服务或定时器。准备退出管理时，先应用该状态，再移除声明并核对文件删除候选。选项、管理器路径和原生模块配置参见[顶层 DSL 规范](top-level-dsl.md#packages)和下文。
+
 ### 单元启停、专用环境与用户管理器
+
+下文的 `systemd.*` 入口供 module 使用。无版本标记的主机和 feature 也可以直接调用。
 
 ```ruby
 # features/backup-client/feature.rb 中的用户级声明

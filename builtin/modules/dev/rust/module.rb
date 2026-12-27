@@ -120,8 +120,10 @@ if params[:manage_cargo] && (tuna || !extra.empty?)
 end
 
 manifest = "~/.config/dotm/rust-toolchains.json"
+toolchain_config = {default_toolchain: default, mirror: params[:mirror].to_s, toolchains: chains}
+installation_input :rust_toolchains, toolchain_config
 directory "~/.config/dotm", mode: 0o700
 file manifest, mode: 0o600,
-  content: json_content({default_toolchain: default, mirror: params[:mirror].to_s, toolchains: chains}),
+  content: json_content(toolchain_config),
   validate: [*helper, "check", "%s"]
 action "install-rust-toolchains", watch: manifest, on_install: :run, command: [*helper, "install"], timeout: 1800

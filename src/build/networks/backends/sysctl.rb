@@ -9,12 +9,16 @@ module Dotm
 
         def compile!
           sysctl = {}
+          sites = []
           if @registry.router_mode?
-            # Match system/base default global key names exactly to avoid duplicate key conflicts.
+            sites << @registry.router_site if @registry.router_site
+            sites.concat(@registry.pppoes.values.map(&:site))
+            # Match the system/base keys used by the compatibility evaluator.
             sysctl["net.ipv4.ip_forward"] = true
             sysctl["net.ipv4.conf.all.send_redirects"] = false
 
             @registry.networks.each_value do |network|
+              sites << network.site if network.kind == :lan || network.ra || network.dhcp || network.internet_via
               next unless network.kind == :lan
 
               sysctl["net/ipv4/conf/#{network.interface}/send_redirects"] = false
@@ -30,10 +34,13 @@ module Dotm
             end
           end
 
-          dae_lans = @registry.proxies.values
-            .select { |proxy| proxy.module_path.nil? }
-            .flat_map { |proxy| proxy.lan.map { |item| Symbol === item ? @registry.egress_interface_for(item) : item } }
-            .compact.uniq
+          dae_lans = @registry.proxies.values.flat_map do |proxy|
+            next [] unless proxy.module_path.nil? && !proxy.lan.empty?
+
+            interfaces = proxy.lan.filter_map { |item| Symbol === item ? @registry.egress_interface_for(item) : item }
+            sites << proxy.site unless interfaces.empty?
+            interfaces
+          end.uniq
           unless dae_lans.empty?
             sysctl["net.ipv4.ip_forward"] = true
             sysctl["net.ipv4.conf.all.send_redirects"] = false
@@ -49,8 +56,8 @@ module Dotm
             @registry.proxies.values.first&.site ||
             @registry.pppoes.values.first&.site ||
             @registry.networks.values.first&.site
-          call = ModuleCall.new(site, [], nil, nil, {sysctl: sysctl}, [site], true)
-          @evaluation.modules.add("system/base", nil, call)
+          @registry.generate_module(:sysctl, name: :routing, arguments: {sysctl: sysctl},
+            sites: [site, *sites], legacy_module: "system/base", dependency: !@registry.router?)
         end
       end
     end

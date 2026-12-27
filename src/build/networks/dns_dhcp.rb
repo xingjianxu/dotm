@@ -106,11 +106,13 @@ module Dotm
           raise EvaluationError, "#{label}[#{key.inspect}] must not be empty" if list.empty?
 
           ips = list.map { |ip| Networks.parse_ip(ip, "#{label}[#{key.inspect}]").first }.uniq.freeze
-          if target.key?(key) && target[key] != ips
+          if @registry.dsl_v2?
+            @registry.dns.record_candidates << [kind, key, ips, site]
+          elsif target.key?(key) && target[key] != ips
             raise EvaluationError, "#{label}[#{key.inspect}] conflicts with previous declaration (#{loc(sites.fetch([kind, key]))})"
           end
           sites[[kind, key]] ||= site
-          target[key] = ips
+          target[key] ||= ips
         end
       end
     end

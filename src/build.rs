@@ -17,8 +17,10 @@ use crate::secrets::workspace::SecretItem;
 
 mod builtin;
 mod excludes;
+mod resolution;
 mod tree;
 pub use excludes::{Excludes, scope_exclude};
+pub use resolution::Resolution;
 pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_file_mode};
 
 // Ruby compiles repeated -e arguments as one script. This keeps __FILE__
@@ -27,6 +29,10 @@ pub use tree::{TREE_DIRECTORY_MODE, legacy_tree_error, legacy_tree_path, tree_fi
 const RUBY_API: &[&str] = &[
     "src/build/prelude.rb",
     "src/build/content.rb",
+    "src/build/dsl_version.rb",
+    "src/build/arch.rb",
+    "src/build/resolution.rb",
+    "src/build/sysctl.rb",
     "src/build/secret_path.rb",
     "src/build/validator.rb",
     "src/build/ports.rb",
@@ -53,8 +59,12 @@ const RUBY_API: &[&str] = &[
     "src/build/networks/compiler.rb",
     "src/build/evaluation.rb",
     "src/build/systemd.rb",
+    "src/install_cli/boot_declaration.rb",
     "src/build/context.rb",
     "src/build/accounts.rb",
+    "src/build/login.rb",
+    "src/build/web.rb",
+    "src/build/tasks.rb",
     "src/build/parameters.rb",
     "src/build/systemd_resources.rb",
     "src/disk_cli/declarations.rb",
@@ -79,6 +89,8 @@ fn read_ruby_api() -> io::Result<(Vec<String>, String)> {
 pub struct Evaluation {
     pub host: String,
     pub(crate) default_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
     pub declarations: Vec<Declaration>,
     #[serde(default)]
     pub ports: Vec<PortEntry>,
@@ -93,6 +105,8 @@ pub struct Evaluation {
     pub inputs: Inputs,
     #[serde(default, skip_serializing)]
     pub(crate) install_connections: Option<BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing)]
+    pub(crate) install_rust: Option<Vec<Value>>,
     #[serde(skip)]
     pub logs: Vec<u8>,
 }

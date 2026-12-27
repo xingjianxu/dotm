@@ -21,7 +21,7 @@
 pacman 安装 dotm 的 Arch 包时会自动安装 `jq`、`ruby` 和 `ruby-erb`。发起端求值要求 Ruby 3.2 或更高版本。
 
 > [!NOTE]
-> 如果某台目标机需要通过 `aur_packages` 安装 AUR 软件包，该目标机还需要安装 `paru`，并准备一个可用的非 `root` 构建账号。
+> 如果配置所用的模块需要安装 AUR 软件包，目标机还需要安装 `paru`，并准备一个可用的非 `root` 构建账号。
 
 ### 在 Arch Linux 上构建并安装
 
@@ -92,7 +92,7 @@ scripts/release/channel.sh verify "$channel" "$work/index.json" \
 sudo pacman -U ./dotm-*.pkg.tar.zst
 ```
 
-管理机和目标机请尽量保持同一版本的 dotm，避免新特性不兼容。构建工具只需留在管理机。
+建议管理机和目标机使用同一版本的 dotm。部署 `dsl 2` 配置前，先更新目标端到支持平台校验的版本。目标端会在写入前核对包要求的能力和目标根的 Arch 标识。构建工具只需留在管理机。[顶层 DSL 与 Arch 适配](./top-level-dsl.md)
 
 ## 查询内置配置
 
@@ -100,7 +100,9 @@ sudo pacman -U ./dotm-*.pkg.tar.zst
 
 ## 创建或克隆配置工作区
 
-`dotm init` 在当前目录生成最小工作区，也可用 `dotm init --new ~/dotfiles` 指定新目录。生成后即可进入工作区运行 `dotm check` 和 `dotm plan`。用 Git URL 调用 `dotm init` 会克隆仓库并完成本机初始化。 [dotm init](./cli/init.md)
+`dotm init` 在当前目录生成最小工作区，也可用 `dotm init --new ~/dotfiles` 指定新目录。新建入口以 `dsl 2` 开始。用 Git URL 调用 `dotm init` 会克隆仓库并完成本机初始化，主机文件沿用仓库里的版本。生成或克隆后，在工作区运行 `dotm check` 和 `dotm plan`。[dotm init](./cli/init.md)
+
+已有工作区可以逐台迁移。同一个仓库可以同时使用新版主机和无标记主机，feature 与拆分文件按调用主机的版本执行。迁移前先记录已有的权限、端口、软件包和计划，再把软件专用设置移入 module。[迁移步骤](./top-level-dsl.md#migration)
 
 ## 配置仓库目录结构
 
@@ -178,9 +180,14 @@ dotm config set repo /home/alice/dotfiles
 
 ```ruby
 # hosts/lab.rb
+dsl 2
+
 port :sshd, 2222
-use_module "network/nftables", role: :host,
-  allow_input: {ssh: {protocol: :tcp, ports: port(:sshd)}}
+networks do
+  firewall do
+    allow_input :ssh, protocol: :tcp, ports: port(:sshd)
+  end
+end
 use_module "network/sshd"
 ```
 
@@ -299,13 +306,19 @@ dotm build --host lab
 
 `build` 把 `.tar.zst` 配置包写入本地缓存目录（`$XDG_CACHE_HOME/dotm/bundles/`，默认 `~/.cache/dotm/bundles/`），并在文本报告中显示完整包路径和 SHA-256 摘要。显式传入 `--json` 时，结果放在同一个 JSON 对象的 `hosts` 数组中。
 
+新版主机构建成功后可查看自动适配结果。每项选择记录逻辑需求、实现和来源。
+
+```bash
+dotm build -H lab --json | jq '.hosts[] | .resolution'
+```
+
 随后可以把摘要或文件路径传给 `plan` 或 `apply`：
 
 ```bash
 dotm plan --host lab --bundle "<SHA-256或包路径>"
 ```
 
-默认情况下，若指定包不存在或已失效，dotm 会提示原因并根据当前工作区重新选包。`--json` 输出中，`bundle_selection.requested` 是请求的摘要或路径，`decision` 说明选择结果，`bundle_sha256` 是实际使用的摘要。
+指定包不存在或已失效时，新版主机停止并说明原因。无标记的主机默认会根据当前工作区重新选包。`--json` 输出中，`bundle_selection.requested` 是请求的摘要或路径，`decision` 说明选择结果，`bundle_sha256` 是实际使用的摘要。
 
 需要固定已审核的包时，使用同一份 SHA-256 摘要并加上 `--strict-bundle`。若工作区已改变或该包无法复用，操作会停止。指定路径时，严格模式核对该路径当前的内容。路径下的文件可以更换，因此建议审核流程使用摘要。
 

@@ -20,37 +20,29 @@ module Dotm
 
       def compile!
         @generated_modules = []
-        Backends::NetworkManager.new(@registry, @evaluation).compile!
-        @generated_modules << {module: "network/networkmanager", reason: "connections/static_nameservers", site: loc(@registry.networks.values.first&.site || @registry.dns.nameservers_site)} if @registry.networks.any? || @registry.dns.nameservers
-        if !@registry.pppoes.empty?
-          Backends::Pppoe.new(@registry, @evaluation).compile!
-          @generated_modules << {module: "network/pppoe", reason: "pppoe dial and optional DHCPv6-PD/peer DNS", site: loc(@registry.pppoes.values.first.site)}
-        end
-        if !@registry.easytiers.empty?
-          Backends::EasyTier.new(@registry, @evaluation).compile!
-          @generated_modules << {module: "network/easytier", reason: "easytier virtual mesh network", site: loc(@registry.easytiers.values.first.site)}
-        end
-        if @registry.needs_dnsmasq?
-          Backends::Dnsmasq.new(@registry, @evaluation).compile!
-          @generated_modules << {module: "network/dnsmasq", reason: "DHCP/RA/DNS server", site: loc(@registry.dnsmasq_site)}
-        end
+        connections = Backends::NetworkManager.new(@registry, @evaluation).compile!
+        generated(connections, "connections/static_nameservers", @registry.networks.values.first&.site || @registry.dns.nameservers_site)
+        pppoe = Backends::Pppoe.new(@registry, @evaluation).compile!
+        generated(pppoe, "pppoe dial and optional DHCPv6-PD/peer DNS", @registry.pppoes.values.first&.site)
+        mesh = Backends::EasyTier.new(@registry, @evaluation).compile!
+        generated(mesh, @registry.dsl_v2? ? "mesh topology" : "easytier virtual mesh network", @registry.easytiers.values.first&.site)
+        dns_server = Backends::Dnsmasq.new(@registry, @evaluation).compile!(pppoe_implementation: pppoe)
+        generated(dns_server, "DHCP/RA/DNS server", @registry.dnsmasq_site)
         @ddns_updates = Backends::DdnsGo.new(@registry, @evaluation).compile!
         @ddns_updates.each do |update|
-          @generated_modules << {module: Backends::DdnsGo::MODULE, reason: "ddns #{update.fetch(:name)}", site: update.fetch(:site)}
+          @generated_modules << {module: update.delete(:implementation), reason: "ddns #{update.fetch(:name)}", site: update.fetch(:site)}
         end
-        Backends::Sysctl.new(@registry, @evaluation).compile!
-        if @registry.router_mode? || @registry.proxies.values.any? { |p| p.module_path.nil? && !p.lan.empty? }
-          @generated_modules << {module: "system/base", reason: "IPv4/IPv6 forwarding, send_redirects and accept_ra sysctls", site: loc(@registry.router_site || @registry.proxies.values.first&.site || @registry.pppoes.values.first&.site || @registry.networks.values.first&.site)}
-        end
+        sysctl = Backends::Sysctl.new(@registry, @evaluation).compile!
+        generated(sysctl, "IPv4/IPv6 forwarding, send_redirects and accept_ra sysctls",
+          @registry.router_site || @registry.proxies.values.first&.site || @registry.pppoes.values.first&.site || @registry.networks.values.first&.site)
         if @registry.firewall
-          @firewall = Backends::Nftables.new(@registry, @evaluation).compile!
-          @generated_modules << {module: "network/nftables", reason: "firewall, NAT, forwarding and MSS clamp", site: loc(@registry.firewall.site)}
+          adapter = Backends::Nftables.new(@registry, @evaluation)
+          @firewall = adapter.compile!
+          generated(adapter.implementation, "firewall, NAT, forwarding and MSS clamp", @registry.firewall.site)
         end
-        unless @registry.proxies.empty?
-          Backends::Dae.new(@registry, @evaluation).compile!
-          @registry.proxies.each_value do |proxy|
-            @generated_modules << {module: proxy.module_path || "network/dae", reason: "proxy #{proxy.name}", site: loc(proxy.site)}
-          end
+        @proxy_implementations = Backends::Dae.new(@registry, @evaluation).compile!
+        @registry.proxies.each_value do |proxy|
+          generated(@proxy_implementations.fetch(proxy.name), "proxy #{proxy.name}", proxy.site)
         end
         compile_custom_backends
       end
@@ -74,6 +66,12 @@ module Dotm
       end
 
       private
+
+      def generated(implementation, reason, site)
+        return unless implementation
+
+        @generated_modules << {module: implementation, reason: reason, site: loc(site)}
+      end
 
       def loc(site)
         site ? @registry.format_location(site) : nil
@@ -167,7 +165,7 @@ module Dotm
           proxy = @registry.proxies.fetch(name)
           {
             name: name.to_s,
-            module: proxy.module_path || "network/dae",
+            module: @proxy_implementations&.fetch(name),
             lan: proxy.lan.map(&:to_s),
             wan: proxy.wan.map(&:to_s),
             direct: proxy.direct.map(&:to_s),

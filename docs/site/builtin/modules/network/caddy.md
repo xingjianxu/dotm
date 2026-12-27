@@ -1,11 +1,11 @@
 # `network/caddy` {#builtin-network-caddy}
 
-用原生 Caddyfile 或 Ruby 快捷入口管理反向代理、静态站点和 HTTPS。支持选择编入了 Cloudflare DNS 插件的 Arch 软件包。
+通过 `web` 或显式模块调用管理反向代理、静态站点和 HTTPS。支持选择编入了 Cloudflare DNS 插件的 Arch 软件包。
 
 <BuiltinMeta
   kind="Module"
   scope="system"
-  call='caddy.host "api.example.com", reverse_proxy: "127.0.0.1:3000"'
+  call='use_module "network/caddy"'
   path="builtin/modules/network/caddy/module.rb"
   pkg="caddy"
   pkg-source="official"
@@ -16,11 +16,24 @@
 
 ## 快速示例
 
-在主机或 feature 中声明站点。目标机缺少 Caddy 时，应用先安装官方包，再接管 Caddyfile。
+目标机缺少 Caddy 时，应用先安装官方包，再接管 Caddyfile。
 
 ::: code-group
 
-~~~ruby [配置声明]
+~~~ruby [新版主机]
+dsl 2
+
+web do
+  site "api.example.com" do
+    reverse_proxy "127.0.0.1:3000"
+  end
+  site "docs.example.com" do
+    file_server "/srv/docs"
+  end
+end
+~~~
+
+~~~ruby [无版本标记的主机]
 caddy.host "api.example.com", reverse_proxy: "127.0.0.1:3000"
 caddy.host "docs.example.com", file_server: "/srv/docs"
 ~~~
@@ -63,24 +76,25 @@ docs.example.com {
 
 ### 保留已有 Caddyfile
 
-把文件放到主机入口对应的资源目录，再写 `use_module "network/caddy", caddyfile: resource_text("Caddyfile")`。可以继续用 `caddy.host` 增加站点。内网临时站点可声明地址 `http://docs.internal:8080`。
+把文件放到主机入口对应的资源目录，再写 `use_module "network/caddy", caddyfile: resource_text("Caddyfile")`。可通过 `web` 附加站点。内网临时站点可声明地址 `http://docs.internal:8080`。
 
 ### 多个 feature 声明站点
 
-应用 feature 用 `caddy.host` 声明自己的站点。主机可对相同地址重新调用 `caddy.host`，或用 `use_module "network/caddy", hosts: { "api.example.com" => nil }` 撤回该地址。
+应用 feature 可用 `web` 分别添加自己的站点。同一地址有不同配置时，主机用 `use_module "network/caddy", hosts: { "api.example.com" => { reverse_proxy: "127.0.0.1:8080" } }` 确定该地址的配置。把同键的值写成 `nil` 可撤回该地址，其他站点继续生效。
 
 ### 用 Cloudflare DNS-01 签发证书
 
 按校验说明准备凭据文件，再应用以下声明。应用后可用 `caddy list-modules` 核对 `dns.providers.cloudflare`。
 
 ~~~ruby
-use_module "network/caddy", package: "caddy-cloudflare"
-caddy.host "app.example.com", body: <<~CADDY
+site_body = <<~CADDY
   tls {
     dns cloudflare {env.CF_API_TOKEN}
   }
   reverse_proxy 127.0.0.1:3000
 CADDY
+use_module "network/caddy", package: "caddy-cloudflare",
+  hosts: { "app.example.com" => { body: site_body } }
 ~~~
 
 其他插件可在构建机用 [xcaddy](https://github.com/caddyserver/xcaddy#custom-builds) 固定核心和插件版本后制成兼容 Arch 包，目标端安装后使用 `package: nil`。

@@ -9,7 +9,7 @@
   path="builtin/features/dev/feature.rb"
   pkg="rustup、base-devel、python、nodejs、npm、typescript、typescript-language-server、node-gyp、gcc、make、biome、pnpm、git、github-cli、cmake、ninja、just、jq、shellcheck、shfmt、uv"
   pkg-source="official"
-  :modules="['dev/gh', 'dev/git', 'dev/js', 'dev/rust']"
+  :modules="['dev/gh', 'dev/git', 'dev/js', 'dev/rust', 'dev/tools']"
   validate="Git 与 Python 离线检查"
   targets="~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml · ~/.gitconfig · ~/.git-credentials · ~/.config/gh/hosts.yml · ~/.config/gh/config.yml"
 />
@@ -50,7 +50,7 @@ vim
 
 <!--@include: ../../../spec/dev.md#params-->
 
-各组的完整选项见 [gh](../modules/dev/gh.md#参数参考)、[Git](../modules/dev/git.md#参数参考)、[JS](../modules/dev/js.md#参数参考) 和 [Rust](../modules/dev/rust.md#参数参考)。
+各组的完整选项见 [gh](../modules/dev/gh.md#参数参考)、[Git](../modules/dev/git.md#参数参考)、[JS](../modules/dev/js.md#参数参考) 、[Rust](../modules/dev/rust.md#参数参考)和[开发附加工具](../modules/dev/tools.md#参数参考)。
 
 ## 受管资源与生效机制
 

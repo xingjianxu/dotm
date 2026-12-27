@@ -94,6 +94,15 @@ const builtinModules = [
     targets: '~/.config/dotm/rust-toolchains.json · ~/.cargo/config.toml',
   },
   {
+    name: 'dev/tools',
+    link: '/builtin/modules/dev/tools.html',
+    scope: 'system',
+    pkg: 'cmake、ninja、just、jq、shellcheck、shfmt、uv',
+    pkgSource: 'official',
+    summary: '按主机选装 CMake、Ninja、jq 等开发工具。',
+    targets: '无',
+  },
+  {
     name: 'editor/neovim',
     link: '/builtin/modules/editor/neovim.html',
     scope: 'system',
@@ -247,6 +256,15 @@ const builtinModules = [
     targets: '<config_dir>/conf.d/50-dotm.fish · <config_dir>/functions/*.fish · <config_dir>/completions/*.fish',
   },
   {
+    name: 'shell/tools',
+    link: '/builtin/modules/shell/tools.html',
+    scope: 'system',
+    pkg: 'ripgrep、fd、fzf、bat、eza、zoxide',
+    pkgSource: 'official',
+    summary: '按主机选装 ripgrep、fd、fzf 等终端工具。',
+    targets: '无',
+  },
+  {
     name: 'system/base',
     link: '/builtin/modules/system/base.html',
     scope: 'system',
@@ -263,6 +281,15 @@ const builtinModules = [
     pkgSource: 'official',
     summary: '安装 Arch 官方 sudo 软件包，管理 /etc/sudoers.d/50-<dropin> 规则文件，落盘前通过 visudo -cf 校验。',
     targets: '/etc/sudoers.d/50-<dropin>',
+  },
+  {
+    name: 'system/sysctl',
+    link: '/builtin/modules/system/sysctl.html',
+    scope: 'system',
+    pkg: '无',
+    pkgSource: 'none',
+    summary: '汇总并应用显式的内核参数。',
+    targets: '/etc/sysctl.d/60-dotm-system.conf',
   },
   {
     name: 'system/users',
@@ -395,7 +422,7 @@ use_module "network/ssh",
 
 ### 迁移 `system/shell`
 
-原内置模块 `system/shell` 已移除。原有七个工具由 [`system/base`](./modules/system/base.md) 默认安装，`builtin/base` 也会引用该模块。沿用系统模块默认清单的主机可删除旧调用。只需要原来七个工具的主机可用 [`packages`](../ruby-api.md#软件包与系统账号) 声明。
+原内置模块 `system/shell` 已移除。未标记主机仍由 [`system/base`](./modules/system/base.md) 默认安装原有七个工具，`builtin/base` 也会引用该模块。新版主机在 `system/base` 的 `package:` 中显式选择所需工具。
 
 ```ruby
 packages %w[bind btop inetutils iperf3 nmap usbutils wget]

@@ -13,6 +13,7 @@ dotm build [-H <NAME> ... | --all] [--json] [--color auto|always|never]
 
 - 读取发起端当前工作区（包含未提交修改），调用 Ruby 求值并打包为 `.tar.zst` 配置包。
 - 配置包缓存到 `$XDG_CACHE_HOME/dotm/bundles/`（默认 `~/.cache/dotm/bundles/`）。
+- 新版 DSL 根据声明的目标离线选择实现。同一工作区和适配规则可在不同管理机上生成等价资源。 [新版顶层 DSL](../top-level-dsl.md)
 - 不连接目标机，也不修改目标机状态。
 
 ## 参数与选项
@@ -29,6 +30,7 @@ dotm build [-H <NAME> ... | --all] [--json] [--color auto|always|never]
 
 - 文本报告显示每台成功主机的包路径和 SHA-256 摘要。管道和重定向也使用文本报告。
 - `--json` 输出 `schema_version: 1`、`command: "build"`、`exit_code` 和 `hosts`。每台主机包含 `host`、`status`、`exit_code` 和 `errors`，成功时另有 `path`、`sha256` 和 `workspace_fingerprint`。
+- 新版 DSL 主机成功时另有 `resolution`。其中的 `dsl` 和 `platform` 标识声明版本与目标，`selections` 列出能力、实现、选择原因及声明位置，`overrides` 列出主机裁决的公开参数。命中缓存时返回同一份说明。
 - 参数错误返回 `2`，构建或求值失败返回非零退出码。详见[退出码与 `--json` 输出](../cli.md#退出码与-json-输出)。
 
 ## 使用示例
@@ -43,6 +45,9 @@ dotm build -H lab,workstation
 # 在脚本中获取包路径或 SHA-256
 dotm build -H lab --json | jq -er ".hosts[0].path"
 dotm build --all --json > bundles.json
+
+# 查看新版 DSL 主机的适配说明
+dotm build -H lab --json | jq -e ".hosts[0].resolution"
 ```
 
 ## 相关页面

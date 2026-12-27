@@ -36,7 +36,7 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 | `url` | 指向固定 Release 标签及固定包文件名的 GitHub HTTPS 下载地址。 |
 | `sha256` | Arch 包原始字节的 SHA-256，小写十六进制。 |
 | `arch` | 当前为 `x86_64`。 |
-| `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`installed-workspace` 表示支持 `/etc/dotm` 工作区和 `.current` 本机文件布局。`workspace-age-key` 对应工作区 age 密钥和加密配置包。`secret-paths` 表示可接收使用工作区相对密文路径的配置包。`account_sudoers` 表示可接收并应用账号免密授权。`disks_fstab` 表示可接收主机磁盘布局并管理持久挂载配置。`disks_directories` 表示可在确认挂载后管理目录，并在裸盘镜像中记录延迟分区的目录任务。 |
+| `capabilities` | 二进制宣告的能力集合。`bundle-v1` 与 `bundle-v2` 对应配置包读写能力，`install-apply-v1` 对应 chroot 安装接收入口及动作策略，`installed-workspace` 表示支持 `/etc/dotm` 工作区和 `.current` 本机文件布局。`workspace-age-key` 对应工作区 age 密钥和加密配置包。`secret-paths` 表示可接收使用工作区相对密文路径的配置包。`account_sudoers` 表示可接收并应用账号免密授权。`disks_fstab` 表示可接收主机磁盘布局并管理持久挂载配置。`disks_directories` 表示可在确认挂载后管理目录，并在裸盘镜像中记录延迟分区的目录任务。`target_platform` 表示接收端能在写入前按包核对目标根的发行版。`login_scenarios` 表示接收端能按 Arch 登录场景接入 PAM。 |
 
 发布链路不依赖 GitHub Actions OIDC 或 Sigstore attestation。校验基于 GitHub HTTPS 传输、仓库与 Release 的写入权限控制、清单字段约束以及包原始字节的 SHA-256 摘要比对。
 
@@ -61,7 +61,7 @@ scripts/release/channel.sh verify latest dotm-install-channel.json \
 
 ## LiveCD 安装
 
-联网安装时，LiveCD 直接使用系统自带的 `curl`、`jq` 和 `scripts/release/channel.sh` 解析发行索引，核对清单字段与全部所需能力，再核对下载包的 SHA-256，无需临时下载 `github-cli`。随后将校验通过的包交给本地软件事务准备流程。[联网预取](install-resources.md#联网预取)
+联网安装时，LiveCD 直接使用系统自带的 `curl`、`jq` 和 `scripts/release/channel.sh` 解析发行索引，核对清单字段与全部所需能力，再核对下载包的 SHA-256，无需临时下载 `github-cli`。随后将校验通过的包交给本地软件事务准备流程。配置包包含 `target_platform` 或 `login_scenarios` 时，联网及离线安装均要求发行清单声明相应能力。[联网预取](install-resources.md#联网预取)
 
 生成配对离线资源时，联网发起端完成同样的清单、能力和包摘要校验。生成器将通过校验的发行清单和包纳入资源，绑定整个归档和资源清单的 SHA-256 到配对脚本。断网现场凭受信脚本和配对归档校验资源。解包时核对固定摘要、脚本需求和每项文件内容。授权擦除前，使用 LiveCD 的 pacman 和 Arch 信任材料复核官方包签名、清单绑定的 dotm 与 AUR 事务签名、包元数据及空包数据库事务。校验失败即终止安装。[清单、归档与调用](install-resources.md#清单归档与调用)
 

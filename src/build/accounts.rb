@@ -8,6 +8,9 @@ module Dotm
         raise EvaluationError, "default_user is only available at the top level of host declarations"
       end
 
+      if dsl_v2? && !UNSET.equal?(nopasswd)
+        raise EvaluationError, "default_user nopasswd: is unavailable in DSL 2. Use account with admin: :passwordless or :none"
+      end
       validate.bool(nopasswd, "default_user nopasswd") unless UNSET.equal?(nopasswd)
       validate_password_hash(password_hash) unless UNSET.equal?(password_hash)
       @default_user_site = source_location
@@ -22,9 +25,28 @@ module Dotm
                 home: UNSET, create_home: UNSET, move_home: UNSET, comment: UNSET,
                 groups: UNSET, groups_mode: UNSET, remove_groups: UNSET,
                 nologin: UNSET, password_hash: UNSET, locked: UNSET, nopasswd: UNSET,
+                admin: UNSET, keep_user_services: UNSET,
                 identity_secret: nil, identity_file: nil, authorized_keys: nil, authorized_keys_files: nil)
       raise EvaluationError, "account does not accept a block" if block_given?
       user = validate_user(user)
+      dsl_account = dsl_v2? && !@module_origin
+      if dsl_account
+        unless UNSET.equal?(nopasswd)
+          raise EvaluationError, "account nopasswd: is unavailable in DSL 2. Use admin: :passwordless or :none"
+        end
+        unless UNSET.equal?(linger)
+          raise EvaluationError, "account linger: is unavailable in DSL 2. Use keep_user_services: true or false"
+        end
+        linger = keep_user_services
+        unless UNSET.equal?(admin)
+          value, priority = priority_value(admin)
+          validate.enum(value, [:passwordless, :none], "account admin")
+          nopasswd = wrap_priority(value == :passwordless, priority)
+        end
+      elsif !UNSET.equal?(admin) || !UNSET.equal?(keep_user_services)
+        raise EvaluationError, "account admin: and keep_user_services: require a DSL 2 host or feature. Modules use nopasswd: and linger:"
+      end
+
       attributes = {}
       {
         linger: linger, system: system, uid: uid, primary_group: primary_group,
@@ -34,7 +56,7 @@ module Dotm
       }.each do |key, raw|
         next if UNSET.equal?(raw)
 
-        label = "account #{key}"
+        label = dsl_account && key == :linger ? "account keep_user_services" : "account #{key}"
         if user == "root" && [:uid, :primary_group, :home, :system, :create_home, :move_home].include?(key)
           raise EvaluationError, "#{label} cannot be set for root"
         end
@@ -108,11 +130,15 @@ module Dotm
         account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files, site)
       end
       @evaluation.record_account_ssh(user, ssh, site, @feature_calls, @module_origin) unless ssh.empty?
+      @evaluation.resolve_resource(:account, name: user, site: site) if dsl_account
       declare("ensure_user", [user], attributes, body, target_user, site)
     end
 
     def login_shell(path, on_withdrawal: nil)
       raise EvaluationError, "login_shell does not accept a block" if block_given?
+      if dsl_v2? && !@module_origin
+        raise EvaluationError, 'login_shell is available in modules in DSL 2. Use use_module "system/users" with shell: and shell_on_withdrawal:'
+      end
       _, user = resolve_scope(:user, "login_shell")
       value, priority = priority_value(path)
       [value, on_withdrawal].compact.each do |shell|
@@ -196,8 +222,10 @@ module Dotm
 
     def declare_default_account
       @declaring_default_account = true
-      nopasswd = UNSET.equal?(@default_user_nopasswd) ? true : @default_user_nopasswd
-      options = {nopasswd: nopasswd}
+      options = {}
+      unless dsl_v2?
+        options[:nopasswd] = UNSET.equal?(@default_user_nopasswd) ? true : @default_user_nopasswd
+      end
       options[:password_hash] = @default_user_password_hash unless UNSET.equal?(@default_user_password_hash)
       account(@default_user, **options)
     ensure

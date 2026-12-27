@@ -15,13 +15,14 @@ begin
   files = DotmDisk::Files.new
   logical, source = files.read(host_path)
   independent_path = nil if independent_path.empty?
-  layout, disks = DotmDisk.declared_layout(host, files, logical, source, independent_path)
+  dsl_version = DotmDsl.version(source, logical)
+  layout, disks = DotmDisk.declared_layout(host, files, logical, source, independent_path, dsl_version: dsl_version)
   unless layout
     raise DotmDisk::Invalid, "no disk declaration; use a top-level disks block in #{logical} or hosts/#{host}/disks.rb"
   end
   response = {status: "success", layout: layout, disks: disks}
   if mode == "install"
-    install = DotmInstall::Declarations.new(files, host)
+    install = DotmInstall::Declarations.new(files, host, dsl_version: dsl_version)
     if (block = DotmDisk::Inline.find(source, logical, "install"))
       files.evaluate(install, host_path, line: block[0], code: block[1])
     end

@@ -8,6 +8,8 @@ module Dotm
         end
 
         def compile!
+          return compile_intents if @registry.dsl_v2?
+
           connections = {}
           @registry.networks.keys.sort_by(&:to_s).each do |name|
             network = @registry.networks.fetch(name)
@@ -20,11 +22,24 @@ module Dotm
           return if arguments.empty?
 
           site = @registry.networks.values.first&.site || @registry.dns.nameservers_site
-          call = ModuleCall.new(site, [], nil, nil, arguments, [site], true)
-          @evaluation.modules.add("network/networkmanager", nil, call)
+          @registry.generate_module(:connections, name: :connections, arguments: arguments, sites: [site],
+            legacy_module: "network/networkmanager")
         end
 
         private
+
+        def compile_intents
+          implementations = @registry.networks.sort_by { |name, _| name.to_s }.map do |name, network|
+            @registry.generate_module(:connections, name: name, arguments: {connections: {name => build_connection(network)}},
+              sites: network.sites + network.addresses.map(&:site) + network.routes.map(&:site), legacy_module: "network/networkmanager")
+          end
+          dns = @registry.dns
+          if dns.nameservers
+            implementations << @registry.generate_module(:host_dns, name: :host_dns,
+              arguments: {static_nameservers: dns.nameservers}, sites: [dns.nameservers_site], legacy_module: "network/networkmanager")
+          end
+          implementations.first
+        end
 
         def build_connection(network)
           conn = {type: :ethernet, interface: network.interface}

@@ -1906,3 +1906,31 @@ fn rejects_invalid_disk_directory_declarations_in_both_build_entry_points() {
         assert!(!workspace.path().join("directory-layout.sh").exists());
     }
 }
+
+#[test]
+fn versioned_snapshot_layout_uses_the_host_marker_without_executing_the_host() {
+    let site = Workspace::new();
+    site.mock_package_manifest();
+    let statement = format!("{GPT_BTRFS}, snapshots: {{ root: true, home: false }}");
+    let header = "# Host comment\ndsl 2, platform: :arch\nraise 'unrelated host execution'\n";
+    site.put(
+        "hosts/lab/host.rb",
+        format!("{header}disks do\n{statement}\nend\n"),
+    );
+    stdout(site.generate("inline.sh", PACKAGES));
+    site.put("hosts/lab/host.rb", header);
+    site.put("hosts/lab/disks.rb", &statement);
+    stdout(site.generate("separate.sh", PACKAGES));
+    for script in ["inline.sh", "separate.sh"] {
+        let columns = site.columns(script, &["S_NAME", "M_SUBVOL"]);
+        assert_eq!(columns["S_NAME"], ["root"]);
+        assert!(columns["M_SUBVOL"].iter().any(|s| s == "@root_snapshots"));
+    }
+    site.put(
+        "hosts/lab/disks.rb",
+        statement.replace("snapshots:", "snapper:"),
+    );
+    assert!(stderr(site.generate("obsolete.sh", PACKAGES)).contains("snapshots:"));
+    site.put("hosts/lab/host.rb", "dsl 2 if true");
+    assert!(stderr(site.generate("conditional.sh", PACKAGES)).contains("dsl 2"));
+}
