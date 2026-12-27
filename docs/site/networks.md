@@ -2,6 +2,8 @@
 
 `networks` 提供与 `disks`、`boot` 同级的高级声明式网络配置。它把接口拓扑、地址、DHCP/DNS/RA、PPPoE、动态 DNS、EasyTier、防火墙与透明代理统一编译为现有内置模块调用，同时保留主机侧 `use_module` 覆盖能力。
 
+本页示例使用当前版本的网络语法。计划中的[网络声明与软件配置分工](https://github.com/xingjianxu/dotm/blob/master/docs/spec/top-level-dsl.md#network)将分阶段交付。
+
 ## 在网络块内读取配置
 
 `networks` 及其子块可以读取 `host_id`、`params`、`param_provided?` 和 `port`。共享端口在块外声明，服务和防火墙就能使用相同的值。
