@@ -305,7 +305,9 @@ fn grouped_help(command: &clap::Command) -> String {
         ("实机采集与双向同步", &["import", "sync"]),
         (
             "工作区、设置与查询",
-            &["init", "repo", "config", "ports", "builtin", "env"],
+            &[
+                "init", "repo", "config", "ports", "networks", "builtin", "env",
+            ],
         ),
         ("敏感配置与密钥", &["secret"]),
         ("磁盘与装机", &["disk", "installer"]),
@@ -324,6 +326,24 @@ fn grouped_help(command: &clap::Command) -> String {
         help.push('\n');
     }
     help
+}
+
+#[test]
+fn grouped_help_lists_each_public_command_once() {
+    let command = Cli::command();
+    let mut expected: Vec<_> = command
+        .get_subcommands()
+        .filter(|child| !child.is_hide_set())
+        .map(|child| child.get_name())
+        .collect();
+    let help = grouped_help(&command);
+    let mut actual: Vec<_> = help
+        .lines()
+        .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
+        .collect();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
 }
 
 impl Cli {

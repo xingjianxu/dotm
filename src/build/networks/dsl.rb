@@ -78,12 +78,12 @@ module Dotm
 
       def hosts(entries)
         site = @evaluation.source_location
-        merge_domain_map(@registry.dns.hosts, entries, "#{loc(site)}: dns hosts", site)
+        merge_domain_map(:hosts, entries, "#{loc(site)}: dns hosts", site)
       end
 
       def forward_zones(entries)
         site = @evaluation.source_location
-        merge_domain_map(@registry.dns.forward_zones, entries, "#{loc(site)}: dns forward_zones", site)
+        merge_domain_map(:forward_zones, entries, "#{loc(site)}: dns forward_zones", site)
       end
 
       private
@@ -100,7 +100,9 @@ module Dotm
         value
       end
 
-      def merge_domain_map(target, entries, label, site)
+      def merge_domain_map(kind, entries, label, site)
+        target = @registry.dns.public_send(kind)
+        sites = @registry.dns.record_sites
         raise EvaluationError, "#{label} must be a Hash" unless Hash === entries
 
         entries.each do |domain, value|
@@ -110,8 +112,9 @@ module Dotm
 
           ips = list.map { |ip| Networks.parse_ip(ip, "#{label}[#{key.inspect}]").first }.uniq.freeze
           if target.key?(key) && target[key] != ips
-            raise EvaluationError, "#{label}[#{key.inspect}] conflicts with previous declaration (#{loc(site)})"
+            raise EvaluationError, "#{label}[#{key.inspect}] conflicts with previous declaration (#{loc(sites.fetch([kind, key]))})"
           end
+          sites[[kind, key]] ||= site
           target[key] = ips
         end
       end
@@ -330,8 +333,13 @@ module Dotm
         if range && (start || end_ip)
           raise EvaluationError, "#{label} accepts either a host offset Range or start:/end:, not both"
         end
-        if range && !(Range === range && Integer === range.begin && Integer === range.end)
+        if !range.nil? && !(Range === range && Integer === range.begin && Integer === range.end)
           raise EvaluationError, "#{label} range must be an Integer Range (e.g. 50..220)"
+        end
+
+        if range&.exclude_end?
+          raise EvaluationError, "#{label} range #{range} is empty" if range.begin == range.end
+          range = range.begin..(range.end - 1)
         end
 
         parsed_start = Networks.parse_ip(start, "#{label} start:", family: :ipv4).first unless start.nil?
@@ -377,8 +385,7 @@ module Dotm
         end
         pppoe_name = name || @network.name
         entry = @registry.ensure_pppoe(pppoe_name, site, nested_in: @network.name)
-        entry.over = @network.name
-        entry.over_site = site
+        @registry.bind_pppoe(entry, @network.name, site)
         @network.pppoe = entry
         PppoeDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
         entry
@@ -638,6 +645,7 @@ module Dotm
         @registry = registry
         @evaluation = evaluation
         @firewall = firewall
+        @validate = Dotm::Validator.new(evaluation)
       end
 
       def role(value)
@@ -692,7 +700,7 @@ module Dotm
         )
       end
 
-      def forward(from, to:, ipv6: false, destination: nil, protocol: nil, ports: nil, name: nil)
+      def forward(from, to:, ipv6: false, destination: Context::UNSET, protocol: Context::UNSET, ports: Context::UNSET, name: nil)
         site = @evaluation.source_location
         label = "#{loc(site)}: firewall forward"
         Networks.validate_name(from, "#{label} from")
@@ -701,7 +709,17 @@ module Dotm
         unless ipv6.equal?(true) || ipv6.equal?(false)
           raise EvaluationError, "#{label} ipv6: must be true or false"
         end
-        dest = Networks.parse_ip(destination, "#{label} destination:", family: :ipv6).first unless destination.nil?
+        restrictions = [destination, protocol, ports]
+        if restrictions.all? { |value| value.equal?(Context::UNSET) }
+          protocol = ports = nil
+        elsif !ipv6
+          raise EvaluationError, "#{label} IPv4 only supports interface pairs; omit destination:, protocol: and ports:"
+        elsif restrictions.any? { |value| value.equal?(Context::UNSET) || value.nil? }
+          raise EvaluationError, "#{label} IPv6 requires destination, protocol and ports together"
+        else
+          dest = Networks.parse_ip(destination, "#{label} destination:", family: :ipv6).first
+          check_service(protocol, ports, label)
+        end
         @firewall.forwards << ForwardRule.new(
           from: from, to: to, ipv6: ipv6,
           destination: dest, protocol: protocol, ports: ports,
@@ -713,6 +731,7 @@ module Dotm
         site = @evaluation.source_location
         label = "#{loc(site)}: firewall allow_input"
         Networks.validate_name(name, "#{label} name") unless name.nil?
+        check_service(protocol, ports, label)
         @firewall.allow_inputs << AllowInputRule.new(
           name: name, protocol: protocol, ports: ports,
           interface: interface, source: source, site: site
@@ -724,6 +743,9 @@ module Dotm
         label = "#{loc(site)}: firewall port_forward"
         Networks.validate_name(name, "#{label} name") unless name.nil?
         Networks.validate_name(from, "#{label} from:")
+        @validate.enum(protocol, [:tcp, :udp, :tcp_udp], "#{label} protocol")
+        @validate.port(port, "#{label} port")
+        @validate.port(to_port, "#{label} to_port") unless to_port.nil?
         @firewall.port_forwards << PortForwardRule.new(
           name: name, from: from, protocol: protocol, port: port,
           to_address: to_address, to_port: to_port, destination: destination, site: site
@@ -732,6 +754,7 @@ module Dotm
 
       def mss_clamp(value)
         site = @evaluation.source_location
+        @firewall.mss_clamp_site ||= site
         if value.nil? || value.equal?(false)
           @firewall.mss_clamp_disabled = true
           return
@@ -755,6 +778,13 @@ module Dotm
       private
 
       def loc(site) = @registry.format_location(site)
+
+      def check_service(protocol, ports, label)
+        @validate.enum(protocol, [:tcp, :udp, :tcp_udp], "#{label} protocol")
+        @validate.list(ports, "#{label} ports", allow_single: true) do |item, item_label|
+          @validate.port(item, item_label)
+        end
+      end
 
       def set_scalar(attr, value, site, field)
         previous_site = @firewall.public_send("#{attr}_site")
@@ -809,12 +839,7 @@ module Dotm
       def pppoe(name, over:, &block)
         site = @evaluation.source_location
         entry = @registry.ensure_pppoe(name, site)
-        Networks.validate_name(over, "#{@registry.format_location(site)}: pppoe #{name.inspect} over:")
-        if entry.over && entry.over != over
-          raise EvaluationError, "#{@registry.format_location(site)}: pppoe #{name.inspect} over: #{over.inspect} conflicts with #{entry.over.inspect} at #{@registry.format_location(entry.over_site)}"
-        end
-        entry.over = over
-        entry.over_site = site
+        @registry.bind_pppoe(entry, over, site)
         PppoeDSL.new(@registry, @evaluation, entry, @secret_source, @secret_references).instance_eval(&block) if block
         entry
       end

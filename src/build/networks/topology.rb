@@ -69,7 +69,7 @@ module Dotm
         :forward_policy, :forward_policy_site,
         :ipv6_forward_policy, :ipv6_forward_policy_site,
         :extra_config, :extra_config_site,
-        :mss_clamp_disabled
+        :mss_clamp_disabled, :mss_clamp_site
 
       def initialize(site)
         @sites = [site]
@@ -155,7 +155,7 @@ module Dotm
         :domain, :domain_site,
         :search, :search_site,
         :upstream_network, :upstream_ips, :upstream_site
-      attr_reader :hosts, :forward_zones
+      attr_reader :hosts, :forward_zones, :record_sites
 
       def initialize
         @nameservers = nil
@@ -167,6 +167,7 @@ module Dotm
         @upstream_network = nil
         @upstream_ips = nil
         @upstream_site = nil
+        @record_sites = {}
         @hosts = {}
         @forward_zones = {}
       end

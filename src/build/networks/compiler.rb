@@ -32,7 +32,7 @@ module Dotm
         end
         if @registry.needs_dnsmasq?
           Backends::Dnsmasq.new(@registry, @evaluation).compile!
-          @generated_modules << {module: "network/dnsmasq", reason: "DHCP/RA/DNS server", site: loc(@registry.router_site || @registry.dns.upstream_site || @registry.networks.values.find { |n| n.dhcp || n.ra }&.site)}
+          @generated_modules << {module: "network/dnsmasq", reason: "DHCP/RA/DNS server", site: loc(@registry.dnsmasq_site)}
         end
         @ddns_updates = Backends::DdnsGo.new(@registry, @evaluation).compile!
         @ddns_updates.each do |update|
@@ -43,7 +43,7 @@ module Dotm
           @generated_modules << {module: "system/base", reason: "IPv4/IPv6 forwarding, send_redirects and accept_ra sysctls", site: loc(@registry.router_site || @registry.proxies.values.first&.site || @registry.pppoes.values.first&.site || @registry.networks.values.first&.site)}
         end
         if @registry.firewall
-          Backends::Nftables.new(@registry, @evaluation).compile!
+          @firewall = Backends::Nftables.new(@registry, @evaluation).compile!
           @generated_modules << {module: "network/nftables", reason: "firewall, NAT, forwarding and MSS clamp", site: loc(@registry.firewall.site)}
         end
         unless @registry.proxies.empty?
@@ -64,7 +64,7 @@ module Dotm
           easytiers: snapshot_easytiers,
           endpoints: snapshot_endpoints,
           dns: snapshot_dns,
-          firewall: snapshot_firewall,
+          firewall: @firewall,
           proxies: snapshot_proxies,
           generated_modules: @generated_modules || [],
           properties: snapshot_properties
@@ -161,25 +161,6 @@ module Dotm
         }
       end
 
-      def snapshot_firewall
-        fw = @registry.firewall
-        return nil unless fw
-
-        {
-          role: fw.effective_role(@registry).to_s,
-          input_policy: fw.input_policy&.to_s,
-          forward_policy: fw.forward_policy&.to_s,
-          ipv6_forward_policy: fw.ipv6_forward_policy&.to_s,
-          masquerades: fw.masquerades.map do |r|
-            {from: r.from.to_s, to: r.to.to_s, source: r.source, destination: r.destination, auto: r.auto}
-          end,
-          forwards: fw.forwards.map do |r|
-            {from: r.from.to_s, to: r.to.to_s, ipv6: r.ipv6, destination: r.destination, auto: r.auto}
-          end,
-          mss_clamp: fw.mss_clamp_disabled? ? [] : (fw.mss_clamp.map { |i| Symbol === i ? @registry.egress_interface_for(i) : i } + fw.auto_mss_clamp).uniq.sort
-        }
-      end
-
       # Never emit node_secrets or subscription_secrets in the network snapshot.
       def snapshot_proxies
         @registry.proxies.keys.sort_by(&:to_s).map do |name|
@@ -200,7 +181,7 @@ module Dotm
         @registry.networks.each do |name, net|
           props["#{name}.kind"] = net.kind.to_s
           props["#{name}.interface"] = net.interface if net.interface
-          props["#{name}.ifname"] = net.pppoe.ifname if net.pppoe
+          props["#{name}.ifname"] = @registry.egress_interface_for(name) if net.interface
           if (v4 = net.primary_address(:ipv4))
             props["#{name}.ipv4.address"] = v4.address
             props["#{name}.ipv4.cidr"] = v4.cidr
@@ -221,7 +202,7 @@ module Dotm
         end
         @registry.pppoes.each do |name, pppoe|
           props["#{name}.ifname"] = pppoe.ifname
-          props["#{name}.interface"] = pppoe.ifname
+          props["#{name}.interface"] ||= pppoe.ifname
           props["#{name}.over"] = pppoe.over.to_s
         end
         @registry.easytiers.each do |name, et|

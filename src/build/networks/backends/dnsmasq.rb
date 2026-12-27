@@ -37,9 +37,7 @@ module Dotm
             args[:upstreams] = dns.nameservers
           end
 
-          site = @registry.router_site || dns.upstream_site || dns.domain_site ||
-            @registry.networks.values.find { |net| net.dhcp || net.ra }&.site ||
-            dns.nameservers_site
+          site = @registry.dnsmasq_site
           call = ModuleCall.new(site, [], nil, nil, args, [site], true)
           @evaluation.modules.add("network/dnsmasq", nil, call)
         end

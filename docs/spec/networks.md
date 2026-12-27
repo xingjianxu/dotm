@@ -15,12 +15,14 @@
 
 - `Address` 基于 `IPAddr` 实现且不可变，提供 `address`、`cidr`、`prefix`、`subnet`、`network`、`netmask`、`broadcast`（仅 IPv4）、`family`、`host(offset)`、`contains?` 与 `overlaps?`。
 - `networks do ... end` 内部的逻辑引用（`over:`、`via:`、`delegate`、`upstream`、`masquerade`、`forward`、`internet_via`、`proxy`）在 `resolve!` 统一解析，与书写顺序无关。
+- 网络的 `interface` 是承载接口，`ifname` 是有效出口。有 PPPoE 时出口为拨号接口，独立和嵌套声明采用相同解析规则。独立 PPPoE 名下的两个属性均指向拨号接口。`addresses.to_a` 冻结地址全集，命名查询只冻结命名表。读取后改变已读属性须报告首次读取和变更位置。
 - 块外通过 `net(name)` 查询已声明网络或端点，返回冻结的普通 Ruby 值（`String`、`Integer`、`Array<String>`），支持字符串插值、Hash 键、`use_module` 和 ERB 模板（`TemplateContext`）；首次读取的静态属性在后续修改时会触发读后冻结报错。
 
 ## DNS、PPPoE 与 sysctl 联动
 
 - `dns { nameservers ... }` 配置本机 `/etc/resolv.conf`（编译为 `network/networkmanager` `static_nameservers:`，最多 3 个不同地址）。
 - `dns { upstream ... }` 配置 `network/dnsmasq` 上游：传逻辑 PPPoE 符号时自动启用 `use_peer_dns: :file` 并通过 `module_output("network/pppoe", :dns_resolv_file)` 联动 `resolv_file:`；传字面 IP 时编译为 `upstreams:`。
+- DHCP 整数区间在声明时转为闭区间，拒绝空区间。DNS 的 hosts 和 forward_zones 可分别独立启用 dnsmasq，模块调用与解释共用来源。domain、search 需要 DHCP 或 RA 地址池。
 - 启用 `dnsmasq` 但未显式指定 `upstream` 时：若 `nameservers` 不含回环则自动回退为 `upstreams:`；若含回环地址则校验期报错避免回环死循环。
 - 路由器模式 + PPPoE + IPv6 启用时，sysctl 后端统一采用 `system/base` 规范键格式（全局键点号如 `net.ipv4.ip_forward`、`net.ipv4.conf.all.send_redirects`、`net.ipv6.conf.all.forwarding`；接口键斜杠如 `net/ipv4/conf/<iface>/send_redirects`、`net/ipv6/conf/<ifname>/accept_ra`、`net/ipv6/conf/<iface>/forwarding`）。
 - PPPoE 承载口未声明地址时默认 `method: :disabled`；启用 `ra` 的 LAN 口保留 NetworkManager IPv6 链路本地能力。
@@ -37,7 +39,9 @@
 
 - 遵循显式策略授权原则：仅声明接口不会隐式放通跨网转发。
 - `firewall` 支持 `role`、`input_policy`、`forward_policy`、`ipv6_forward_policy`、`masquerade`、`forward`（IPv4/IPv6）、`allow_input`、`port_forward`、`mss_clamp` 与 `extra_config`。
-- 网关的 `forward_policy` 与 `ipv6_forward_policy` 分别选择 `:accept`、`:drop` 或 `:unmanaged`，执行顺序见 [nftables 转发策略](network/nftables.md#ipv4-与-ipv6-转发策略)。显式 `forward` 仅可搭配对应地址族的 `:drop`。省略 IPv6 策略时，有 IPv6 转发规则则推导为 `:drop`，否则为 `:unmanaged`。显式 `role :host` 不允许设置 `ipv6_forward_policy`。
+- 网关的 `forward_policy` 与 `ipv6_forward_policy` 分别选择 `:accept`、`:drop` 或 `:unmanaged`，执行顺序见 [nftables 转发策略](network/nftables.md#ipv4-与-ipv6-转发策略)。显式 `forward` 仅可搭配对应地址族的 `:drop`。省略 IPv6 策略时，有 IPv6 转发规则则推导为 `:drop`，否则为 `:unmanaged`。主机角色禁止显式配置 input_policy、forward_policy、ipv6_forward_policy、mss_clamp（含关闭）及网关规则。
+- IPv4 forward 只接受接口对。IPv6 forward 可同时指定 destination、protocol、ports 或全部省略，显式 nil 视为无效。各规则表按展开后的键判重，异值冲突须标明两处来源。重复的相同转发条目只生成一次，NAT 仍需满足不重叠约束。
+- 防火墙快照与生成的模块调用共用策略、规则键、接口及匹配条件，展示主机显式覆盖之前的结果。
 - `masquerade` 自动按目标解析：普通/PPPoE 出口 → `out_interface`；`endpoint` → 物理承载口 + `destination: ip`；EasyTier（直连 + `remote_subnet`）→ 稳定命名的多条 `source_nat`。
 - `lan` 块内 `internet_via :target` 自动展开 IPv4 `masquerade`、PPPoE `mss_clamp`、未显式指定时的默认 DNS 上游，以及启用 IPv6/RA/PD 时的 IPv6 `forward`。显式设置 `ipv6_forward_policy :accept` 时跳过这条自动白名单，保留其他展开结果。
 - `proxy :dae` 默认对接内置 `network/dae`（`direct.cidrs` / `proxy.cidrs`、`dns :local`、自动补充 LAN `sysctl`），主机侧可补充 `node_secrets` / `subscription_secrets`；也支持 `proxy :custom, module: "@/..."` 与 `backend "@/..."` 扩展自定义工作区模块。

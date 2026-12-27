@@ -1,38 +1,43 @@
 module Dotm
   module Networks
     class AddressesView
-      def initialize(named, all, network_name, site)
-        @named = named.freeze
-        @all = all.freeze
-        @network_name = network_name
+      def initialize(registry, network, site)
+        @registry = registry
+        @network = network
+        @network_name = network.name
         @site = site
         freeze
       end
 
+      def named
+        @registry.record_read([:network, @network_name, :named_addresses], @network.named_addresses.freeze, @site)
+      end
+      private :named
+
       def [](name)
         key = name.is_a?(String) ? name.to_sym : name
-        unless @named.key?(key)
-          raise EvaluationError, "#{@site}: network #{@network_name.inspect} has no named address #{name.inspect}"
+        unless named.key?(key)
+          raise EvaluationError, "#{@registry.format_location(@site)}: network #{@network_name.inspect} has no named address #{name.inspect}"
         end
 
-        @named.fetch(key)
+        named.fetch(key)
       end
 
       def keys
-        @named.keys.freeze
+        named.keys.freeze
       end
 
       def to_a
-        @all.dup.freeze
+        @registry.record_read([:network, @network_name, :addresses], @network.addresses.map(&:address).freeze, @site)
       end
 
       def respond_to_missing?(method, include_private = false)
-        @named.key?(method) || super
+        named.key?(method) || super
       end
 
       def method_missing(method, *args, &block)
-        if args.empty? && !block && @named.key?(method)
-          @named.fetch(method)
+        if args.empty? && !block && named.key?(method)
+          named.fetch(method)
         else
           super
         end
@@ -51,7 +56,7 @@ module Dotm
       def interface = @registry.record_read([:pppoe, @pppoe.name, :ifname], @pppoe.ifname.freeze, @site)
       def ifname = interface
       def over = @registry.record_read([:pppoe, @pppoe.name, :over], @pppoe.over, @site)
-      def ipv6? = @pppoe.ipv6_enabled?
+      def ipv6? = @registry.record_read([:pppoe, @pppoe.name, :ipv6], @pppoe.ipv6_enabled?, @site)
     end
 
     class NetView
@@ -75,17 +80,14 @@ module Dotm
       end
 
       def ifname
-        if @network.pppoe
-          return @registry.record_read([:pppoe, @network.pppoe.name, :ifname], @network.pppoe.ifname.freeze, @site)
-        end
-
-        interface
+        value = @registry.resolve_pppoe(name)&.ifname || interface
+        @registry.record_read([:network, name, :ifname], value.freeze, @site)
       end
 
       def pppoe
-        return nil unless @network.pppoe
-
-        PppoeView.new(@registry, @network.pppoe, @site)
+        peer = @registry.resolve_pppoe(name)
+        @registry.record_read([:network, name, :pppoe], peer&.name, @site)
+        PppoeView.new(@registry, peer, @site) if peer
       end
 
       def ipv4
@@ -99,10 +101,7 @@ module Dotm
       end
 
       def addresses
-        named = @network.named_addresses
-        all = @network.addresses.map(&:address)
-        @registry.record_read([:network, @network.name, :named_addresses], named.dup.freeze, @site)
-        AddressesView.new(named, all, @network.name, location)
+        AddressesView.new(@registry, @network, @site)
       end
 
       private
@@ -269,11 +268,16 @@ module Dotm
           @networks.values.any? { |net| net.ra || !net.addresses_for(:ipv6).empty? }
       end
 
-      def needs_dnsmasq?
-        @networks.values.any? { |net| net.dhcp || net.ra } ||
-          @dns.has_upstream? || !@dns.domain.nil? || !@dns.search.nil? ||
-          !@dns.hosts.empty? || !@dns.forward_zones.empty?
+      def pool_site
+        pool = @networks.values.find { |net| net.dhcp || net.ra }
+        (pool&.dhcp || pool&.ra)&.site
       end
+
+      def dnsmasq_site
+        @dns.upstream_site || @dns.domain_site || @dns.search_site || @dns.record_sites.values.first || pool_site
+      end
+
+      def needs_dnsmasq? = !dnsmasq_site.nil?
 
       def enable_router!(site)
         @router = true
@@ -288,6 +292,7 @@ module Dotm
 
       def ensure_network(name, kind, site)
         Networks.validate_name(name, "#{format_location(site)}: network name")
+        reject_easytier_collision(name, site)
         if @endpoints.key?(name)
           existing = @endpoints.fetch(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an endpoint at #{format_location(existing.site)}"
@@ -310,11 +315,12 @@ module Dotm
 
       def ensure_pppoe(name, site, nested_in: nil)
         Networks.validate_name(name, "#{format_location(site)}: pppoe name")
+        reject_easytier_collision(name, site)
         if @endpoints.key?(name)
           existing = @endpoints.fetch(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an endpoint at #{format_location(existing.site)}"
         end
-        if nested_in.nil? && @networks.key?(name) && @networks.fetch(name).pppoe&.name != name
+        if nested_in != name && @networks.key?(name) && @networks.fetch(name).pppoe&.name != name
           existing = @networks.fetch(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as a #{existing.kind} network at #{format_location(existing.site)}"
         end
@@ -328,8 +334,17 @@ module Dotm
         end
       end
 
+      def bind_pppoe(entry, over, site)
+        Networks.validate_name(over, "#{format_location(site)}: pppoe #{entry.name.inspect} over:")
+        if entry.over && entry.over != over
+          raise EvaluationError, "#{format_location(site)}: pppoe #{entry.name.inspect} over: #{over.inspect} conflicts with #{entry.over.inspect} at #{format_location(entry.over_site)}"
+        end
+        entry.over = over
+        entry.over_site ||= site
+      end
+
       def resolve_pppoe(name)
-        @pppoes[name] || @networks[name]&.pppoe
+        @pppoes[name] || @networks[name]&.pppoe || @pppoes.values.find { |peer| peer.over == name }
       end
 
       def dns_upstream_points_to?(pppoe)
@@ -343,7 +358,14 @@ module Dotm
         @pppoes.values.any? { |pppoe| pppoe.over == network.name }
       end
 
+      def reject_easytier_collision(name, site)
+        if (existing = @easytiers[name])
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an easytier at #{format_location(existing.site)}"
+        end
+      end
+
       def add_endpoint(name, address, family, via, site)
+        reject_easytier_collision(name, site)
         Networks.validate_name(name, "#{format_location(site)}: endpoint name")
         Networks.validate_name(via, "#{format_location(site)}: endpoint #{name.inspect} via:")
         if @networks.key?(name)
@@ -412,14 +434,19 @@ module Dotm
             carrier.pppoe = pppoe
           end
           check_frozen!([:pppoe, name, :ifname], pppoe.ifname, pppoe.ifname_site || pppoe.site, "pppoe #{name.inspect} ifname")
+          check_frozen!([:pppoe, name, :ipv6], pppoe.ipv6_enabled?, pppoe.ipv6_site || pppoe.site, "pppoe #{name.inspect} ipv6")
           check_frozen!([:pppoe, name, :over], pppoe.over, pppoe.over_site || pppoe.site, "pppoe #{name.inspect} over")
         end
 
         @networks.each do |name, network|
+          peer = network.pppoe
+          check_frozen!([:network, name, :ifname], peer&.ifname || network.interface, peer&.ifname_site || peer&.over_site || network.interface_site, "network #{name.inspect} ifname")
+          check_frozen!([:network, name, :pppoe], peer&.name, peer&.over_site, "network #{name.inspect} pppoe")
+          check_frozen!([:network, name, :addresses], network.addresses.map(&:address), network.addresses.last&.site, "network #{name.inspect} addresses")
           check_frozen!([:network, name, :interface], network.interface, network.interface_site || network.site, "network #{name.inspect} interface")
           check_frozen!([:network, name, :ipv4], network.primary_address(:ipv4), network.site, "network #{name.inspect} primary ipv4 address")
           check_frozen!([:network, name, :ipv6], network.primary_address(:ipv6), network.site, "network #{name.inspect} primary ipv6 address")
-          check_frozen!([:network, name, :named_addresses], network.named_addresses.freeze, network.site, "network #{name.inspect} named addresses")
+          check_frozen!([:network, name, :named_addresses], network.named_addresses.freeze, network.addresses.reverse_each.find(&:name)&.site, "network #{name.inspect} named addresses")
         end
 
         @easytiers.each do |name, et|
