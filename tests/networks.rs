@@ -1811,3 +1811,43 @@ raise unless net(:internet).pppoe.ifname == "ppp0""#
         ],
     );
 }
+
+#[test]
+fn firewall_snapshot_only_carries_validated_conditions_even_after_host_withdrawal() {
+    for (rule, key, field) in [
+        (
+            "allow_input :test, protocol: :tcp, ports: 22, source: 'invalid-source'",
+            "allow_input",
+            "source:",
+        ),
+        (
+            "allow_input :test, protocol: :tcp, ports: 22, interface: '../bad'",
+            "allow_input",
+            "interface:",
+        ),
+        (
+            "port_forward :test, from: :wan, protocol: :tcp, port: 80, to_address: 'invalid-target'",
+            "port_forward",
+            "to_address:",
+        ),
+    ] {
+        let host = format!(
+            "{}\nuse_module 'network/nftables', {key}: {{test: nil}}",
+            firewall_host(rule)
+        );
+        rejects(&host, &[], &["hosts/lab.rb:5", field]);
+    }
+
+    let host = firewall_host(
+        "ports = [443, 80, 80]\nallow_input :test, protocol: :tcp, interface: 'lo', ports: ports, source: '192.0.2.8/24'\nports.clear",
+    );
+    let eval = evaluate(&fixture(&host, &[]));
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(
+        nft.contains("ip saddr 192.0.2.0/24 tcp dport { 80, 443 }"),
+        "{nft}"
+    );
+    let rule = &eval.networks.unwrap()["firewall"]["allow_inputs"][0];
+    assert_eq!(rule["source"], "192.0.2.0/24");
+    assert_eq!(rule["ports"], serde_json::json!([80, 443]));
+}

@@ -48,7 +48,7 @@ module Dotm
         src = Address.parse(source, "#{label} source:", family: :ipv4, route: true).subnet unless source.nil?
         dest = if destination.nil?
           nil
-        elsif destination.include?("/")
+        elsif String === destination && destination.include?("/")
           Address.parse(destination, "#{label} destination:", family: :ipv4, route: true).subnet
         else
           Networks.parse_ip(destination, "#{label} destination:", family: :ipv4).first
@@ -77,7 +77,10 @@ module Dotm
           raise EvaluationError, "#{label} IPv6 requires destination, protocol and ports together"
         else
           dest = Networks.parse_ip(destination, "#{label} destination:", family: :ipv6).first
-          check_service(protocol, ports, label)
+          if IPAddr.new(dest).ipv4_mapped?
+            raise EvaluationError, "#{label} destination cannot be an IPv4-mapped address"
+          end
+          ports = service_ports(protocol, ports, label)
         end
         @firewall.forwards << ForwardRule.new(
           from: from, to: to, ipv6: ipv6,
@@ -90,7 +93,11 @@ module Dotm
         site = statement_site(__method__, block_given?)
         label = "#{loc(site)}: firewall allow_input"
         Networks.validate_name(name, "#{label} name") unless name.nil?
-        check_service(protocol, ports, label)
+        ports = service_ports(protocol, ports, label)
+        unless interface.nil? || Symbol === interface
+          interface = Networks.validate_interface(interface, "#{label} interface:", allow_loopback: true)
+        end
+        source = input_source(source, "#{label} source:") unless source.nil?
         @firewall.allow_inputs << AllowInputRule.new(
           name: name, protocol: protocol, ports: ports,
           interface: interface, source: source, site: site
@@ -105,6 +112,8 @@ module Dotm
         @validate.enum(protocol, [:tcp, :udp, :tcp_udp], "#{label} protocol")
         @validate.port(port, "#{label} port")
         @validate.port(to_port, "#{label} to_port") unless to_port.nil?
+        to_address = Networks.parse_ip(to_address, "#{label} to_address:", family: :ipv4).first
+        destination = Networks.parse_ip(destination, "#{label} destination:", family: :ipv4).first unless destination.nil?
         @firewall.port_forwards << PortForwardRule.new(
           name: name, from: from, protocol: protocol, port: port,
           to_address: to_address, to_port: to_port, destination: destination, site: site
@@ -139,11 +148,24 @@ module Dotm
 
       def loc(site) = @registry.format_location(site)
 
-      def check_service(protocol, ports, label)
+      def input_source(value, label)
+        host, prefix = value.split("/", 2) if String === value
+        ip, family = Networks.parse_ip(host, label)
+        return ip unless prefix
+
+        limit = family == :ipv4 ? 32 : 128
+        unless prefix.match?(/\A(?:0|[1-9][0-9]{0,2})\z/) && prefix.to_i <= limit
+          raise EvaluationError, "#{label} has an invalid CIDR prefix"
+        end
+        "#{IPAddr.new(ip).mask(prefix.to_i)}/#{prefix}".freeze
+      end
+
+      def service_ports(protocol, ports, label)
         @validate.enum(protocol, [:tcp, :udp, :tcp_udp], "#{label} protocol")
-        @validate.list(ports, "#{label} ports", allow_single: true) do |item, item_label|
+        values = @validate.list(ports, "#{label} ports", allow_single: true) do |item, item_label|
           @validate.port(item, item_label)
         end
+        values.size == 1 ? values.first : values.sort.freeze
       end
 
       def set_scalar(attr, value, site, field)
