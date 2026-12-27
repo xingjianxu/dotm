@@ -1,13 +1,12 @@
 scope :system
 
 param :package, default: "openssh", values: ["openssh", nil]
-param :ports
+param(:ports, type: :port, merge: :set) { port(:sshd, default: 22) }
 param :authentication, default: :public_key, values: [:public_key, :certificate]
 param :trusted_user_ca_keys
 param :extra_config
 
-raw_ports = param_provided?(:ports) ? params[:ports] : port(:sshd, default: 22)
-ports = validate.list(raw_ports, "ports", allow_single: true) { |port, label| validate.port(port, label) }.sort
+ports = params[:ports]
 # Arch OpenSSH allows 16 listen sockets, with one per address family for each port.
 raise "ports accepts at most 8 distinct ports" if ports.length > 8
 port(:sshd, claim: ports.length == 1 ? ports.first : ports) if param_provided?(:ports)

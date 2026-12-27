@@ -295,6 +295,12 @@ module Dotm
 
       def validate_dns
         dns = @registry.dns
+        unless @registry.pool_site
+          [:domain, :search].each do |field|
+            site = dns.public_send("#{field}_site")
+            raise EvaluationError, "#{loc(site)}: dns #{field} requires a DHCP or RA pool (dnsmasq role :router)" if site
+          end
+        end
         if dns.upstream_network
           pppoe = @registry.resolve_pppoe(dns.upstream_network)
           unless pppoe
@@ -318,8 +324,9 @@ module Dotm
 
         role = fw.effective_role(@registry)
         if role == :host
-          if fw.ipv6_forward_policy
-            raise EvaluationError, "#{loc(fw.ipv6_forward_policy_site)}: firewall ipv6_forward_policy requires role :gateway"
+          [:input_policy, :forward_policy, :ipv6_forward_policy, :mss_clamp].each do |field|
+            site = fw.public_send("#{field}_site")
+            raise EvaluationError, "#{loc(site)}: firewall #{field} requires role :gateway" if site
           end
           if !fw.masquerades.empty? || !fw.forwards.empty? || !fw.port_forwards.empty? || !fw.mss_clamp.empty?
             raise EvaluationError, "#{loc(fw.role_site || fw.site)}: firewall role :host cannot declare masquerade, forward, port_forward or mss_clamp"

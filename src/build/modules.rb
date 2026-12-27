@@ -71,71 +71,16 @@ module Dotm
         raise EvaluationError, ([error.message] + sites).join("\n")
       end
 
-      priority = order.reverse.each_with_index.to_h
-      universe = @dependencies.keys
-      evaluated = {}
       origins = {}
-
-      while evaluated.size < universe.size
-        remaining = universe.reject { |key| evaluated.key?(key) }
-        ready = remaining.select do |key|
-          next false unless @pending_callers[key].empty?
-
-          refs = call_output_refs(key)
-          refs.each do |ref|
-            producer = ref.producer_key
-            unless @dependencies.key?(producer)
-              scope = ref.user.nil? ? "" : " (target user #{ref.user.inspect})"
-              raise EvaluationError, "#{location(ref.site)}: module #{ref.entry.name.inspect}#{scope} is not enabled on this host (needed for output #{ref.key.inspect})"
-            end
-            if producer == key
-              raise EvaluationError, "#{location(ref.site)}: module output cycle: #{key.last.name.inspect} references its own output #{ref.key.inspect}"
-            end
-          end
-          refs.all? { |ref| evaluated.key?(ref.producer_key) }
-        end
-
-        if ready.empty?
-          raise_dependency_cycle(remaining, evaluated)
-        end
-
-        key = ready.min_by { |node| priority.fetch(node) }
-        user, entry = key
-        name = entry.name
-        calls = resolve_call_outputs(key)
-        parents = calls.filter_map { |call| origins.fetch([call.parent_user, call.parent]) if call.parent }
-        origin = {
-          name: name,
-          user: user,
-          calls: calls.map(&:origin),
-          ancestor_calls: parents.flat_map { |parent| parent[:calls].flat_map { |call|
-            [call[:site], *call[:feature_calls].map { |feature| feature[:site] }]
-          } + parent[:ancestor_calls] }.uniq,
-          module_ancestors: parents.flat_map { |parent| [parent[:name], *parent[:module_ancestors]] }.uniq.sort,
-          feature_ancestors: (calls.flat_map { |call| call.feature_calls.map { |feature| feature[:name] } } +
-            parents.flat_map { |parent| parent[:feature_ancestors] }).uniq.sort
-        }
-        origins[[user, name]] = origin
-        begin
-          analysis = @evaluation.unit_analysis(entry, "module")
-          Context.new(@evaluation, entry, [], user, {},
-            module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key),
-            unit_scope: analysis[:scope]).evaluate
-        rescue StandardError, ScriptError => error
-          sites = origin[:ancestor_calls] + calls.flat_map { |call| [call.site, *call.feature_calls.map { |feature| feature[:site] }] }
-          raise error.exception(([error.message] + sites.uniq.map { |site| "  called at #{location(site)}" }).join("\n"))
-        end
-        evaluated[key] = true
-        @children[key].each { |child| @pending_callers[child].delete(key) }
-      end
+      schedule(order) { |key| evaluate_instance(key, origins) }
     end
 
     def canonical_set(value, parameter, references: nil)
       return nil if nil.equal?(value)
 
       items = Array === value ? value : [value]
-      unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v })
-        raise EvaluationError, "#{parameter} requires a nonempty list of strings or symbols of one type"
+      unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v } || items.all? { |v| Integer === v })
+        raise EvaluationError, "#{parameter} requires a nonempty list of strings, symbols or integers of one type"
       end
       SecretPath.unique(items, references: references).sort
     end
@@ -164,6 +109,119 @@ module Dotm
     end
 
     private
+
+    # A max heap of DFS postorder indices keeps the existing reverse-postorder
+    # tie-break even when a producer releases a higher priority consumer.
+    class ReadyModules
+      def initialize
+        @heap = []
+      end
+
+      def push(index)
+        child = @heap.length
+        while child > 0
+          parent = (child - 1) / 2
+          break if @heap[parent] >= index
+
+          @heap[child] = @heap[parent]
+          child = parent
+        end
+        @heap[child] = index
+      end
+
+      def pop
+        first = @heap.first
+        last = @heap.pop
+        return first if @heap.empty?
+
+        parent = 0
+        while (child = parent * 2 + 1) < @heap.length
+          child += 1 if child + 1 < @heap.length && @heap[child + 1] > @heap[child]
+          break if last >= @heap[child]
+
+          @heap[parent] = @heap[child]
+          parent = child
+        end
+        @heap[parent] = last
+        first
+      end
+    end
+
+    def schedule(order)
+      priority = order.each_with_index.to_h
+      ready = ReadyModules.new
+      evaluated = {}
+      consumers = Hash.new { |hash, key| hash[key] = [] }
+      pending = {}
+
+      # A parent can introduce output references while it is evaluated. Inspect
+      # arguments once, after the last static caller has supplied its values.
+      collect = lambda do |key|
+        producers = output_dependencies(key).reject { |producer| evaluated.key?(producer) }
+        pending[key] = producers.length
+        producers.each { |producer| consumers[producer] << key }
+        ready.push(priority.fetch(key)) if producers.empty?
+      end
+      @dependencies.each_key { |key| collect.call(key) if @pending_callers[key].empty? }
+
+      while (index = ready.pop)
+        key = order.fetch(index)
+        yield key
+        evaluated[key] = true
+        consumers.delete(key)&.each do |consumer|
+          pending[consumer] -= 1
+          ready.push(priority.fetch(consumer)) if pending[consumer].zero?
+        end
+        @children[key].each do |child|
+          @pending_callers[child].delete(key)
+          collect.call(child) if @pending_callers[child].empty?
+        end
+      end
+
+      raise_dependency_cycle(order - evaluated.keys, evaluated) if evaluated.size != order.size
+    end
+
+    def output_dependencies(key)
+      call_output_refs(key).map do |ref|
+        producer = ref.producer_key
+        unless @dependencies.key?(producer)
+          scope = ref.user.nil? ? "" : " (target user #{ref.user.inspect})"
+          raise EvaluationError, "#{location(ref.site)}: module #{ref.entry.name.inspect}#{scope} is not enabled on this host (needed for output #{ref.key.inspect})"
+        end
+        if producer == key
+          raise EvaluationError, "#{location(ref.site)}: module output cycle: #{key.last.name.inspect} references its own output #{ref.key.inspect} (target user #{ref.user.inspect})"
+        end
+        producer
+      end.uniq
+    end
+
+    def evaluate_instance(key, origins)
+      user, entry = key
+      name = entry.name
+      calls = resolve_call_outputs(key)
+      parents = calls.filter_map { |call| origins.fetch([call.parent_user, call.parent]) if call.parent }
+      origin = {
+        name: name,
+        user: user,
+        calls: calls.map(&:origin),
+        ancestor_calls: parents.flat_map { |parent| parent[:calls].flat_map { |call|
+          [call[:site], *call[:feature_calls].map { |feature| feature[:site] }]
+        } + parent[:ancestor_calls] }.uniq,
+        module_ancestors: parents.flat_map { |parent| [parent[:name], *parent[:module_ancestors]] }.uniq.sort,
+        feature_ancestors: (calls.flat_map { |call| call.feature_calls.map { |feature| feature[:name] } } +
+          parents.flat_map { |parent| parent[:feature_ancestors] }).uniq.sort
+      }
+      origins[[user, name]] = origin
+      begin
+        analysis = @evaluation.unit_analysis(entry, "module")
+        Context.new(@evaluation, entry, [], user, {},
+          module_origin: origin, module_calls: calls, dependencies: @dependencies.fetch(key),
+          unit_scope: analysis[:scope]).evaluate
+      rescue StandardError, ScriptError => error
+        sites = origin[:ancestor_calls] + calls.flat_map { |call| [call.site, *call.feature_calls.map { |feature| feature[:site] }] }
+        raise error.exception(([error.message] + sites.uniq.map { |site| "  called at #{location(site)}" }).join("\n"))
+      end
+    end
 
     def preferred(entries)
       host_values = entries.select { |_, call| call.host? }
@@ -248,7 +306,7 @@ module Dotm
         child_analysis = @evaluation.unit_analysis(child_entry, "module", child_site)
         child_user = @evaluation.resolve_unit_user("module", child_entry, child_analysis[:scope], user, child_site)
         child_key = [child_user, child_entry]
-        @children[key] << child_key unless @children[key].include?(child_key)
+        @children[key] << child_key unless @pending_callers[child_key].key?(key)
         @pending_callers[child_key][key] = child_site
         visit(child_key, child_site, active, order)
       end
@@ -303,11 +361,15 @@ module Dotm
       remaining.each do |node|
         waits = []
         @pending_callers[node].each do |caller_key, site|
-          waits << [caller_key, location(site)]
+          waits << [caller_key, "#{location(site)}: use_module #{node.last.name.inspect}"]
         end
         call_output_refs(node).each do |ref|
           producer = ref.producer_key
-          waits << [producer, location(ref.site)] unless evaluated.key?(producer)
+          # A caller still pending may be blocking a reference to a disabled
+          # producer. Only enabled, unfinished nodes can be on this cycle.
+          next if evaluated.key?(producer) || !@dependencies.key?(producer)
+
+          waits << [producer, "#{location(ref.site)}: #{ref.label}"]
         end
         edges[node] = waits
       end
@@ -316,12 +378,18 @@ module Dotm
         if stack.key?(node)
           nodes = stack.keys.drop(stack.keys.index(node)) + [node]
           names = nodes.map { |item| item.last.name.inspect }
-          raise EvaluationError, "module dependency cycle: #{names.join(' -> ')}"
+          details = nodes.each_cons(2).map do |from, to|
+            scope = from.first ? "target user #{from.first.inspect}" : "system"
+            "  #{from.last.name.inspect} (#{scope}) waits for #{to.last.name.inspect} at #{stack.fetch(from)}"
+          end
+          raise EvaluationError, (["module dependency cycle: #{names.join(' -> ')}"] + details).join("\n")
         end
         return if seen[node]
 
-        stack[node] = true
-        (edges[node] || []).each { |target, _| find_cycle.call(target, stack, seen) }
+        edges.fetch(node).each do |target, reason|
+          stack[node] = reason
+          find_cycle.call(target, stack, seen)
+        end
         stack.delete(node)
         seen[node] = true
       end

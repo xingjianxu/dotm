@@ -2,6 +2,20 @@
 
 `networks` 提供与 `disks`、`boot` 同级的高级声明式网络配置。它把接口拓扑、地址、DHCP/DNS/RA、PPPoE、动态 DNS、EasyTier、防火墙与透明代理统一编译为现有内置模块调用，同时保留主机侧 `use_module` 覆盖能力。
 
+## 在网络块内读取配置
+
+`networks` 及其子块可以读取 `host_id`、`params`、`param_provided?` 和 `port`。共享端口在块外声明，服务和防火墙就能使用相同的值。
+
+```ruby
+port :sshd, 2222
+use_module "network/sshd"
+networks do
+  firewall do
+    allow_input :ssh, protocol: :tcp, ports: port(:sshd)
+  end
+end
+```
+
 ## 工作站示例
 
 ```ruby
@@ -46,7 +60,29 @@ end
 
 当共享配置来自 feature 时，主机可以调用 `use_module "network/ddns-go"`，在 `updates:` 中用 `home:` 替换整条配置，或用 `updates: {home: nil}` 撤回这条更新。
 
+这里的 `dhcp 50..200` 包含 .200，写成 `dhcp 50...200` 时最后一个地址是 .199。空区间会报错。只需本地解析时可以单独写 `dns { hosts "nas.home.arpa" => "192.168.10.20" }` 或 `forward_zones`。`domain` 和 `search` 需要 DHCP 或 RA 地址池。
+
+查询上例时，`net(:internet).interface` 返回承载接口 `enp1s0`，`net(:internet).ifname` 返回拨号接口 `ppp0`。独立声明 PPPoE 后也遵循这一规则。请在读 `addresses.to_a` 前补齐所有地址。只需一个命名地址时，可以用 `addresses[:main]`，随后仍能追加匿名地址。
+
 ## IPv6 转发
+
+IPv4 的 `forward` 只按接口对放行。IPv6 要限制服务时，请同时写目的地址、协议和端口。例如下面两条规则使用不同的 `name:`，可同时保留，并允许主机按键单独覆盖。
+
+```ruby
+networks do
+  wan :wan, interface: "enp1s0"
+  lan :lan, interface: "enp2s0"
+  firewall do
+    forward :wan, to: :lan, ipv6: true, name: :web,
+      destination: "2001:db8::a", protocol: :tcp, ports: 443
+    forward :wan, to: :lan, ipv6: true, name: :admin,
+      destination: "2001:db8::b", protocol: :tcp, ports: 8443
+  end
+end
+```
+
+省略三项条件会放行这个方向的 IPv6 新连接。同键不同内容会报错。即使主机随后撤回该规则，地址、协议和端口也必须合法。`allow_input` 和 `port_forward` 的名字写在第一个位置参数。主机角色固定使用入站丢弃策略，转发策略和 `mss_clamp` 只用于网关。`networks --json` 展示网络块生成的规则，主机另外传给模块的覆盖值以最终配置文件为准。
+
 
 上面的家庭路由器示例通过 `internet_via` 生成从 LAN 到拨号接口的 IPv6 白名单。省略策略时，有 IPv6 转发规则就使用 `:drop`，否则使用 `:unmanaged`。
 

@@ -1568,3 +1568,286 @@ use_module "network/dae",
         );
     }
 }
+
+fn firewall_host(rules: &str) -> String {
+    format!(
+        r#"networks do
+  wan :wan, interface: "enp1s0"
+  lan :lan, interface: "enp2s0"
+  firewall do
+    {rules}
+  end
+end"#
+    )
+}
+
+#[test]
+fn forwarding_restrictions_survive_compilation_or_fail_at_the_rule() {
+    let fields = [
+        r#", destination: "2001:db8::a""#,
+        ", protocol: :tcp",
+        ", ports: 443",
+    ];
+    for ipv6 in [false, true] {
+        for mask in 0..8 {
+            let mut rule = format!("forward :wan, to: :lan, ipv6: {ipv6}");
+            for (bit, field) in fields.iter().enumerate() {
+                if mask & (1 << bit) != 0 {
+                    rule.push_str(field);
+                }
+            }
+            let host = firewall_host(&rule);
+            if mask != 0 && !(ipv6 && mask == 7) {
+                rejects(
+                    &host,
+                    &[],
+                    &[
+                        "hosts/lab.rb:5",
+                        "firewall forward",
+                        "destination",
+                        "protocol",
+                        "ports",
+                    ],
+                );
+                continue;
+            }
+            let eval = evaluate(&fixture(&host, &[]));
+            let nft = file_text(&eval, "/etc/nftables.conf");
+            let fw = &eval.networks.as_ref().unwrap()["firewall"];
+            let policy = if ipv6 {
+                "ipv6_forward_policy"
+            } else {
+                "forward_policy"
+            };
+            assert_eq!(fw[policy], "drop");
+            assert_eq!(fw["forwards"][0]["ipv6"], ipv6);
+            assert!(
+                nft.contains(r#"iifname "enp1s0" oifname "enp2s0""#),
+                "{nft}"
+            );
+            if mask == 7 {
+                assert!(
+                    nft.contains("ip6 daddr 2001:db8::a tcp dport 443 ct state new accept"),
+                    "{nft}"
+                );
+                assert_eq!(fw["forwards"][0]["ports"], 443);
+                assert_eq!(fw["forwards"][0]["protocol"], "tcp");
+            }
+        }
+    }
+    for flag in ["false", "true"] {
+        rejects(
+            &firewall_host(&format!("forward :wan, to: :lan, ipv6: {flag}, ports: nil")),
+            &[],
+            &["hosts/lab.rb:5", "ports"],
+        );
+    }
+    for option in [
+        "input_policy :drop",
+        "forward_policy :accept",
+        "ipv6_forward_policy :drop",
+        "mss_clamp false",
+    ] {
+        rejects(
+            &firewall_host(&format!("role :host\n{option}")),
+            &[],
+            &["hosts/lab.rb:6", "requires role :gateway"],
+        );
+    }
+}
+
+#[test]
+fn firewall_generated_and_explicit_keys_cannot_overwrite_rules() {
+    let first = r#"forward :wan, to: :lan, ipv6: true, destination: "2001:db8::a", protocol: :tcp, ports: 443"#;
+    let second = first.replace("443", "8443");
+    rejects(
+        &firewall_host(&format!("{first}\n{second}")),
+        &[],
+        &["hosts/lab.rb:5", "hosts/lab.rb:6", "name:", "wan_to_lan_v6"],
+    );
+    for (rule, other) in [
+        (
+            "allow_input :admin, protocol: :tcp, ports: 22",
+            "allow_input :admin, protocol: :tcp, ports: 2222",
+        ),
+        (
+            r#"masquerade :lan, to: :wan, source: "10.0.0.0/24", name: :vpn"#,
+            r#"masquerade :lan, to: :wan, source: "10.0.1.0/24", name: :vpn"#,
+        ),
+        (
+            r#"port_forward :web, from: :wan, protocol: :tcp, port: 80, to_address: "10.0.0.1""#,
+            r#"port_forward :web, from: :wan, protocol: :tcp, port: 443, to_address: "10.0.0.2""#,
+        ),
+    ] {
+        rejects(
+            &firewall_host(&format!("{rule}\n{other}")),
+            &[],
+            &["hosts/lab.rb:5", "hosts/lab.rb:6", "conflicts"],
+        );
+    }
+    let host = firewall_host(&format!(
+        "{first}, name: :a\n{first}, name: :a\n{second}, name: :b"
+    ));
+    let eval = evaluate(&fixture(&host, &[]));
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(
+        nft.contains("dport 443 ") && nft.contains("dport 8443 "),
+        "{nft}"
+    );
+    let rules = eval.networks.unwrap()["firewall"]["forwards"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[1]["name"], "b");
+}
+
+#[test]
+fn dhcp_exclusive_ranges_and_dns_only_declarations_keep_their_meaning() {
+    let host = r#"networks do
+  lan :lan, interface: "enp2s0" do
+    address "192.168.10.1/24"
+    dhcp 50...100
+  end
+end"#;
+    let eval = evaluate(&fixture(host, &[]));
+    let dns = file_text(&eval, "/etc/dnsmasq.conf");
+    assert!(dns.contains("192.168.10.50,192.168.10.99"), "{dns}");
+    assert_eq!(
+        eval.networks.unwrap()["networks"][0]["dhcp"]["end"],
+        "192.168.10.99"
+    );
+    assert_eq!(
+        file_text(
+            &evaluate(&fixture(&host.replace("...100", "..99"), &[])),
+            "/etc/dnsmasq.conf"
+        ),
+        dns
+    );
+    rejects(
+        &host.replace("...100", "...50"),
+        &[],
+        &["hosts/lab.rb:4", "empty"],
+    );
+    for (directive, expected) in [
+        (
+            r#"hosts "router.home.arpa" => "192.168.1.1""#,
+            "host-record=router.home.arpa,192.168.1.1",
+        ),
+        (
+            r#"forward_zones "corp.example" => "10.0.0.53""#,
+            "server=/corp.example/10.0.0.53",
+        ),
+    ] {
+        let eval = evaluate(&fixture(
+            &format!("networks do\n dns do\n {directive}\n end\nend"),
+            &[],
+        ));
+        assert!(file_text(&eval, "/etc/dnsmasq.conf").contains(expected));
+        assert!(
+            eval.networks.unwrap()["generated_modules"][0]["site"]
+                .as_str()
+                .unwrap()
+                .contains("hosts/lab.rb:3")
+        );
+    }
+    rejects(
+        "networks { dns { search \"home.arpa\" } }",
+        &[],
+        &["hosts/lab.rb:1", "dns search", ":router"],
+    );
+    rejects(
+        "networks { dns { hosts a: \"10.0.0.1\"\n hosts a: \"10.0.0.2\" } }",
+        &[],
+        &["hosts/lab.rb:1", "hosts/lab.rb:2", "conflicts"],
+    );
+}
+
+#[test]
+fn network_queries_freeze_the_property_actually_read() {
+    let host = r#"networks { lan(:lan, interface: "eth0") { address "192.168.1.1/24", name: :home } }
+net(:lan).addresses.to_a
+networks { lan(:lan) { address "10.0.0.1/24" } }"#;
+    rejects(
+        host,
+        &[],
+        &[
+            "hosts/lab.rb:2",
+            "hosts/lab.rb:3",
+            "changed after being read",
+        ],
+    );
+    evaluate(&fixture(&host.replace(".to_a", "[:home]"), &[]));
+    let carrier = r#"wan :internet, interface: "enp1s0""#;
+    let peer =
+        r#"pppoe(:isp, over: :internet) { username "test"; password_secret "isp/pass.age" }"#;
+    for body in [
+        format!("{carrier}\n{peer}"),
+        format!("{peer}\n{carrier}"),
+        format!(
+            "{carrier} do\n {}\nend",
+            peer.replace("(:isp, over: :internet)", "")
+        ),
+    ] {
+        let host = format!(
+            r#"networks do
+{body}
+end
+raise unless net(:internet).interface == "enp1s0" && net(:internet).ifname == "ppp0"
+raise unless net(:internet).pppoe.ifname == "ppp0""#
+        );
+        let eval = evaluate(&fixture(&host, &[]));
+        let props = &eval.networks.unwrap()["properties"];
+        assert_eq!(props["internet.interface"], "enp1s0");
+        assert_eq!(props["internet.ifname"], "ppp0");
+    }
+    rejects(
+        &format!("networks {{ {carrier} }}\nnet(:internet).ifname\nnetworks {{ {peer} }}"),
+        &[],
+        &[
+            "hosts/lab.rb:2",
+            "hosts/lab.rb:3",
+            "ifname changed after being read",
+        ],
+    );
+}
+
+#[test]
+fn firewall_snapshot_only_carries_validated_conditions_even_after_host_withdrawal() {
+    for (rule, key, field) in [
+        (
+            "allow_input :test, protocol: :tcp, ports: 22, source: 'invalid-source'",
+            "allow_input",
+            "source:",
+        ),
+        (
+            "allow_input :test, protocol: :tcp, ports: 22, interface: '../bad'",
+            "allow_input",
+            "interface:",
+        ),
+        (
+            "port_forward :test, from: :wan, protocol: :tcp, port: 80, to_address: 'invalid-target'",
+            "port_forward",
+            "to_address:",
+        ),
+    ] {
+        let host = format!(
+            "{}\nuse_module 'network/nftables', {key}: {{test: nil}}",
+            firewall_host(rule)
+        );
+        rejects(&host, &[], &["hosts/lab.rb:5", field]);
+    }
+
+    let host = firewall_host(
+        "ports = [443, 80, 80]\nallow_input :test, protocol: :tcp, interface: 'lo', ports: ports, source: '192.0.2.8/24'\nports.clear",
+    );
+    let eval = evaluate(&fixture(&host, &[]));
+    let nft = file_text(&eval, "/etc/nftables.conf");
+    assert!(
+        nft.contains("ip saddr 192.0.2.0/24 tcp dport { 80, 443 }"),
+        "{nft}"
+    );
+    let rule = &eval.networks.unwrap()["firewall"]["allow_inputs"][0];
+    assert_eq!(rule["source"], "192.0.2.0/24");
+    assert_eq!(rule["ports"], serde_json::json!([80, 443]));
+}

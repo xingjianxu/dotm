@@ -15,10 +15,11 @@ module Dotm
       name
     end
 
-    def validate_interface(value, label)
+    def validate_interface(value, label, allow_loopback: false)
       unless String === value && value.valid_encoding? && value.ascii_only? &&
-          INTERFACE_PATTERN.match?(value) && !%w[. .. lo].include?(value)
-        raise EvaluationError, "#{label} must be a literal Linux interface name (1..15 ASCII chars, not lo)"
+          INTERFACE_PATTERN.match?(value) && !%w[. ..].include?(value) && (allow_loopback || value != "lo")
+        suffix = allow_loopback ? "" : ", not lo"
+        raise EvaluationError, "#{label} must be a literal Linux interface name (1..15 ASCII chars#{suffix})"
       end
 
       value.dup.freeze

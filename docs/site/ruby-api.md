@@ -67,7 +67,7 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 | 复用 | `use_feature(name, **args)` | 主机 / Feature | 启用 feature |
 | 复用 | `use_module(name, **args)` | 主机 / Feature / Module 顶层 | 启用 module |
 | 复用 | `output(name, value)` / `module_output(name, key, user: nil)` | Module / `use_module` 参数 | 导出模块派生值并跨模块安全引用 |
-| 复用 | `param(name, required:, default:, merge:, values:)` | Feature / Module | 声明参数和可选白名单（module 支持 `merge: :by_key`） |
+| 复用 | `param(name, required:, default:, merge:, values:, type:)` | Feature / Module | 声明类型、默认值和白名单，module 可按键或集合合并 |
 | 复用 | `param_provided?(name)` | Feature / Module 及其中的 ERB、systemd 块 | 查询调用方是否显式传入已声明的参数 |
 | 复用 | `include_file(path)` | 任意 | 在当前上下文执行工作区拆分 `.rb` 文件 |
 | 校验 | `validate.*` | 主机 / Feature / Module 及其中的 ERB、systemd 块 | 在构建期校验并规范化参数 |
@@ -92,6 +92,16 @@ dotm 所有带作用域的资源（`env`、`action`、`systemd`）遵循**同一
 ## 上下文、作用域与 SSH 地址 {#上下文作用域与-ssh-地址}
 
 ### `default_user`、`for_user` 与 `for_system`
+
+如果日常账号不需要免密 sudo，可以这样写一台开发机的入口。
+
+```ruby
+default_user "alice", nopasswd: false
+use_feature "builtin/shell", login_shell: nil
+use_module "dev/git", editor: "nvim"
+```
+
+请在主机入口顶层单独写 `default_user`。循环、条件、`include_file` 引入的文件里都不能设置它。`default_user`、`use_feature`、`use_module` 和只接受参数的资源声明会拒绝多余的块。临时切换账号请用 `for_user`。
 
 `default_user`、`account` 和 `system/users` 支持 `identity_secret:`、`identity_file:`、`authorized_keys:`、`authorized_keys_files:`。只提供 `identity_secret:` 时，私钥默认写入该账号的 `~/.ssh/id_rsa`。`for_user` 为块内声明设置目标账号。 [用户 SSH 密钥规范](https://github.com/xingjianxu/dotm/blob/master/docs/spec/system-resources.md#account-ssh)
 
@@ -174,9 +184,9 @@ end
 use_module "network/sshd"
 ```
 
-本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。建议先写主机覆写，再读取端口。预扫只提供候补值。若 `ports.rb` 已定义同名端口，先读取会冻结仓库中的值，此后改为其他值会报错，即使覆写使用字面量。
+本机按主机入口、`for_host`、仓库全局、模块默认值的顺序取值。建议先写主机覆写，再读取端口。预扫只提供候补值。`use_module "network/sshd", ports: 2222` 要等模块求值后才登记端口。如需在防火墙里读到 2222，请先写 `port :sshd, 2222`，再写 `use_module "network/sshd"`。若 `ports.rb` 已定义同名端口，先读取会冻结仓库中的值，此后改为其他值会报错，即使覆写使用字面量。
 
-编写模块时，用 `port(:api, default: 8080)` 登记可覆写的默认监听，用 `fixed:` 声明固定端口，用 `reserve:` 保留端口或整段范围，用 `claim:` 登记从显式参数解析的实际端口。不同名称占用同号会导致求值失败，只有双方的全部占用声明都标记 `shared: true` 才可共享。保留段不可共享。ERB 和 `systemd` 块中均可只读查询。离线检查所有生效条目可运行 `dotm ports --host lab`。[命令行参考](./cli.md#ports)
+编写模块时，用 `port(:api, default: 8080)` 登记可覆写的默认监听，用 `fixed:` 声明固定端口，用 `reserve:` 保留端口或整段范围，用 `claim:` 登记从显式参数解析的实际端口。不同名称占用同号会导致求值失败，只有双方的全部占用声明都标记 `shared: true` 才可共享。保留段不可共享。ERB、`systemd` 和 `networks` 块中均可只读查询。离线检查所有生效条目可运行 `dotm ports --host lab`。[命令行参考](./cli.md#ports)
 
 <a id="复用配置feature-与拆分文件"></a>
 
@@ -187,7 +197,7 @@ use_module "network/sshd"
 ```ruby
 # features/git/feature.rb
 param :email, required: true
-param :signing, default: false, values: [true, false]
+param :signing, type: :bool, default: false
 
 file "~/.config/git/config", content: template("config.erb"), mode: 0o644
 ```
@@ -200,6 +210,8 @@ use_feature "git", email: "alice@example.org", signing: true
 
 - `use_feature(name, **arguments)`：启用名为 `name` 的 feature，继承当前 `target_user`，支持嵌套调用其他 feature。同一调用链上出现循环引用（A → B → A）会立即报错；不同分支复用同一 feature 完全允许。
 - `param(name, required: false, default: ..., values: ...)` 接受 Symbol 参数名，依次取调用方传入的值、`default:` 或 `nil`。缺少必填参数或传入未声明的参数时构建报错。`values:` 接受非空数组，按 Ruby 的 `eql?` 检查最终值。`values: [1]` 拒绝浮点数 `1.0`。允许 `nil` 时须将它列入白名单。
+- `type:` 支持 `:bool`、`:port`、`:integer`、`:string`，不自动转换字符串。可选参数省略且没有默认值时得到 `nil`。显式值和默认值必须符合类型，传入 `nil` 也会检查。向 `params` 写入新键不能替代 `param` 声明。
+- Ruby 会立即计算 `default:`。读取可选文件时可以写 `param(:text) { resource_text("optional.txt") }`。块与 `default:` 二选一。所有调用方都省略该参数时才会执行块，显式 `nil` 也会跳过它。
 - `param_provided?(:signing)` 在当次 feature 调用显式传参时返回 `true`，包括显式传入 `nil`。省略参数时返回 `false`，即使有默认值。查询未声明的参数或传入非 Symbol 名称时构建报错。ERB 模板和 `systemd` 块也可使用此方法。
 
 #### 通过 feature 配置 module
@@ -214,7 +226,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 - dotm 先收集所有引用，再按“解析后的 module + 主机 + 目标用户”合并参数并只展开一次。
 - 不同引用提供的参数可互补，相同值合并；参数有分歧时，host 可用自己的 `use_module` 明确裁决。
-- `param :components, merge: :set` 适合无序的字符串或 Symbol 列表。单值与相同的单项数组等价，数组去重再排序。不同集合仍需主机裁决。依赖顺序的列表请保持普通参数。
+- `param :components, merge: :set` 适合无序且类型一致的字符串、Symbol 或整数列表。例如 `param :ports, type: :port, merge: :set, default: [22]` 会逐项校验端口。单值与相同的单项数组等价，数组去重再排序。不同集合仍需主机裁决。依赖顺序的列表请保持普通参数。
 - `param :aliases, merge: :by_key, default: {}` 按映射的第一层键合并，主机只覆盖显式指定的键。请保留原键类型。例如调整 `builtin/shell` 的 Fish 集成时写 `integrations: {fzf: false}`，字符串键 `"fzf"` 无法覆盖 Symbol 键 `:fzf`。
 - `values:` 校验汇总与裁决后的最终值。任一调用方显式传入该参数时，`param_provided?` 返回 `true`。
 - 不同 module 为同一资源属性声明了不同普通值时，`dotm plan` 会报冲突，可在 host 直接用对应资源声明裁决该属性。
@@ -225,7 +237,7 @@ use_feature "git", email: "alice@example.org", signing: true
 
 用 `use_module "network/ssh"` 引用内置模块，或用 `use_module "@/network/ssh"` 选择工作区的同名模块。工作区入口可写成 `modules/network/ssh.rb` 或 `modules/network/ssh/module.rb`。构建报错和预览会显示实际逻辑路径，例如 `builtin/modules/network/ssh/module.rb:1`。
 
-`use_feature "name"` 先查工作区，再查内置。用 `use_feature "builtin/name"` 可直接引用内置 feature。
+`use_feature "name"` 先查工作区，再查内置。用 `use_feature "@/name"` 只查本地，找不到就报错。用 `use_feature "builtin/name"` 直接引用内置 feature。两处同名时，建议写明来源。
 
 | 内置 feature | 作用域与参数 |
 | --- | --- |

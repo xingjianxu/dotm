@@ -46,6 +46,8 @@ dotm builtin info <名称> [--kind module|feature] [--json] [--color auto|always
 - `--json` 输出包含 `schema_version: 1`；`list` 的条目位于 `units`，`info` 的详情位于 `unit`。
 - 找不到指定单元时返回 `1`；名称存在歧义（未指定 `--kind`）时返回 `2`。详见[退出码与 `--json` 输出](../cli.md#退出码与-json-输出)。
 
+详情中的 `params` 在声明类型时包含 `type`。`default_expr` 保留默认值表达式或惰性求值块，可用来确认端口来源。
+
 ## 使用示例
 
 ```bash

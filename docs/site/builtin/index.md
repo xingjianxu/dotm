@@ -324,7 +324,7 @@ use_module "network/sshd", ports: [22, 2222]
 
 - 裸名引用内置模块，例如 `use_module "network/ssh"`。
 - `@/` 引用工作区模块。例如 `use_module "@/network/ssh"` 检查 `modules/network/ssh.rb` 和 `modules/network/ssh/module.rb`。两个入口都存在时报错。
-- feature 的裸名优先查找本地定义，`use_feature "builtin/name"` 直接引用内置 feature。
+- feature 的裸名优先查找本地定义，`use_feature "@/name"` 只查本地，`use_feature "builtin/name"` 直接引用内置 feature。
 - 构建错误、预览、导入冲突和包清单显示实际逻辑路径，例如 `builtin/modules/network/ssh/module.rb:1`。
 
 ## 作用域与参数合并

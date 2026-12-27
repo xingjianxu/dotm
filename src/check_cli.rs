@@ -322,6 +322,7 @@ fn check_hosts(
     options: &CheckArgs,
 ) -> Vec<HostOutcome> {
     let next = AtomicUsize::new(0);
+    let batch = build::EvaluationBatch::default();
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for _ in 0..jobs.min(hosts.len()) {
@@ -330,8 +331,13 @@ fn check_hosts(
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(host) = hosts.get(index) else { break };
-                    let outcome =
-                        check_host(workspace, host, unavailable.get(host.as_str()), options);
+                    let outcome = check_host(
+                        &batch,
+                        workspace,
+                        host,
+                        unavailable.get(host.as_str()),
+                        options,
+                    );
                     results.push((index, outcome));
                 }
                 results
@@ -347,6 +353,7 @@ fn check_hosts(
 }
 
 fn check_host(
+    batch: &build::EvaluationBatch,
     workspace: &Path,
     host: &str,
     unavailable: Option<&(u8, String)>,
@@ -360,7 +367,7 @@ fn check_host(
             references: None,
         };
     }
-    let evaluation = match build::evaluate(workspace, host) {
+    let evaluation = match batch.evaluate(workspace, host) {
         Ok(evaluation) => evaluation,
         Err(error) => {
             record_build_error(&mut report, &error);

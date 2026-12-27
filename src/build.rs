@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,10 +31,15 @@ const RUBY_API: &[&str] = &[
     "src/build/validator.rb",
     "src/build/ports.rb",
     "src/build/modules.rb",
+    "src/build/queries.rb",
     "src/build/networks/address.rb",
     "src/build/networks/topology.rb",
     "src/build/networks/registry.rb",
     "src/build/networks/dsl.rb",
+    "src/build/networks/dns_dhcp.rb",
+    "src/build/networks/interfaces.rb",
+    "src/build/networks/overlays.rb",
+    "src/build/networks/firewall.rb",
     "src/build/networks/policies.rb",
     "src/build/networks/validator.rb",
     "src/build/networks/backends/networkmanager.rb",
@@ -48,6 +54,9 @@ const RUBY_API: &[&str] = &[
     "src/build/evaluation.rb",
     "src/build/systemd.rb",
     "src/build/context.rb",
+    "src/build/accounts.rb",
+    "src/build/parameters.rb",
+    "src/build/systemd_resources.rb",
     "src/disk_cli/declarations.rb",
     "src/disk_cli/layout.rb",
     "src/disk_cli/source.rb",
@@ -635,16 +644,60 @@ pub fn systemd_path_escape(path: &str) -> String {
     name
 }
 
+/// One invocation may inspect several hosts concurrently. Only the installed
+/// declarations are shared, never the Ruby process, workspace data or inputs.
+#[derive(Debug, Default)]
+pub struct EvaluationBatch {
+    runtime: OnceLock<io::Result<Runtime>>,
+}
+
+#[derive(Debug)]
+struct Runtime {
+    builtin: Option<builtin::Snapshot>,
+    api: Vec<String>,
+    digest: String,
+}
+
+impl Runtime {
+    fn load() -> io::Result<Self> {
+        let builtin = builtin::stage().map_err(|cause| {
+            io::Error::new(
+                cause.kind(),
+                format!("could not prepare built-in resources: {cause}"),
+            )
+        })?;
+        let (api, digest) = read_ruby_api()?;
+        Ok(Self {
+            builtin,
+            api,
+            digest,
+        })
+    }
+}
+
+impl EvaluationBatch {
+    pub fn evaluate(&self, workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
+        let entry = find_host_entry(workspace, host)?;
+        evaluate_entry(self, workspace, host, entry, "build", None)
+    }
+}
+
 /// Run the shipped declaration API in a fresh system Ruby process for one host.
 pub fn evaluate(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
-    let entry = find_host_entry(workspace, host)?;
-    evaluate_entry(workspace, host, entry, "build", None)
+    EvaluationBatch::default().evaluate(workspace, host)
 }
 
 /// Inspect declarations without reading ordinary companion source files.
 pub fn evaluate_for_import(workspace: &Path, host: &str) -> Result<Evaluation, BuildError> {
     let entry = find_host_entry(workspace, host)?;
-    evaluate_entry(workspace, host, entry, "import", None)
+    evaluate_entry(
+        &EvaluationBatch::default(),
+        workspace,
+        host,
+        entry,
+        "import",
+        None,
+    )
 }
 
 /// Inspect a feature that is not enabled by a source host. Its required
@@ -656,7 +709,14 @@ pub fn evaluate_feature(
     user: &str,
 ) -> Result<Evaluation, BuildError> {
     let entry = find_feature_entry(workspace, feature)?;
-    evaluate_entry(workspace, host, entry, "import", Some((feature, user)))
+    evaluate_entry(
+        &EvaluationBatch::default(),
+        workspace,
+        host,
+        entry,
+        "import",
+        Some((feature, user)),
+    )
 }
 
 pub(crate) fn evaluate_installation(
@@ -664,10 +724,18 @@ pub(crate) fn evaluate_installation(
     host: &str,
 ) -> Result<Evaluation, BuildError> {
     let entry = find_host_entry(workspace, host)?;
-    evaluate_entry(workspace, host, entry, "install", None)
+    evaluate_entry(
+        &EvaluationBatch::default(),
+        workspace,
+        host,
+        entry,
+        "install",
+        None,
+    )
 }
 
 fn evaluate_entry(
+    batch: &EvaluationBatch,
     workspace: &Path,
     host: &str,
     entry: HostEntry,
@@ -681,21 +749,17 @@ fn evaluate_entry(
         diagnostic,
         logs,
     };
-    let builtin = builtin::stage().map_err(|cause| {
-        error(
-            BuildErrorKind::Io,
-            format!("could not prepare built-in resources: {cause}"),
-            Vec::new(),
-        )
-    })?;
-    let builtin_root = builtin.as_ref().map(tempfile::TempDir::path);
-    let (ruby_api, ruby_api_sha256) = read_ruby_api()
+    let runtime = batch
+        .runtime
+        .get_or_init(Runtime::load)
+        .as_ref()
         .map_err(|cause| error(BuildErrorKind::Io, cause.to_string(), Vec::new()))?;
+    let builtin_root = runtime.builtin.as_ref().map(builtin::Snapshot::path);
     let mut ruby = ruby_command(workspace);
     // The prelude sets the source encoding. Also set Ruby's IO encoding so
     // non-ASCII workspace paths and host names work under the C locale.
     ruby.arg("--encoding=UTF-8:UTF-8");
-    for source in ruby_api {
+    for source in &runtime.api {
         ruby.arg("-e").arg(source);
     }
     ruby.args(["--", host, &entry.path, &entry.missing_alternate, mode]);
@@ -724,7 +788,7 @@ fn evaluate_entry(
                     output.stderr,
                 ));
             }
-            evaluation.inputs.ruby_api_sha256 = Some(ruby_api_sha256);
+            evaluation.inputs.ruby_api_sha256 = Some(runtime.digest.clone());
             evaluation.inputs.reusable &= !inspecting;
             evaluation.logs = output.stderr;
             Ok(*evaluation)

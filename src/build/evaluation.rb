@@ -139,9 +139,15 @@ module Dotm
       @reusable = false
     end
 
+    def host_default_user_site?(site)
+      site[:path] == @entry.path && @default_user_lines&.include?(site[:line])
+    end
+
     def feature_entry(request, activate: true)
       explicit = String === request && request.start_with?("builtin/")
+      workspace_only = String === request && request.start_with?("@/")
       name = explicit ? request.delete_prefix("builtin/") : request
+      name = request.delete_prefix("@/") if workspace_only
       unless String === name && !name.empty? && !name.include?("/") &&
           !name.include?("\0") && ![".", ".."].include?(name)
         raise EvaluationError, "invalid feature name: #{request.inspect}"
@@ -152,6 +158,9 @@ module Dotm
         resources = "features/#{name}"
         candidates = entry_paths(resources, "feature")
         local = workspace_entry(name, resources, "feature", candidates) unless explicit
+        if workspace_only && !local
+          raise EvaluationError, "no workspace feature #{request.inspect}; checked #{candidates.join(' and ')}"
+        end
         local || builtin_entry(name, resources, "feature", explicit ? request : name,
           workspace_paths: explicit ? [] : candidates)
       end
@@ -518,6 +527,7 @@ module Dotm
 
     def precollect_ports
       @port_scan_entries = {}
+      @default_user_lines = []
       precollect_host_ports(@entry.path, {})
     ensure
       @port_scan_entries = nil
@@ -535,6 +545,23 @@ module Dotm
         return
       end
       return unless ast
+
+      if path == @entry.path
+        positions = ast[1].filter_map do |statement|
+          call = statement[0] == :method_add_block ? statement[1] : statement
+          identifier, = top_level_call(call)
+          identifier[2] if identifier && identifier[1] == "default_user"
+        end
+        # Compare columns too, so a nested call on a legal call's line cannot pass.
+        each_unit_node(ast) do |node|
+          identifier = call_identifier(node)
+          next unless identifier && identifier[1] == "default_user"
+          unless positions.include?(identifier[2])
+            raise EvaluationError, "#{path}:#{identifier[2][0]}: default_user is only available at the top level of host declarations"
+          end
+        end
+        @default_user_lines = positions.map(&:first)
+      end
 
       ast[1].each do |statement|
         statement = statement[2] if statement[0] == :assign
@@ -840,11 +867,15 @@ module Dotm
       eval(tokens[(first - 1)..(last + 1)].map { |part| part[2] }.join, TOPLEVEL_BINDING)
     end
 
-    def check_unit_call(node, path, kind, allowed_modules, allowed_scope)
-      identifier = case node[0]
+    def call_identifier(node)
+      case node[0]
       when :command, :fcall, :vcall then node[1]
       when :command_call, :call then node[3] if self_receiver?(node[1])
       end
+    end
+
+    def check_unit_call(node, path, kind, allowed_modules, allowed_scope)
+      identifier = call_identifier(node)
       if Array === identifier
         if kind == "module" && identifier[1] == "use_module" && !allowed_modules.include?(identifier[2])
           raise EvaluationError, "#{path}:#{identifier[2][0]}: use_module must be a top-level call in a module entry"

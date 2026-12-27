@@ -5,6 +5,9 @@ module Dotm
         def initialize(registry, evaluation)
           @registry = registry
           @evaluation = evaluation
+          @rules = {}
+          @sites = {}
+          @snapshots = {masquerades: [], forwards: [], allow_inputs: [], port_forwards: []}
         end
 
         def compile!
@@ -22,34 +25,57 @@ module Dotm
             args[:ipv6_forward_policy] = fw.ipv6_forward_policy || (has_v6_fwd ? :drop : :unmanaged)
           end
 
-          allow_input = build_allow_inputs(fw)
-          args[:allow_input] = allow_input unless allow_input.empty?
-
+          build_allow_inputs(fw)
           if role == :gateway
-            source_nat = build_source_nat(fw)
-            args[:source_nat] = source_nat unless source_nat.empty?
-
-            forwards = build_forwards(fw, ipv6: false)
-            args[:forward] = forwards unless forwards.empty?
-
-            v6_forwards = build_forwards(fw, ipv6: true)
-            args[:ipv6_forward] = v6_forwards unless v6_forwards.empty?
-
-            port_forwards = build_port_forwards(fw)
-            args[:port_forward] = port_forwards unless port_forwards.empty?
-
+            build_source_nat(fw)
+            build_forwards(fw)
+            build_port_forwards(fw)
             mss = resolve_mss_clamp(fw)
             args[:mss_clamp] = mss unless mss.empty?
           end
 
+          args.merge!(@rules)
           args[:extra_config] = fw.extra_config unless fw.extra_config.nil?
 
           site = fw.site
           call = ModuleCall.new(site, [], nil, nil, args, [site], true)
           @evaluation.modules.add("network/nftables", nil, call)
+
+          # Report the generated call before any per-host use_module overrides.
+          @snapshots.merge(
+            role: role, input_policy: role == :host ? :drop : args[:input_policy],
+            forward_policy: args[:forward_policy], ipv6_forward_policy: args[:ipv6_forward_policy],
+            mss_clamp: args.fetch(:mss_clamp, [])
+          )
         end
 
         private
+
+        def add_rule(kind, key, rule, entry)
+          table = (@rules[kind] ||= {})
+          if table.key?(key)
+            return if table[key] == entry
+
+            previous = @registry.format_location(@sites.fetch([kind, key]))
+            hint = [:allow_input, :port_forward].include?(kind) ? "distinct positional names" : "distinct name: values"
+            raise EvaluationError, "#{@registry.format_location(rule.site)}: firewall #{kind} key #{key.inspect} conflicts with #{previous}; use #{hint}"
+          end
+
+          table[key] = entry
+          @sites[[kind, key]] = rule.site
+          details = entry.merge(name: key, site: @registry.format_location(rule.site))
+          case kind
+          when :forward, :ipv6_forward
+            @snapshots[:forwards] << details.merge(from: rule.from, to: rule.to, ipv6: rule.ipv6, auto: rule.auto, destination: rule.destination)
+          when :source_nat
+            @snapshots[:masquerades] << details.merge(from: rule.from, to: rule.to, auto: rule.auto,
+              source: rule.source, destination: entry[:destination])
+          when :allow_input
+            @snapshots[:allow_inputs] << details
+          when :port_forward
+            @snapshots[:port_forwards] << details.merge(from: rule.from)
+          end
+        end
 
         def resolve_iface(ref, egress: false)
           if Symbol === ref
@@ -60,19 +86,16 @@ module Dotm
         end
 
         def build_allow_inputs(fw)
-          result = {}
           fw.allow_inputs.each_with_index do |rule, index|
             key = rule.name || :"allow_input_#{index + 1}"
             entry = {protocol: rule.protocol, ports: rule.ports}
             entry[:interface] = resolve_iface(rule.interface) unless rule.interface.nil?
             entry[:source] = rule.source unless rule.source.nil?
-            result[key] = entry
+            add_rule(:allow_input, key, rule, entry)
           end
-          result
         end
 
         def build_source_nat(fw)
-          result = {}
           fw.masquerades.each do |rule|
             in_iface = resolve_iface(rule.from)
             out_iface, target_dest, target_subnets = resolve_nat_target(rule.to)
@@ -83,7 +106,7 @@ module Dotm
                 key = :"#{base_name}_#{idx + 1}"
                 entry = {in_interface: in_iface, out_interface: out_iface, destination: subnet}
                 entry[:source] = rule.source unless rule.source.nil?
-                result[key] = entry
+                add_rule(:source_nat, key, rule, entry)
               end
             else
               key = rule.name || :"#{rule.from}_to_#{rule.to}"
@@ -91,10 +114,9 @@ module Dotm
               entry[:source] = rule.source unless rule.source.nil?
               dest = rule.destination || target_dest
               entry[:destination] = dest unless dest.nil?
-              result[key] = entry
+              add_rule(:source_nat, key, rule, entry)
             end
           end
-          result
         end
 
         def resolve_nat_target(target)
@@ -111,9 +133,9 @@ module Dotm
           [network.interface, nil, @registry.target_subnets(target)]
         end
 
-        def build_forwards(fw, ipv6:)
-          result = {}
-          fw.forwards.select { |r| r.ipv6 == ipv6 }.each do |rule|
+        def build_forwards(fw)
+          fw.forwards.each do |rule|
+            ipv6 = rule.ipv6
             key = rule.name || (ipv6 ? :"#{rule.from}_to_#{rule.to}_v6" : :"#{rule.from}_to_#{rule.to}")
             in_iface = resolve_iface(rule.from)
             out_iface = resolve_iface(rule.to, egress: true)
@@ -123,13 +145,11 @@ module Dotm
               entry[:protocol] = rule.protocol
               entry[:ports] = rule.ports
             end
-            result[key] = entry
+            add_rule(ipv6 ? :ipv6_forward : :forward, key, rule, entry)
           end
-          result
         end
 
         def build_port_forwards(fw)
-          result = {}
           fw.port_forwards.each_with_index do |rule, index|
             key = rule.name || :"port_forward_#{index + 1}"
             entry = {
@@ -140,9 +160,8 @@ module Dotm
             }
             entry[:to_port] = rule.to_port unless rule.to_port.nil?
             entry[:destination] = rule.destination unless rule.destination.nil?
-            result[key] = entry
+            add_rule(:port_forward, key, rule, entry)
           end
-          result
         end
 
         def resolve_mss_clamp(fw)
