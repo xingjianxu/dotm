@@ -5,6 +5,7 @@ repository=xingjianxu/dotm
 download_base="https://github.com/$repository/releases/download"
 release_api="https://api.github.com/repos/$repository/releases"
 index_ref=refs/heads/install-release-index
+pages_ref=refs/heads/gh-pages
 index_name=dotm-install-channel.json
 formal_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -89,7 +90,7 @@ extract_legacy_manifest() {
 resolve_index() {
     local selector=$1 tag="$1" endpoint url
     if [[ "$selector" == latest ]]; then
-        url="https://raw.githubusercontent.com/$repository/install-release-index/$index_name"
+        url="https://xingjianxu.github.io/dotm/$index_name"
     else
         endpoint="$release_api/tags/$selector"
         [[ "$selector" != stable ]] || endpoint="$release_api/latest"
@@ -179,6 +180,7 @@ publish_stable() {
 
 advance_latest() {
     local remote=$1 index=$2 data candidate master old current_data current next tree blob attempt observed
+    local pages_tree pages_next updated
     require_tool git
     cp -- "$index" "$scratch/candidate"
     data=$(verify_index latest "$scratch/candidate") || return 1
@@ -192,10 +194,9 @@ advance_latest() {
     tree=$(printf '100644 blob %s\t%s\n' "$blob" "$index_name" | git mktree)
 
     for attempt in {1..5}; do
-        observed=$(git ls-remote --refs -- "$remote" "$index_ref") || die 'cannot read remote channel ref'
-        old=
-        local parents=()
-        if [[ -n "$observed" ]]; then
+        observed=$(git ls-remote --refs -- "$remote" "$index_ref" "$pages_ref") || die 'cannot read remote channel refs'
+        local parents=() pages_parents=()
+        if [[ "$observed" == *"$index_ref"* ]]; then
             git fetch --no-tags --no-write-fetch-head -- "$remote" "$index_ref:$ref_prefix/index"
             old=$(git rev-parse "$ref_prefix/index")
             git show "$old:$index_name" >"$scratch/current-raw" || die 'published channel ref lacks its index'
@@ -211,11 +212,23 @@ advance_latest() {
         fi
         next=$(git -c user.name='dotm release' -c user.email='dotm-release@users.noreply.github.com' \
             commit-tree "$tree" "${parents[@]}" -m "Publish Arch package for $candidate")
-        if git push -- "$remote" "$next:$index_ref"; then
+        # Replace only the channel file, keeping the deployed site intact.
+        if [[ "$observed" == *"$pages_ref"* ]]; then
+            git fetch --no-tags --no-write-fetch-head -- "$remote" "$pages_ref:$ref_prefix/pages"
+            pages_parents=(-p "$ref_prefix/pages")
+            GIT_INDEX_FILE="$scratch/pages" git read-tree "$ref_prefix/pages"
+        else
+            GIT_INDEX_FILE="$scratch/pages" git read-tree --empty
+        fi
+        GIT_INDEX_FILE="$scratch/pages" git update-index --add --cacheinfo "100644,$blob,$index_name"
+        pages_tree=$(GIT_INDEX_FILE="$scratch/pages" git write-tree)
+        pages_next=$(git -c user.name='dotm release' -c user.email='dotm-release@users.noreply.github.com' \
+            commit-tree "$pages_tree" "${pages_parents[@]}" -m "Publish latest index for $candidate")
+        if git push --atomic -- "$remote" "$next:$index_ref" "$pages_next:$pages_ref"; then
             return 0
         fi
-        observed=$(git ls-remote --refs -- "$remote" "$index_ref") || die 'cannot recheck remote channel ref'
-        [[ "${observed%%$'\t'*}" != "$old" ]] || die 'failed to update remote channel ref'
+        updated=$(git ls-remote --refs -- "$remote" "$index_ref" "$pages_ref") || die 'cannot recheck remote channel refs'
+        [[ "$updated" != "$observed" ]] || die 'failed to update remote channel refs'
         printf 'dotm release: channel changed during update (attempt %s), retrying\n' "$attempt" >&2
     done
     die 'could not advance latest after concurrent updates'
@@ -225,6 +238,7 @@ cleanup() {
     if [[ -n "${ref_prefix:-}" ]]; then
         git update-ref -d "$ref_prefix/master"
         git update-ref -d "$ref_prefix/index"
+        git update-ref -d "$ref_prefix/pages"
     fi
     rm -rf -- "$scratch"
 }

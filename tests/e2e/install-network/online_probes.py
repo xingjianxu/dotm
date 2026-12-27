@@ -22,10 +22,7 @@ from pty_run import run as run_pty
 DOTM = Path(sys.argv[1]).resolve(strict=True)
 REPOSITORY = "https://github.com/xingjianxu/dotm"
 RELEASE_API = "https://api.github.com/repos/xingjianxu/dotm"
-LATEST_INDEX = (
-    "https://raw.githubusercontent.com/xingjianxu/dotm/"
-    "install-release-index/dotm-install-channel.json"
-)
+LATEST_INDEX = "https://xingjianxu.github.io/dotm/dotm-install-channel.json"
 TUNA_MIRROR = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
 TUNA_CORE_DB = "https://mirrors.tuna.tsinghua.edu.cn/archlinux/core/os/x86_64/core.db"
 CORE_DB = "/core/os/x86_64/core.db"

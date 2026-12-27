@@ -186,7 +186,7 @@ if jq -e '.isDraft' "$staging/release.json" >/dev/null; then
 fi
 
 if [[ "$selector" == latest ]]; then
-    printf '==> Advancing install-release-index\n'
+    printf '==> Publishing latest index to gh-pages and install-release-index\n'
     bash "$checkout/scripts/release/channel.sh" advance-latest origin "$staging/$index"
 fi
 

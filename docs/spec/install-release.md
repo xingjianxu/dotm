@@ -16,7 +16,7 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 
 | 选择 | 版本来源 | 校验约束 |
 | --- | --- | --- |
-| `latest` | `install-release-index` 分支指向的最新通过本地检查并发布的 `master` 提交。包位于 `arch-master-<完整 Git SHA>` 预发布。 | `tag` 为 `arch-master-<git_sha>`，`version` 符合 `.r<提交数>.g<前 12 位 SHA>`，`url` 指向对应 Release 资产。 |
+| `latest` | 从 [GitHub Pages 发行索引](https://xingjianxu.github.io/dotm/dotm-install-channel.json) 获取最新通过本地检查并发布的 `master` 提交。包位于 `arch-master-<完整 Git SHA>` 预发布。 | `tag` 为 `arch-master-<git_sha>`，`version` 符合 `.r<提交数>.g<前 12 位 SHA>`，`url` 指向对应 Release 资产。 |
 | `stable` | GitHub 标为最新的正式 Release。发布脚本按 `X.Y.Z` 数值顺序推进该标记。先固定正式标签，再读该标签的索引。 | `tag` 为 `v<version>`，`url` 指向对应 Release 资产。 |
 | `vX.Y.Z` | 指定标签的正式 Release。`X`、`Y`、`Z` 是非负整数，采用规范十进制写法。 | 与 `stable` 相同，并要求标签等于指定值。 |
 
@@ -42,7 +42,7 @@ Arch 构建固定使用 `/usr/share/dotm/` 作为资源根。普通 Cargo 开发
 
 ## 本机更新
 
-`dotm update` 在已安装 dotm 的 Arch Linux x86_64 主机上调用包内的 `scripts/release/channel.sh install-latest`，无需加载 dotm 工作区或设置。脚本使用 `curl` 和 `jq` 解析并校验官方 GitHub `latest` 清单一次，再通过 `pacman -Q dotm` 查询本机包版本。如果本机版本和清单中的 `version-pkgrel` 一致，命令提示已是最新版本并成功退出，只下载发行索引，无需提权。
+`dotm update` 在已安装 dotm 的 Arch Linux x86_64 主机上调用包内的 `scripts/release/channel.sh install-latest`，无需加载 dotm 工作区或设置。脚本使用 `curl` 和 `jq` 解析并校验 GitHub Pages 上的 `latest` 清单一次，再通过 `pacman -Q dotm` 查询本机包版本。如果本机版本和清单中的 `version-pkgrel` 一致，命令提示已是最新版本并成功退出，只下载发行索引，无需提权。
 
 版本不同时或无法查询本机版本时，脚本通过 HTTPS 下载清单指定的包到私有临时目录，使用同一份清单验证 SHA-256，再执行 `/usr/bin/pacman -U --needed -- <包路径>`。普通用户只在安装阶段通过 `/usr/bin/sudo` 提权。pacman 保留本机配置和确认交互，并可在事务阶段跳过同一版本。索引和包的下载均限定超时和文件大小。下载、校验或安装失败时命令以非零状态退出，临时目录随命令结束清理。
 
@@ -71,4 +71,5 @@ scripts/release/channel.sh verify latest dotm-install-channel.json \
 - 脚本在独立克隆的临时检出目录先运行 `scripts/check.sh --skip-docs`（Ruby 3.4.x 环境），再在固定摘要的 Arch 容器（`podman` 或 `docker`）内以非 root 账号和现有 `PKGBUILD` 调用 `build-arch.sh build SOURCE_REF OUTPUT_DIR` 构建锁定依赖。随后以容器内 root 在全新无 `dotm` 状态环境中调用 `build-arch.sh smoke PACKAGE MANIFEST`，核对 pacman 包版本、`dotm --version` 中的 Cargo 版本、清单完整 `git_sha`、资源内容与 pacman 归属、系统组、tmpfiles 路径、文件权限和已初始化的空 SQLite 数据库。
 - 校验通过后，将 `manifest.json` 原样作为 `dotm-install-channel.json`：先创建草稿 Release 并上传包和索引，再从 GitHub 回拉两份资产并重新运行 `channel.sh verify` 核对 `git_sha` 与包 SHA-256。重跑时会复核已经公开的文件，草稿则可覆盖重传。
 - 正式版在回拉校验通过后执行 `channel.sh publish-stable TAG`。它读取 GitHub 的全部公开正式版并逐段比较版本号：首个正式版本或高于所有现有正式版本的草稿公开时设置 GitHub Latest；较旧标签照常公开，现有 Latest 保持原版本。
-- `master` 包在公开预发行资产后执行 `channel.sh advance-latest origin INDEX`。它读取并校验旧索引（首次从旧版 `{"manifest", "bundle"}` 外壳切换时自动解包前序 `git_sha`），要求候选位于 `master` 上且是当前已发布提交的后继。同一提交或更旧祖先保持原索引，分叉停止。通过 `install-release-index` 分支的一次 Git 快进提交原子切换索引。并发推送冲突时重新读取并验证当前索引后重试。
+- `master` 包在公开预发行资产后执行 `channel.sh advance-latest origin INDEX`。它读取并校验旧索引（首次从旧版 `{"manifest", "bundle"}` 外壳切换时自动解包前序 `git_sha`），要求候选位于 `master` 上且是当前已发布提交的后继。同一提交或更旧祖先保持原索引，分叉停止。通过 `git push --atomic` 同时快进 `gh-pages` 和供旧客户端使用的 `install-release-index`，两处分发同一份清单。并发推送冲突时重新读取站点和索引，验证后重试。
+- 发布索引只替换 `gh-pages` 根目录的 `dotm-install-channel.json`。发布文档时，`scripts/release/deploy-docs.sh` 保留远端的这份文件，拒绝文档构建产物占用同名路径。更新和安装预检都直接请求 Pages 地址，失败时不回退到 GitHub Raw。
