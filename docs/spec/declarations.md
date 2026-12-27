@@ -124,7 +124,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 - **导出规则**：`output` 仅在 module 求值上下文内可用，在主机入口或 `feature` 中调用报错。名称为匹配 `\A[a-z][a-z0-9_]{0,63}\z` 的小写 Symbol，同一模块实例内禁止重复导出同名键。导出值会执行深拷贝快照，仅允许普通不可变数据（`String`、`Symbol`、`Integer`、有限 `Float`、`true`/`false`/`nil` 及无环 `Array`/`Hash`），禁止导出 `secret(...)` 等不透明敏感内容、`default`/`force` 修饰器或 `module_output` 引用。
 - **引用规则**：`module_output(module_name, key, user: nil)` 在调用处捕获位置并即时校验模块名、键名与作用域：目标为 `scope :system` 模块时自动指向主机唯一系统实例（显式传非 `nil` 的 `user:` 会报错）；目标为 `scope :user` 模块时取显式 `user:` 或当前 `target_user`（两者皆空时报错）。返回值是不可变引用占位对象，支持嵌套在 `Array`/`Hash` 中及经 `use_feature` 透传给 `use_module`，但**禁止**用作 `Hash` 键、字符串插值/拼接、或直接传入 `file`/`systemd`/ERB 模板/`json_content`。
-- **调度与合并**：发起端按静态调用边（父 → 子）和输出依赖边（生产者 → 消费者）做动态就绪拓扑排序，与 `use_module` 书写顺序无关。进入消费者模块前，所有活跃调用参数中的 `module_output` 会先解包为生产者导出的真实值，再执行参数合并、冲突裁决、`merge: :set` / `merge: :by_key` 及 `values:` 校验。字面值与引用解包后相等时可正常合并。
+- **调度与合并**：发起端按静态调用边（父 → 子）和输出依赖边（生产者 → 消费者）做动态就绪拓扑排序，与 `use_module` 书写顺序无关。所有静态调用方完成后再收集该实例的输出依赖，同一生产者只计一次。并列就绪时沿用静态依赖图的逆后序优先级。混合环逐边标注用户、引用位置和输出名或模块调用。进入消费者模块前，所有活跃调用参数中的 `module_output` 会先解包为生产者导出的真实值，再执行参数合并、冲突裁决、`merge: :set` / `merge: :by_key` 及 `values:` 校验。字面值与引用解包后相等时可正常合并。
 - **错误与缓存**：生产者未启用、未导出指定键、自引用或跨调用/输出混合成环均在构建期报错并给出位置。全流程纯内存计算，保持 `inputs.reusable == true` 且目标端配置包格式不变。
 
 <a id="core-dsl-helpers"></a>

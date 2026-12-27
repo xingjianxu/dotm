@@ -215,7 +215,7 @@ fn run_build(options: HostReportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
         Err(error) => return report_command_error(error.exit_code(), &error, json, ctx.color),
     };
     let cache = match Cache::from_environment() {
-        Ok(cache) => cache,
+        Ok(cache) => cache.for_batch(),
         Err(error) => return report_command_error(1, &error, json, ctx.color),
     };
     let ui = Output::new(ctx.color, false).with_icons(ctx.icons);

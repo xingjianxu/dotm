@@ -119,8 +119,9 @@ fn run_list(target: HostSelectorArgs, json: bool, ctx: &RuntimeContext) -> io::R
     match setup() {
         Ok((root, _reader, hosts)) => {
             let mut printed_host = false;
+            let batch = build::EvaluationBatch::default();
             for host in hosts {
-                let outcome = match build::evaluate(&root, &host) {
+                let outcome = match batch.evaluate(&root, &host) {
                     Ok(evaluation) => {
                         stderr.write_all(&evaluation.logs)?;
                         HostReport {

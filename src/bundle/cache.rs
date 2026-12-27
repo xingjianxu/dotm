@@ -53,6 +53,7 @@ pub struct BuiltBundle {
 #[derive(Debug)]
 pub struct Cache {
     root: PathBuf,
+    batch: Option<build::EvaluationBatch>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -76,7 +77,14 @@ struct IndexEntry {
 
 impl Cache {
     pub fn at(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, batch: None }
+    }
+
+    /// Share installed resources for this command's cache misses only. A cache
+    /// hit still skips staging, and publication still rechecks live inputs.
+    pub fn for_batch(mut self) -> Self {
+        self.batch = Some(build::EvaluationBatch::default());
+        self
     }
 
     pub fn from_environment() -> io::Result<Self> {
@@ -154,7 +162,11 @@ impl Cache {
             }
         }
 
-        let evaluation = build::evaluate(&workspace, host).map_err(BundleError::Build)?;
+        let evaluation = match &self.batch {
+            Some(batch) => batch.evaluate(&workspace, host),
+            None => build::evaluate(&workspace, host),
+        }
+        .map_err(BundleError::Build)?;
         let EncodedBundle {
             manifest,
             bytes,

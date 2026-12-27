@@ -78,7 +78,9 @@ pub(super) fn run(
             )));
         }
         let addresses = ssh::addresses(&root, stderr)?;
-        let cache = Cache::from_environment().map_err(dotm::config::Error::Io)?;
+        let cache = Cache::from_environment()
+            .map_err(dotm::config::Error::Io)?
+            .for_batch();
         Ok((root, addresses, cache, settings.user.jobs()))
     });
     let err_color = if options.json {

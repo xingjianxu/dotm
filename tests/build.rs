@@ -2254,3 +2254,69 @@ end
     assert_eq!(data.fslabel.as_deref(), Some("项目数据"));
     assert_eq!(data.mounts[0].path.as_deref(), Some("/项目 数据"));
 }
+
+#[test]
+fn shared_runtime_keeps_per_host_processes_and_independent_input_checks() {
+    let workspace = TempDir::new().unwrap();
+    let root = workspace.path();
+    for name in ["alice", "bob"] {
+        put(
+            root,
+            &format!("hosts/{name}.rb"),
+            format!(
+                r#"
+raise if defined?($already_ran)
+$already_ran = true
+raise unless host_id == "{name}"
+use_module "network/sshd"
+packages resource_text("choice")
+"#
+            ),
+        );
+        put(root, &format!("hosts/{name}/choice"), name);
+    }
+    let batch = dotm::build::EvaluationBatch::default();
+    let (alice, bob) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| batch.evaluate(root, "alice").unwrap());
+        let second = scope.spawn(|| batch.evaluate(root, "bob").unwrap());
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert!(alice.inputs.reusable && bob.inputs.reusable);
+    assert!(alice.inputs.matches_workspace(root));
+    assert!(bob.inputs.matches_workspace(root));
+    put(root, "hosts/alice/choice", "changed");
+    assert!(!alice.inputs.matches_workspace(root));
+    assert!(bob.inputs.matches_workspace(root));
+    let changed = batch.evaluate(root, "alice").unwrap();
+    assert!(changed.inputs.matches_workspace(root));
+    assert!(
+        changed
+            .declarations
+            .iter()
+            .any(|d| d.kind == "packages" && d.arguments[0] == "changed")
+    );
+}
+
+#[test]
+fn staging_the_catalog_leaves_descriptors_for_ruby() {
+    let root = workspace::new();
+    workspace::host(root.path(), "use_module 'network/sshd'");
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            r#"ulimit -n 40 && exec "$1" check --build --host lab"#,
+            "check",
+            env!("CARGO_BIN_EXE_dotm"),
+        ])
+        .current_dir(root.path())
+        .env("HOME", root.path())
+        .env_remove("DOTM_WORKSPACE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

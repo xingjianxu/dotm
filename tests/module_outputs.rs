@@ -401,7 +401,13 @@ use_module "@/b", val: module_output("@/a", :val)
                 "scope :system\nparam :val, required: true\noutput :val, params[:val]\n",
             ),
         ],
-        &["module dependency cycle"],
+        &[
+            "module dependency cycle",
+            "hosts/lab.rb:1",
+            "hosts/lab.rb:2",
+            "module_output(\"a\", :val)",
+            "module_output(\"b\", :val)",
+        ],
     );
     rejects(
         r##"use_module "@/producer"
@@ -518,4 +524,55 @@ fn builtin_info_reports_pppoe_module_outputs() {
         String::from_utf8_lossy(&text.stderr)
     );
     assert!(String::from_utf8_lossy(&text.stdout).contains("dns_resolv_file"));
+}
+
+#[test]
+fn mixed_cycles_report_caller_and_output_sites_per_user() {
+    rejects(
+        r#"for_user "alice" do
+  use_module "@/parent", value: module_output("@/child", :listener)
+end"#,
+        &[
+            ("modules/parent.rb", "param :value\nuse_module '@/child'"),
+            ("modules/child.rb", "output :listener, 2222"),
+        ],
+        &[
+            "module dependency cycle",
+            "hosts/lab.rb:2",
+            "modules/parent.rb:2",
+            ":listener",
+            "target user \"alice\"",
+        ],
+    );
+}
+
+#[test]
+fn scheduler_rechecks_priority_after_all_static_and_output_dependencies_arrive() {
+    let root = fixture(
+        r#"use_module "@/a"
+use_module "@/m"
+use_module "@/y"
+use_module "@/z", items: [module_output("@/m", :n), module_output("@/m", :n)]"#,
+        &[
+            ("modules/a.rb", "packages 'a'"),
+            ("modules/m.rb", "output :n, 42\npackages 'm'"),
+            (
+                "modules/y.rb",
+                "packages 'y'\nuse_module '@/z', other: module_output('@/m', :n)",
+            ),
+            (
+                "modules/z.rb",
+                "param :items\nparam :other\nraise unless params[:items] == [42, 42] && params[:other] == 42\npackages 'z'",
+            ),
+        ],
+    );
+    let result = evaluate(&root);
+    let order: Vec<_> = result["declarations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["kind"] == "packages")
+        .map(|d| d["arguments"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["y", "m", "z", "a"]);
 }

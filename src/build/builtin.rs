@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -38,10 +39,46 @@ pub(super) fn check_assets() -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn stage() -> io::Result<Option<TempDir>> {
+/// Only the batch owns the snapshot. Restore write access for TempDir cleanup.
+#[derive(Debug)]
+pub(super) struct Snapshot(TempDir);
+
+impl Snapshot {
+    pub(super) fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+// Pin only ancestors during traversal. Holding every directory open for the
+// entire batch can exhaust the descriptors needed to start parallel Ruby jobs.
+fn directory_permissions(path: &Path, mode: u32) -> io::Result<()> {
+    let dir = File::options()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(path)?;
+    dir.set_permissions(Permissions::from_mode(mode))?;
+    for child in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
+        let child = child?;
+        if child.file_type()?.is_dir() {
+            directory_permissions(&child.path(), mode)?;
+        }
+    }
+    Ok(())
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = directory_permissions(self.path(), 0o700);
+    }
+}
+
+pub(super) fn stage() -> io::Result<Option<Snapshot>> {
     let source = resources::root();
     require_directory(&source.join("builtin"))?;
-    let root = tempfile::Builder::new().prefix("dotm-builtin-").tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("dotm-builtin-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()?;
     let mut index = BTreeMap::new();
     for (collection, filename) in COLLECTIONS {
         let collection = Path::new(collection);
@@ -55,8 +92,12 @@ pub(super) fn stage() -> io::Result<Option<TempDir>> {
     if index.is_empty() {
         return Ok(None);
     }
-    serde_json::to_writer(File::create(root.path().join("index.json"))?, &index)?;
-    Ok(Some(root))
+    let file = File::create(root.path().join("index.json"))?;
+    serde_json::to_writer(&file, &index)?;
+    file.set_permissions(Permissions::from_mode(0o400))?;
+    let snapshot = Snapshot(root);
+    directory_permissions(snapshot.path(), 0o500)?;
+    Ok(Some(snapshot))
 }
 
 fn definitions(source: &Path, dir: &Path, filename: &str) -> io::Result<Vec<PathBuf>> {
@@ -211,7 +252,7 @@ fn collect(
         if let Some(stage) = stage {
             let dest = stage.join(relative);
             fs::write(&dest, &bytes)?;
-            let mode = if executable { 0o700 } else { 0o600 };
+            let mode = if executable { 0o500 } else { 0o400 };
             fs::set_permissions(dest, Permissions::from_mode(mode))?;
         }
     } else if kind.is_symlink() {
@@ -228,4 +269,26 @@ fn collect(
         )));
     }
     Ok(())
+}
+
+#[test]
+fn snapshot_is_read_only_until_cleanup() {
+    let root = {
+        let snapshot = stage().unwrap().unwrap();
+        let root = snapshot.path();
+        for relative in [
+            "",
+            "index.json",
+            "builtin/modules/network/sshd",
+            "builtin/modules/network/sshd/module.rb",
+        ] {
+            let mode = fs::metadata(root.join(relative))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o222, 0, "{relative}");
+        }
+        root.to_owned()
+    };
+    assert!(!root.exists());
 }
