@@ -132,7 +132,7 @@ ip -n nft-wan -6 route add 2001:db8:1::/64 via 2001:db8:2::1
 nft add table inet nft_test_external
 nft add chain inet nft_test_external sentinel
 systemd-run --quiet --unit=dotm-nft-test-host python /var/tmp/dotm-nft-test/server.py 18080 18081 18082
-systemd-run --quiet --unit=dotm-nft-test-lan ip netns exec nft-lan python /var/tmp/dotm-nft-test/server.py 18100
+systemd-run --quiet --unit=dotm-nft-test-lan ip netns exec nft-lan python /var/tmp/dotm-nft-test/server.py 18100 18101
 systemd-run --quiet --unit=dotm-nft-test-guest ip netns exec nft-guest python /var/tmp/dotm-nft-test/server.py 18100
 systemd-run --quiet --unit=dotm-nft-test-wan ip netns exec nft-wan python /var/tmp/dotm-nft-test/server.py 18100
 systemd-run --quiet --unit=dotm-nft-test-edge ip netns exec nft-edge python /var/tmp/dotm-nft-test/server.py 18100
@@ -221,6 +221,41 @@ probe 0 routed-lan-to-guest nft-lan 10.201.2.2 18100 10.201.0.2
 probe 0 routed-guest-to-lan nft-guest 10.201.0.2 18100 10.201.2.2
 probe 0 routed-lan-to-wan nft-lan 198.18.0.2 18100 10.201.0.2
 probe 0 routed-wan-to-lan nft-wan 10.201.0.2 18100 198.18.0.2
+
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway, forward_policy: :drop,
+  ipv6_forward_policy: :accept,
+  extra_config: 'add rule inet dotm_filter ipv6_forward_extra tcp dport 18101 drop'
+RUBY
+apply ipv6-accept
+record 0 ipv6-accept-chain root_b 'nft list chain inet dotm_filter ipv6_forward'
+probe 0 ipv6-accept-out nft-lan 2001:db8:2::2 18100 2001:db8:1::2
+probe 0 ipv6-accept-in nft-wan 2001:db8:1::2 18100 2001:db8:2::2
+probe 1 ipv6-extra-drop nft-wan 2001:db8:1::2 18101
+probe 1 ipv6-accept-keeps-ipv4-drop nft-wan 10.201.0.2 18100
+check_idempotent ipv6-accept-idempotent
+
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway, ipv6_forward_policy: :drop,
+  ipv6_forward: { out: { in_interface: "ln-dotm", out_interface: "wn-dotm" } },
+  extra_config: 'add rule inet dotm_filter ipv6_forward_extra tcp dport 18101 accept'
+RUBY
+apply ipv6-drop
+probe 0 ipv6-whitelist-out nft-lan 2001:db8:2::2 18100 2001:db8:1::2
+probe 1 ipv6-drop-in nft-wan 2001:db8:1::2 18100
+probe 0 ipv6-extra-accept nft-wan 2001:db8:1::2 18101 2001:db8:2::2
+probe 0 ipv6-drop-keeps-ipv4-accept nft-wan 10.201.0.2 18100 198.18.0.2
+
+write_host <<'RUBY'
+use_feature "routing"
+use_module "network/nftables", role: :gateway, ipv6_forward_policy: :unmanaged
+RUBY
+apply ipv6-unmanaged
+record 1 ipv6-no-chain root_b 'nft list chain inet dotm_filter ipv6_forward'
+record 1 ipv6-no-extra-chain root_b 'nft list chain inet dotm_filter ipv6_forward_extra'
+probe 0 ipv6-unmanaged-in nft-wan 2001:db8:1::2 18100 2001:db8:2::2
 
 record 0 external-forward-drop root_b 'bash -s' <<'GUEST'
 nft -f - <<'NFT'

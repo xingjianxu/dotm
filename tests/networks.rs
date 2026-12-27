@@ -990,6 +990,55 @@ end
 }
 
 #[test]
+fn ipv6_accept_skips_only_the_implicit_internet_via_whitelist() {
+    let host = r#"
+networks do
+  lan :lan, interface: "lan0" do
+    address "192.168.10.1/24"
+    internet_via :isp, ipv6: true
+  end
+  wan :isp, interface: "wan0" do
+    ipv4 :dhcp
+  end
+  firewall do
+    ipv6_forward_policy :accept
+    extra_config "add rule inet dotm_filter ipv6_forward_extra counter"
+  end
+end
+"#;
+    let nft = file_text(&evaluate(&fixture(host, &[])), "/etc/nftables.conf");
+    assert!(
+        nft.contains("meta nfproto ipv6 jump ipv6_forward_extra"),
+        "{nft}"
+    );
+    assert!(nft.contains("add rule inet dotm_filter ipv6_forward_extra counter"));
+    assert!(!nft.contains("meta nfproto ipv6 drop"));
+    assert!(!nft.contains("meta nfproto ipv6 iifname"));
+    assert!(nft.contains("masquerade") && nft.contains("meta nfproto ipv4 drop"));
+
+    for policy in [":accept", ":unmanaged"] {
+        rejects(
+            &host.replace(
+                "ipv6_forward_policy :accept",
+                &format!("ipv6_forward_policy {policy}\n    forward :lan, to: :isp, ipv6: true"),
+            ),
+            &[],
+            &["firewall ipv6 forward requires ipv6_forward_policy: :drop"],
+        );
+    }
+    rejects(
+        "networks { firewall { ipv6_forward_policy :allow } }",
+        &[],
+        &["ipv6_forward_policy must be :accept, :drop or :unmanaged"],
+    );
+    rejects(
+        "networks { firewall { role :host; ipv6_forward_policy :accept } }",
+        &[],
+        &["ipv6_forward_policy requires role :gateway"],
+    );
+}
+
+#[test]
 fn explicit_policy_authorization_and_host_nftables_override() {
     // Declaring lan/wan without firewall or internet_via does NOT enable nftables forwarding.
     let minimal = fixture(

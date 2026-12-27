@@ -37,8 +37,9 @@
 
 - 遵循显式策略授权原则：仅声明接口不会隐式放通跨网转发。
 - `firewall` 支持 `role`、`input_policy`、`forward_policy`、`ipv6_forward_policy`、`masquerade`、`forward`（IPv4/IPv6）、`allow_input`、`port_forward`、`mss_clamp` 与 `extra_config`。
+- 网关的 `forward_policy` 与 `ipv6_forward_policy` 分别选择 `:accept`、`:drop` 或 `:unmanaged`，执行顺序见 [nftables 转发策略](network/nftables.md#ipv4-与-ipv6-转发策略)。显式 `forward` 仅可搭配对应地址族的 `:drop`。省略 IPv6 策略时，有 IPv6 转发规则则推导为 `:drop`，否则为 `:unmanaged`。显式 `role :host` 不允许设置 `ipv6_forward_policy`。
 - `masquerade` 自动按目标解析：普通/PPPoE 出口 → `out_interface`；`endpoint` → 物理承载口 + `destination: ip`；EasyTier（直连 + `remote_subnet`）→ 稳定命名的多条 `source_nat`。
-- `lan` 块内 `internet_via :target` 自动展开 IPv4 `masquerade`、PPPoE `mss_clamp`、未显式指定时的默认 DNS 上游，以及启用 IPv6/RA/PD 时的 IPv6 `forward`。
+- `lan` 块内 `internet_via :target` 自动展开 IPv4 `masquerade`、PPPoE `mss_clamp`、未显式指定时的默认 DNS 上游，以及启用 IPv6/RA/PD 时的 IPv6 `forward`。显式设置 `ipv6_forward_policy :accept` 时跳过这条自动白名单，保留其他展开结果。
 - `proxy :dae` 默认对接内置 `network/dae`（`direct.cidrs` / `proxy.cidrs`、`dns :local`、自动补充 LAN `sysctl`），主机侧可补充 `node_secrets` / `subscription_secrets`；也支持 `proxy :custom, module: "@/..."` 与 `backend "@/..."` 扩展自定义工作区模块。
 
 ## `dotm networks` CLI 与脱敏红线

@@ -41,6 +41,9 @@ module Dotm
             @registry.dns.upstream_site = site
           end
 
+          # An explicit accept policy needs no implicit IPv6 whitelist entry.
+          next if fw.ipv6_forward_policy == :accept
+
           # Enable IPv6 forwarding only when this LAN explicitly enables IPv6 (ra/PD/opt-in).
           wants_ipv6 = if !lan.internet_via_ipv6.nil?
             lan.internet_via_ipv6

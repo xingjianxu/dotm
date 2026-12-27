@@ -46,6 +46,23 @@ end
 
 当共享配置来自 feature 时，主机可以调用 `use_module "network/ddns-go"`，在 `updates:` 中用 `home:` 替换整条配置，或用 `updates: {home: nil}` 撤回这条更新。
 
+## IPv6 转发
+
+上面的家庭路由器示例通过 `internet_via` 生成从 LAN 到拨号接口的 IPv6 白名单。省略策略时，有 IPv6 转发规则就使用 `:drop`，否则使用 `:unmanaged`。
+
+如果希望所有可路由接口间都能双向发起 IPv6 连接，可在 `networks` 中声明以下策略。
+
+```ruby
+networks do
+  firewall do
+    ipv6_forward_policy :accept
+  end
+end
+```
+
+> [!WARNING]
+> 这会跳过 `internet_via` 自动生成的 IPv6 白名单。路由可达且其他防火墙允许时，公网也能主动访问内网设备。仅需公开个别服务时，保留 `:drop` 并按目标地址、协议和端口放行。详见 [nftables 网关示例](./builtin/modules/network/nftables.md)。
+
 ## `net()` 查询
 
 在 `networks` 块外（以及 ERB 模板中）通过 `net(:lan)` 查询已声明网络与端点：

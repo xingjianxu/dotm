@@ -5,7 +5,7 @@ param :package, default: "nftables", values: ["nftables", nil]
 param :loader, default: :systemd, values: [:systemd, :external]
 param :input_policy, default: :unmanaged, values: [:unmanaged, :drop]
 param :forward_policy, default: :accept, values: [:accept, :drop, :unmanaged]
-param :ipv6_forward_policy, default: :unmanaged, values: [:unmanaged, :drop]
+param :ipv6_forward_policy, default: :unmanaged, values: [:accept, :drop, :unmanaged]
 param :allow_input, merge: :by_key, default: {}
 param :forward, merge: :by_key, default: {}
 param :ipv6_forward, merge: :by_key, default: {}
@@ -25,6 +25,7 @@ end
 filter_input = !gateway || params[:input_policy] == :drop
 filter_forward = gateway && params[:forward_policy] != :unmanaged
 restrict_forward = gateway && params[:forward_policy] == :drop
+filter_ipv6_forward = gateway && params[:ipv6_forward_policy] != :unmanaged
 restrict_ipv6_forward = gateway && params[:ipv6_forward_policy] == :drop
 
 entries = lambda do |name|
@@ -283,6 +284,7 @@ extra = validate.extra_lines(params[:extra_config])
 allowed_chains = []
 allowed_chains << "inet dotm_filter input_extra" if filter_input
 allowed_chains << "inet dotm_filter forward_extra" if filter_forward
+allowed_chains << "inet dotm_filter ipv6_forward_extra" if filter_ipv6_forward
 allowed_chains.concat(["ip dotm_nat prerouting_extra", "ip dotm_nat postrouting_extra"]) if gateway
 extra.each do |line|
   directive = line.strip
@@ -307,7 +309,7 @@ chain = lambda do |name, hook, extension, rules|
   lines << "  }"
 end
 
-if filter_input || filter_forward || restrict_ipv6_forward || !mss_clamp.empty?
+if filter_input || filter_forward || filter_ipv6_forward || !mss_clamp.empty?
   lines << "table inet dotm_filter {"
   unless mss_clamp.empty?
     lines << "  chain forward_mangle {"
@@ -329,25 +331,19 @@ if filter_input || filter_forward || restrict_ipv6_forward || !mss_clamp.empty?
       "jump input_extra"
     ])
   end
-  if filter_forward
+  forward_chain = lambda do |name, family, whitelist, restrict|
+    match = "meta nfproto #{family}"
     rules = [
-      "meta nfproto ipv4 ct state invalid drop",
-      "meta nfproto ipv4 ct state { established, related } accept",
-      *forward.uniq,
-      "meta nfproto ipv4 jump forward_extra"
+      "#{match} ct state invalid drop",
+      "#{match} ct state { established, related } accept",
+      *whitelist,
+      "#{match} jump #{name}_extra"
     ]
-    rules << "meta nfproto ipv4 drop" if restrict_forward
-    chain.call("forward", "type filter hook forward priority filter; policy accept;", "forward_extra", rules)
+    rules << "#{match} drop" if restrict
+    chain.call(name, "type filter hook forward priority filter; policy accept;", "#{name}_extra", rules)
   end
-  if restrict_ipv6_forward
-    lines << "  chain ipv6_forward {"
-    lines << "    type filter hook forward priority filter; policy accept;"
-    lines << "    meta nfproto ipv6 ct state invalid drop"
-    lines << "    meta nfproto ipv6 ct state { established, related } accept"
-    lines.concat(ipv6_forward.map { |rule| "    #{rule}" })
-    lines << "    meta nfproto ipv6 drop"
-    lines << "  }"
-  end
+  forward_chain.call("forward", "ipv4", forward.uniq, restrict_forward) if filter_forward
+  forward_chain.call("ipv6_forward", "ipv6", ipv6_forward, restrict_ipv6_forward) if filter_ipv6_forward
   lines << "}"
 end
 if gateway
