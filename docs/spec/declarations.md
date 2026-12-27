@@ -4,7 +4,7 @@
 
 ## Ruby 声明、feature 与模板
 
-主机也可用独立的[磁盘 DSL](disks.md#disk-dsl)声明分区、挂载和快照。磁盘块由 `dotm disk script` 和 `dotm installer script` 求值，普通构建跳过。
+主机也可用独立的[磁盘 DSL](disks.md#disk-dsl)声明分区、挂载和快照。普通构建和安装产物生成都会求值磁盘声明。普通构建记录磁盘身份与挂载元数据，不执行分区。
 
 主机入口可声明一次 `boot bootloader: :systemd_boot`，供安装器和后续 `dotm plan`、`dotm apply` 使用。省略时，安装使用默认的 `linux` 内核和空启动参数。`kernels:` 默认为 `[:linux]`，接受非空且不重复的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened` 列表，首项作为默认启动项。`kernel_params:` 默认为空数组，各项是单个 `key` 或 `key=value` 字符串，按声明顺序应用到各菜单项。每项计入一个分隔空格，合计至多 1536 字节，包含根参数的完整命令行至多 2047 字节。保留 `root`、`rootflags`、`rootfstype`、`ro`、`rw` 和 `initrd` 供引导方案使用。参见[原生 systemd-boot 生命周期](install-boot.md#native-systemd-boot)。
 
@@ -75,11 +75,13 @@ use_feature "development", git: { editor: "hx", default_branch: "main" }
 
 | 语法 | 作用 |
 | --- | --- |
-| `default_user "alice", nopasswd: true, password_hash: "$6$..."` | 仅可在主机入口顶层调用，为后续声明设置默认目标用户，同时作为 `aur_user` 回退值。最终默认用户通过 `account` 创建或复用，省略 `nopasswd:` 时默认免密 sudo；`password_hash:` 与 SSH 密钥参数由底层 `account` 处理。 [用户 SSH 密钥](system-resources.md#account-ssh)[账号规则](system-resources.md#账号免密-sudo) |
+| `default_user "alice", nopasswd: true, password_hash: "$6$..."` | 仅可在主机入口顶层独立调用，不接受块、条件、循环或拆分文件中的调用。可多次设置，为后续声明设置默认目标用户，同时作为 `aur_user` 回退值。最终默认用户通过 `account` 创建或复用，省略 `nopasswd:` 时默认免密 sudo；`password_hash:` 与 SSH 密钥参数由底层 `account` 处理。 [用户 SSH 密钥](system-resources.md#account-ssh)[账号规则](system-resources.md#账号免密-sudo) |
 | `for_user("bob") { ... }` | 在块内临时切换 `target_user` 为 `"bob"`，退出块后恢复原有上下文。 |
 | `for_system { ... }` | 与 `for_user` 对称，在块内临时将 `target_user` 置为 `nil`（系统上下文），退出块后恢复原有上下文；可与 `for_user` 任意嵌套。 |
 | `scope :system` / `scope :user` | 仅可在 `module` 或 `feature` 入口顶层静态声明一次，用于声明该配置单元的固有作用域。`scope :system` 的单元无论当前是否设置了 `default_user`，均自动在系统上下文（`target_user == nil`）求值并合并到系统实例，无需外层包裹 `for_system`；若直接写在显式 `for_user` 块内，仍按系统作用域执行并在标准错误输出 `warning:` 提示。`scope :user` 的单元要求调用处存在目标用户，否则在构建阶段报错并指出调用与声明位置。 |
 | `scope: :system` / `scope: :user` | 统一适用于 `env`、`action` 与 `systemd`。省略时若存在 `target_user` 则推断为 `:user`，否则为 `:system`（`systemd.mount`、`systemd.automount` 及 `.mount`/`.automount`/`.swap` 单元省略 `scope:` 时默认且仅限 `:system`）。 |
+
+只接收参数的声明（如 `default_user`、`use_module`、`use_feature`、`include_file`、`file`、`account`）拒绝附带 Ruby 块。临时指定作用域请使用 `for_user` 或 `for_system`。
 
 <a id="modules"></a>
 
@@ -111,7 +113,7 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 最终邮箱为 `alice@example.org`，编辑器为 `hx`，两个别名都生效。参数合并与 feature 启用顺序无关。
 
 - 按参数名汇总所有引用。互补声明并存，相同值合并。一个参数收到多个不同值时，host 可用自己的 `use_module` 明确取值。host 的两个不同值也构成冲突。无法裁决时，构建报告 module、参数和有关调用位置。
-- `merge: :set` 用于无序列表。参数可为单个字符串、单个 Symbol 或同类型非空数组，按类型保留、去重并排序，`nil` 单独保留。先选主机裁决层，再比较该层的规范化集合。不同集合仍然冲突，不求并集。未标记的有序列表继续按顺序比较。
+- `merge: :set` 用于无序列表。参数可为单个字符串、Symbol、Integer 或同类型非空数组，按类型保留、去重并排序，`nil` 单独保留。先选主机裁决层，再比较该层的规范化集合。不同集合仍然冲突，不求并集。未标记的有序列表继续按顺序比较。
 - `merge: :by_key` 按映射的第一层键合并，键可为字符串或符号。host 只裁决显式设置的键。列表和嵌套值按整体比较。传入参数可用普通 Ruby 字符串、符号、数值、布尔值、列表、映射及 `nil`。
 - 所有调用方都省略参数时才使用默认值。dotm 在汇总后检查必填、未知参数和可选 `values:` 白名单。显式传入 `nil` 属于提供了值，可通过 `param_provided?(:name)` 区分“未传入（包括回退到默认值）”与“显式传入（包括显式传入 `nil`）”。
 - 在 module 入口顶层用字面名称引用依赖，例如 `use_module "@/git", editor: params[:editor]`。参数表达式可以用 Ruby 计算。构建先检查依赖图，报告循环上的文件和行号，并在执行被引用 module 前汇总所有调用方传入的参数。用户级或未限定作用域的 module 可以依赖 `scope :system` 的 module（依赖节点自动归入该主机的唯一系统实例）；`scope :system` 的 module 依赖 `scope :user` 的 module 会在构建阶段报错。module 内的条件引用、动态依赖名称、非顶层 `scope` 声明和调用 `use_feature` 会报错。
@@ -131,8 +133,10 @@ file "~/.gitconfig", content: template("gitconfig.erb")
 
 `param` 与 `param_provided?` 用于 `feature` 和 `module`；`validate` 与 `json_content` 同时适用于主机入口、`feature` 和 `module`（保持构建缓存 `reusable: true`，除非显式触发无工具降级）：
 
-- **`param(name, required: false, default: ..., merge: nil, values: ...)`**：`values:` 可选传入非空白名单数组，按 `eql?` 严格类型相等校验最终取值是否属于白名单；不匹配时报错并列出允许值。
-- **`param_provided?(name)`**：查询已声明参数 `name`（Symbol）是否由调用方显式传入（包含显式传 `nil`；所有调用方均省略而使用默认值或 `nil` 时返回 `false`）。对 `module` 而言，任一调用方显式传入即返回 `true`；对 `feature` 而言，当次调用显式传入即返回 `true`。查询未声明的参数名会在构建阶段报错。在 ERB 模板与 `systemd` 块中同样可用。
+- **`param(name, required: false, default: ..., merge: nil, values: ..., type: ...)`**：`values:` 可选传入非空白名单数组，按 `eql?` 严格类型相等校验最终取值是否属于白名单；不匹配时报错并列出允许值。
+- 参数名只由 `param` 登记。修改 `params` 不改变已声明键、重复声明检查和传入状态。显式 `type:` 支持 `:bool`、`:port`（1 至 65535）、`:integer`、`:string`，不做隐式转换。可选参数无值且无默认值时保留 nil，显式 nil 和默认值均须通过类型检查。整数、端口和字符串可与 `merge: :set` 组合，类型约束逐项应用，`values:` 始终校验最终值。`type:` 不与 `merge: :by_key` 组合。
+- `default:` 是普通 Ruby 表达式。需要延迟读取文件或登记端口时可以写 `param(:text) { resource_text("optional.txt") }`。块与 `default:` 互斥。仅在没有调用方提供该键时，在当前声明上下文计算一次。显式 nil 跳过块。资源读取、密文来源和缓存规则与直接调用相同。
+- **`param_provided?(name)`**：查询已声明参数 `name`（Symbol）是否由调用方显式传入（包含显式传 `nil`；所有调用方均省略而使用默认值或 `nil` 时返回 `false`）。对 `module` 而言，任一调用方显式传入即返回 `true`；对 `feature` 而言，当次调用显式传入即返回 `true`。查询未声明的参数名会在构建阶段报错。在 ERB 模板、`systemd` 和 `networks` 块中同样可用。
 - **`validate` 校验命名空间**：
   - `validate.port(value, label)`：校验 `1..65535` 整数。
   - `validate.ip(value, label)`：校验 `IPAddr` 可解析的纯 IPv4/IPv6 字面量（禁止空白、控制字符、`/`、`%` 与方括号 `[]`）。
@@ -194,7 +198,7 @@ end
 
 执行主机入口前，求值器用 Ripper 预扫顶层字面量 `port` 覆写、`ports` 批量覆写和 `include_file`（防止循环遍历）。对于顶层以字面量名称引用的 `use_module` 和 `use_feature`，求值器递归查找单元语法树内的字面量 `default:`、`fixed:` 和 `reserve:` 端口声明，包括条件分支和 `param` 默认表达式。预扫只登记候补值。因此防火墙可以先读 `port(:sshd)`，再启用 `network/sshd`。只有运行到占用声明时才激活它，未执行分支的候补值本身不会出现在清单中。
 
-本机首次读取会冻结该名称的有效端口集合。已生效的绑定和覆写先于预扫候选。若 `ports.rb` 已提供值，即使主机稍后有字面量覆写，也会先读到仓库值。请把覆写放在首次读取之前。动态声明要在依赖它的读取前执行。读取后改为不同集合会报错，并标出首次读取与滞后修改的文件和行号。
+主机和多个模块共用同一端口时，应在主机或 `ports.rb` 覆写。模块参数在汇总后才生效，不能作为较早的读取来源。本机首次读取会冻结该名称的有效端口集合。已生效的绑定和覆写先于预扫候选。若 `ports.rb` 已提供值，即使主机稍后有字面量覆写，也会先读到仓库值。请把覆写放在首次读取之前。动态声明要在依赖它的读取前执行。读取后改为不同集合会报错，并标出首次读取与滞后修改的文件和行号。
 
 模块求值结束后，发起端按整台主机的端口号检查所有已激活的名称，协议、监听地址和目标用户均不划分冲突范围。不同名称只要有一个端口号重叠即报错，诊断列出端口号、两个名称和来源。只有双方的所有占用声明均为 `shared: true` 才可共用同号端口，保留段永不可共享。仅覆写的条目标为 `defined`，不参与判重。发起端的 `Evaluation.ports` 按名称排序，记录值、状态、共享标志、生效来源与各占用位置。正常求值会检查全局冲突，`import` 检视模式跳过这一步。端口表只随发起端的求值结果导出，目标端包清单保持原格式。
 
@@ -212,7 +216,7 @@ Arch 包将内置库安装到 `/usr/share/dotm/builtin/`，Cargo 开发构建从
 
 内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。发起端从磁盘准备内置库快照时递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "builtin/name"` 直接选择内置 feature。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`base`](base.md)、[`dev`](dev.md) 和 [`shell`](shell.md)。`base` 配置主机设置、主账号、Fish 和 SSH 公钥登录，并通过 [`system/base`](system/base.md) 安装系统监控与管理工具。`dev` 组合 Rust、JS、Git、GitHub CLI 与开发工具。`shell` 通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置，并声明文本搜索、文件浏览和目录跳转工具。
+`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "@/name"` 只查找工作区，缺失时报错。`use_feature "builtin/name"` 直接选择内置 feature。显式本地名与同一工作区定义的裸名共享来源和循环检测。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`base`](base.md)、[`dev`](dev.md) 和 [`shell`](shell.md)。`base` 配置主机设置、主账号、Fish 和 SSH 公钥登录，并通过 [`system/base`](system/base.md) 安装系统监控与管理工具。`dev` 组合 Rust、JS、Git、GitHub CLI 与开发工具。`shell` 通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置，并声明文本搜索、文件浏览和目录跳转工具。
 
 只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`ai/antigravity`](ai/antigravity.md)、[`ai/codex`](ai/codex.md)、[`ai/pi`](ai/pi.md)、[`dev/gh`](dev/gh.md)、[`dev/git`](dev/git.md)、[`dev/js`](dev/js.md)、[`dev/rust`](dev/rust.md)、[`editor/neovim`](editor/neovim.md)、[`network/caddy`](network/caddy.md)、[`network/dae`](network/dae.md)、[`network/ddns-go`](network/ddns-go.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/imnulogin`](network/imnulogin.md)、[`network/networkmanager`](network/networkmanager.md)、[`network/nftables`](network/nftables.md)、[`network/pppoe`](network/pppoe.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 

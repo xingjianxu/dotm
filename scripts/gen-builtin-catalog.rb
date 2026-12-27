@@ -7,7 +7,7 @@ SITE = "https://xingjianxu.github.io/dotm"
 INDEX = "docs/site/builtin/index.md"
 CATALOG = "builtin/catalog.json"
 INDEX_KEYS = %w[name link scope pkg pkgSource summary targets].freeze
-PARAM_KEYS = %w[required default values merge].freeze
+PARAM_KEYS = %w[required default values merge type].freeze
 
 class DynamicLiteral < StandardError; end
 
@@ -105,7 +105,13 @@ def parameter(node, path)
   abort "#{origin}: expected a parameter symbol and optional keywords" unless name && extra.nil?
 
   options = param_options(keywords, origin)
-  required, default, values, merge = options.values_at(*PARAM_KEYS)
+  required, default, values, merge, type = options.values_at(*PARAM_KEYS)
+  if node.block && (default || !node.block.is_a?(Prism::BlockNode))
+    abort "#{origin}: expected either default: or a lazy default block"
+  end
+  if type && !%w[bool port integer string].include?(symbol(type))
+    abort "#{origin}: invalid parameter type"
+  end
   unless required.nil? || required.is_a?(Prism::TrueNode) || required.is_a?(Prism::FalseNode)
     abort "#{origin}: expected a literal boolean for required:"
   end
@@ -117,11 +123,12 @@ def parameter(node, path)
     name: name,
     required: required.is_a?(Prism::TrueNode),
     default: literal_default(default),
-    default_expr: default&.slice,
+    default_expr: default&.slice || node.block&.slice,
     values: values.is_a?(Prism::ArrayNode) ? values.elements.map { |element| value_expression(element) } : nil,
     values_expr: values&.slice,
     merge: symbol(merge),
-  }
+    type: symbol(type),
+  }.reject { |key, value| key == :type && value.nil? }
 end
 
 def read_index(kind, source)

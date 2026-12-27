@@ -284,9 +284,11 @@ module Dotm
         @router_site ||= site
       end
 
-      def apply(site:, secret_source: nil, secret_references: nil, &block)
+      def source_location = @evaluation.source_location
+
+      def apply(context:, site:, secret_source: nil, secret_references: nil, &block)
         @declared = true
-        DSL.new(self, @evaluation, site, secret_source: secret_source || site, secret_references: secret_references).instance_eval(&block)
+        DSL.new(self, context, site, secret_source: secret_source || site, secret_references: secret_references).instance_eval(&block)
         nil
       end
 

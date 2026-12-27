@@ -1,10 +1,7 @@
 module Dotm
   module ContextDelegation
-    def host_id = @context.host_id
+    include ContextQueries
     def target_user = @context.target_user
-    def params = @context.params
-    def param_provided?(name) = @context.param_provided?(name)
-    def port(name, host: Context::UNSET) = @context.port(name, host: host)
     def validate = @context.validate
     def default(value) = @context.default(value)
     def force(value) = @context.force(value)
@@ -651,6 +648,7 @@ module Dotm
       reload_on: nil,
       try_restart_on: nil
     )
+      raise EvaluationError, "systemd.enable does not accept a block" if block_given?
       @context.__send__(
         :declare_systemd_enablement_list, names, true,
         scope: scope, priority: priority, refuse_if_active: refuse_if_active,
@@ -659,10 +657,12 @@ module Dotm
     end
 
     def disable(*names, scope: @scope, priority: nil)
+      raise EvaluationError, "systemd.disable does not accept a block" if block_given?
       @context.__send__(:declare_systemd_enablement_list, names, false, scope: scope, priority: priority)
     end
 
     def env(name, values, scope: @scope)
+      raise EvaluationError, "systemd.env does not accept a block" if block_given?
       @context.__send__(:declare_systemd_env, name, values, scope: scope)
     end
   end

@@ -2,6 +2,20 @@
 
 `networks` 提供与 `disks`、`boot` 同级的高级声明式网络配置。它把接口拓扑、地址、DHCP/DNS/RA、PPPoE、动态 DNS、EasyTier、防火墙与透明代理统一编译为现有内置模块调用，同时保留主机侧 `use_module` 覆盖能力。
 
+## 在网络块内读取配置
+
+`networks` 及其子块可以读取 `host_id`、`params`、`param_provided?` 和 `port`。共享端口在块外声明，服务和防火墙就能使用相同的值。
+
+```ruby
+port :sshd, 2222
+use_module "network/sshd"
+networks do
+  firewall do
+    allow_input :ssh, protocol: :tcp, ports: port(:sshd)
+  end
+end
+```
+
 ## 工作站示例
 
 ```ruby

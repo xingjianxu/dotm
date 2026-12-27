@@ -145,6 +145,8 @@ struct Parameter {
     values: Option<Vec<String>>,
     values_expr: Option<String>,
     merge: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    value_type: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -386,6 +388,11 @@ fn write_parameters(out: &mut impl Write, ui: Output, parameters: &[Parameter]) 
                 .map(|values| values.join(" / "))
                 .or_else(|| parameter.values_expr.clone())
                 .unwrap_or_default();
+            let values = match &parameter.value_type {
+                Some(kind) if values.is_empty() => format!(":{kind}"),
+                Some(kind) => format!(":{kind} {values}"),
+                None => values,
+            };
             let merge = parameter.merge.as_deref().unwrap_or_default();
             [
                 format!("{}:", clean(&parameter.name)),

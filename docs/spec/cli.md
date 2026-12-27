@@ -402,7 +402,7 @@ confirm = false
 
 显式指定 `--json` 时，标准输出为一行无样式 JSON，包含 `schema_version: 1`、`command`（`builtin_list` 或 `builtin_info`）、`status`（`ok` 或 `error`）、`exit_code` 和 `errors`。列表中的 `units` 包含每项的 `name`、`kind`、`scope`、`summary`、`packages`、`package_source`、`targets` 和 `doc_url`。详情中的 `unit` 包含这些字段和 `params`、`ports`、`dependencies`、`example`、`source_path`、`workspace_override`。失败时 `units` 为空数组，`unit` 为 `null`。
 
-`params` 条目包含 `name`、`required`、`default`、`default_expr`、`values`、`values_expr`、`merge`。`default_expr` 和 `values_expr` 保留 Ruby 源表达式。字面量默认值同时以 JSON 表示，其中 Symbol 用等名的字符串表示。动态表达式的 `default` 为 `null`。`values` 为静态可选值的 Ruby 表达式数组。`merge` 为声明的合并策略名称。依赖条目包含 `kind` 与 `name`。
+`params` 条目包含 `name`、`required`、`default`、`default_expr`、`values`、`values_expr`、`merge`。声明类型时另含 `type`，值为类型名，如 `port`。`default_expr` 和 `values_expr` 保留 Ruby 源表达式。惰性默认值在 `default_expr` 中保留完整块。字面量默认值同时以 JSON 表示，其中 Symbol 用等名的字符串表示。动态表达式的 `default` 为 `null`。`values` 为静态可选值的 Ruby 表达式数组。`merge` 为声明的合并策略名称。依赖条目包含 `kind` 与 `name`。
 
 <a id="hosts"></a>
 

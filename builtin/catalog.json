@@ -2289,10 +2289,11 @@
           "name": "ports",
           "required": false,
           "default": null,
-          "default_expr": null,
+          "default_expr": "{ port(:sshd, default: 22) }",
           "values": null,
           "values_expr": null,
-          "merge": null
+          "merge": "set",
+          "type": "port"
         },
         {
           "name": "authentication",

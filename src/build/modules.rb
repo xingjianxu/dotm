@@ -134,8 +134,8 @@ module Dotm
       return nil if nil.equal?(value)
 
       items = Array === value ? value : [value]
-      unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v })
-        raise EvaluationError, "#{parameter} requires a nonempty list of strings or symbols of one type"
+      unless !items.empty? && (items.all? { |v| String === v } || items.all? { |v| Symbol === v } || items.all? { |v| Integer === v })
+        raise EvaluationError, "#{parameter} requires a nonempty list of strings, symbols or integers of one type"
       end
       SecretPath.unique(items, references: references).sort
     end

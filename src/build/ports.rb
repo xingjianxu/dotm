@@ -200,7 +200,7 @@ module Dotm
     def check_frozen(name, value, site)
       read = @reads[name]
       if read && !same_ports?(read[0], value)
-        raise EvaluationError, "#{location(site)}: port #{name.inspect} is frozen at #{read[0].inspect} by its first read at #{location(read[1])}; cannot change it to #{value.inspect}. Value from #{location(read[2])}. Place overrides before the first read"
+        raise EvaluationError, "#{location(site)}: port #{name.inspect} is frozen at #{read[0].inspect} by its first read at #{location(read[1])}; cannot change it to #{value.inspect}. Value from #{location(read[2])}. Place overrides before the first read, e.g. port #{name.inspect}, #{value.inspect} in the host or ports.rb"
       end
     end
 
@@ -237,6 +237,7 @@ module Dotm
     end
 
     def port(name, value)
+      raise EvaluationError, "port does not accept a block" if block_given?
       @evaluation.ports.override(name, value, @evaluation.source_location, catalog: @catalog, host: @host)
     end
 

@@ -20,3 +20,22 @@ fn builtin_catalog_matches_sources() {
         "built-in catalog has changed; run ruby --disable-gems scripts/gen-builtin-catalog.rb --write",
     );
 }
+
+#[test]
+fn sshd_catalog_exposes_typed_set_and_lazy_default() {
+    let output = Command::new(env!("CARGO_BIN_EXE_dotm"))
+        .args(["builtin", "info", "network/sshd", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let ports = report["unit"]["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "ports")
+        .unwrap();
+    assert_eq!(ports["type"], "port");
+    assert_eq!(ports["merge"], "set");
+    assert_eq!(ports["default_expr"], "{ port(:sshd, default: 22) }");
+}

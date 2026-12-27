@@ -105,6 +105,8 @@ TrustedUserCAKeys /etc/ssh/dotm-user-ca-keys.pub
 
 ## 常见场景与协作
 
+防火墙也要读取 SSH 端口时，请在主机或 `ports.rb` 中先写 `port :sshd, 2222`，然后调用 `use_module "network/sshd"`。完整写法见[网络块中的端口查询](../../../networks.md#在网络块内读取配置)。
+
 ### 1. 安全迁移 SSH 监听端口
 
 远程修改 SSH 端口时，推荐分两步切换以避免失联：

@@ -16,6 +16,7 @@
 - `Address` 基于 `IPAddr` 实现且不可变，提供 `address`、`cidr`、`prefix`、`subnet`、`network`、`netmask`、`broadcast`（仅 IPv4）、`family`、`host(offset)`、`contains?` 与 `overlaps?`。
 - `networks do ... end` 内部的逻辑引用（`over:`、`via:`、`delegate`、`upstream`、`masquerade`、`forward`、`internet_via`、`proxy`）在 `resolve!` 统一解析，与书写顺序无关。
 - 网络的 `interface` 是承载接口，`ifname` 是有效出口。有 PPPoE 时出口为拨号接口，独立和嵌套声明采用相同解析规则。独立 PPPoE 名下的两个属性均指向拨号接口。`addresses.to_a` 冻结地址全集，命名查询只冻结命名表。读取后改变已读属性须报告首次读取和变更位置。
+- 主机和 feature 的网络块及嵌套声明可读取 `host_id`、`params`、`param_provided?`、`port(name, host: ...)`。端口查询复用现有读后冻结规则，块内不能登记端口或覆写端口。参数表为冻结的浅副本，参数值保留原有 Ruby 对象及来源。
 - 块外通过 `net(name)` 查询已声明网络或端点，返回冻结的普通 Ruby 值（`String`、`Integer`、`Array<String>`），支持字符串插值、Hash 键、`use_module` 和 ERB 模板（`TemplateContext`）；首次读取的静态属性在后续修改时会触发读后冻结报错。
 
 ## DNS、PPPoE 与 sysctl 联动

@@ -5,6 +5,7 @@ module Dotm
     end
 
     def host(address, **site)
+      raise EvaluationError, "caddy.host does not accept a block" if block_given?
       @context.use_module("network/caddy", hosts: {address => site})
     end
   end
@@ -52,7 +53,7 @@ module Dotm
           raise EvaluationError, "#{@entry.path}:#{line}: use_module #{name.inspect} must execute once"
         end
         @module_calls.each do |call|
-          unknown = call.arguments.keys - params.keys
+          unknown = call.arguments.keys - @provided_params.keys
           next if unknown.empty?
 
           message = "#{call.site[:path]}:#{call.site[:line]}: unknown module parameter(s) for #{@module_origin[:name].inspect}: #{unknown.join(', ')}"
@@ -69,7 +70,7 @@ module Dotm
           end
         end
       else
-        unknown = @arguments.keys - params.keys
+        unknown = @arguments.keys - @provided_params.keys
         unless unknown.empty?
           message = "#{@entry.path}: unknown feature parameter(s): #{unknown.join(', ')}"
           if @entry.name == "builtin/base" && unknown.intersect?([:authorized_keys, :authorized_keys_files])
@@ -145,6 +146,7 @@ module Dotm
     end
 
     def port(name, value = UNSET, default: UNSET, fixed: UNSET, reserve: UNSET, claim: UNSET, host: UNSET, shared: UNSET)
+      raise EvaluationError, "port does not accept a block" if block_given?
       modes = {override: value, default: default, fixed: fixed, reserve: reserve, claim: claim, host: host}
       modes.delete_if { |_, option| UNSET.equal?(option) }
       if modes.length > 1
@@ -190,7 +192,7 @@ module Dotm
         STDERR.puts "warning: #{location}: networks is system-only; ignoring for_user #{@user_override.inspect} and evaluating in system scope"
       end
       @evaluation.networks.apply(
-        site: site,
+        context: self, site: site,
         secret_source: secret_source(site),
         secret_references: @secret_references,
         &block
@@ -198,6 +200,7 @@ module Dotm
     end
 
     def net(name)
+      raise EvaluationError, "net does not accept a block" if block_given?
       @evaluation.networks.net(name, source_location)
     end
 
@@ -215,22 +218,6 @@ module Dotm
       end
       @unit_scope_executed = true
       nil
-    end
-
-    def default_user(user, nopasswd: UNSET, password_hash: UNSET,
-                     identity_secret: nil, identity_file: nil, authorized_keys: nil, authorized_keys_files: nil)
-      unless @feature_calls.empty? && !@module_origin && @user_override.nil? && !@system_override
-        raise EvaluationError, "default_user is only available at the top level of host declarations"
-      end
-
-      validate.bool(nopasswd, "default_user nopasswd") unless UNSET.equal?(nopasswd)
-      validate_password_hash(password_hash) unless UNSET.equal?(password_hash)
-      @default_user_site = source_location
-      @default_user_nopasswd = nopasswd
-      @default_user_password_hash = password_hash
-      @default_user_ssh = account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files,
-        @default_user_site)
-      @evaluation.default_user = @default_user = validate_user(user)
     end
 
     def for_user(user, &block)
@@ -263,35 +250,8 @@ module Dotm
       end
     end
 
-    def param(name, required: false, default: UNSET, merge: nil, values: UNSET)
-      return module_param(name, required, default, merge, values) if @module_origin
-
-      raise EvaluationError, "merge is only available for module parameters" unless merge.nil?
-      unless !@feature_calls.empty? && name.is_a?(Symbol)
-        raise EvaluationError, "param requires a symbol in a feature"
-      end
-      raise EvaluationError, "duplicate feature parameter #{name.inspect}" if params.key?(name)
-
-      provided = @arguments.key?(name)
-      resolved = if provided
-        @arguments[name]
-      elsif !default.equal?(UNSET)
-        @secret_references.capture(default, secret_source(source_location))
-      elsif required
-        raise EvaluationError, "missing required feature parameter #{name.inspect}"
-      end
-      store_param(name, resolved, provided, values)
-    end
-
-    def param_provided?(name)
-      unless Symbol === name && @provided_params.key?(name)
-        raise EvaluationError, "param_provided? requires a declared parameter Symbol: #{name.inspect}"
-      end
-
-      @provided_params.fetch(name)
-    end
-
     def output(name, value)
+      raise EvaluationError, "output does not accept a block" if block_given?
       site = source_location
       unless @module_origin
         raise EvaluationError, "#{@evaluation.format_location(site)}: output is only available inside modules"
@@ -303,6 +263,7 @@ module Dotm
     end
 
     def module_output(name, key, user: UNSET)
+      raise EvaluationError, "module_output does not accept a block" if block_given?
       site = source_location
       validate_output_key(key, site, "module_output")
       entry = @evaluation.module_entry(name)
@@ -334,6 +295,7 @@ module Dotm
     end
 
     def json_content(object, merge: nil)
+      raise EvaluationError, "json_content does not accept a block" if block_given?
       JsonContent.render(object, merge: merge)
     end
 
@@ -344,6 +306,7 @@ module Dotm
     end
 
     def use_module(name, **arguments)
+      raise EvaluationError, "use_module does not accept a block. Pass options as keywords" if block_given?
       site = source_location
       if @module_origin
         dependency = @dependencies.index([site[:line], name]) if site[:path] == @entry.path &&
@@ -363,6 +326,7 @@ module Dotm
     end
 
     def use_feature(name, **arguments)
+      raise EvaluationError, "use_feature does not accept a block. Pass options as keywords" if block_given?
       raise EvaluationError, "module entries cannot enable features" if @module_origin
 
       site = source_location
@@ -385,6 +349,7 @@ module Dotm
     end
 
     def include_file(path)
+      raise EvaluationError, "include_file does not accept a block" if block_given?
       resolved = if @entry.builtin
         @evaluation.resource_path(@entry.resources, path)
       else
@@ -404,16 +369,19 @@ module Dotm
     end
 
     def packages(*names)
+      raise EvaluationError, "packages does not accept a block" if block_given?
       list = flatten_nonempty_strings(names, "packages")
       declare("packages", list)
     end
 
     def aur_packages(*names)
+      raise EvaluationError, "aur_packages does not accept a block" if block_given?
       list = flatten_nonempty_strings(names, "aur_packages")
       declare("aur_packages", list)
     end
 
     def login_env(*services)
+      raise EvaluationError, "login_env does not accept a block" if block_given?
       unless @feature_calls.empty? && !@module_origin && @user_override.nil?
         raise EvaluationError, "login_env must be declared in host scope (not inside for_user, features, or modules)"
       end
@@ -422,6 +390,7 @@ module Dotm
     end
 
     def env(name, value = UNSET, scope: nil, prepend: UNSET, append: UNSET)
+      raise EvaluationError, "env does not accept a block" if block_given?
       unless String === name && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(name)
         raise EvaluationError, "invalid environment name #{name.inspect}"
       end
@@ -458,14 +427,17 @@ module Dotm
     end
 
     def first(value)
+      raise EvaluationError, "first does not accept a block" if block_given?
       Modifier.new("first", value)
     end
 
     def last(value)
+      raise EvaluationError, "last does not accept a block" if block_given?
       Modifier.new("last", value)
     end
 
     def action(name, watch:, command:, timeout: 120, scope: nil, on_install: :skip)
+      raise EvaluationError, "action does not accept a block" if block_given?
       unless name.is_a?(String) && !name.empty? && !name.include?("\0")
         raise EvaluationError, "action name must be a nonempty string"
       end
@@ -496,132 +468,8 @@ module Dotm
       declare("action", [name], attributes, nil, target_account)
     end
 
-    SYSTEMD_UNIT_TYPES = %w[service timer socket path target slice mount automount swap].freeze
-    SYSTEM_ONLY_UNIT_TYPES = %w[mount automount swap].freeze
-    SYSTEMD_UNIT_NAME = /\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:#{SYSTEMD_UNIT_TYPES.join("|")})\z/
-
-    def systemd(scope: nil, &block)
-      proxy = SystemdScope.new(self, scope)
-      if block
-        proxy.instance_eval(&block)
-        nil
-      else
-        raise EvaluationError, "systemd(scope: ...) requires a block" unless scope.nil?
-        proxy
-      end
-    end
-
-    def account(user, linger: UNSET, system: UNSET, uid: UNSET, primary_group: UNSET,
-                home: UNSET, create_home: UNSET, move_home: UNSET, comment: UNSET,
-                groups: UNSET, groups_mode: UNSET, remove_groups: UNSET,
-                nologin: UNSET, password_hash: UNSET, locked: UNSET, nopasswd: UNSET,
-                identity_secret: nil, identity_file: nil, authorized_keys: nil, authorized_keys_files: nil)
-      user = validate_user(user)
-      attributes = {}
-      {
-        linger: linger, system: system, uid: uid, primary_group: primary_group,
-        home: home, create_home: create_home, move_home: move_home, comment: comment,
-        groups: groups, groups_mode: groups_mode, remove_groups: remove_groups,
-        nologin: nologin, locked: locked
-      }.each do |key, raw|
-        next if UNSET.equal?(raw)
-
-        label = "account #{key}"
-        if user == "root" && [:uid, :primary_group, :home, :system, :create_home, :move_home].include?(key)
-          raise EvaluationError, "#{label} cannot be set for root"
-        end
-
-        value, priority = priority_value(raw)
-        case key
-        when :linger, :system, :create_home, :move_home, :nologin, :locked
-          validate.bool(value, label)
-        when :uid
-          unless Integer === value && (1..4_294_967_294).cover?(value)
-            raise EvaluationError, "#{label} must be an integer in 1..4294967294"
-          end
-        when :primary_group
-          if Integer === value
-            unless (1..4_294_967_294).cover?(value)
-              raise EvaluationError, "#{label} GID must be in 1..4294967294"
-            end
-          else
-            validate.unix_name(value, label)
-          end
-        when :home
-          unless String === value && value.valid_encoding? && value.encoding.ascii_compatible? &&
-              (value == "/" || value.match?(%r{\A(?:/[^/:[:space:][:cntrl:]]+)+\z})) &&
-              (value.split("/") & [".", ".."]).empty?
-            raise EvaluationError, "#{label} must be a canonical absolute path without whitespace, colons or control characters"
-          end
-        when :comment
-          unless String === value && value.valid_encoding? &&
-              (value.encoding == Encoding::UTF_8 || value.ascii_only?) && !value.match?(/[:[:cntrl:]]/)
-            raise EvaluationError, "#{label} must be a UTF-8 string without colons or control characters"
-          end
-        when :groups_mode
-          validate.enum(value, [:append, :exact], label)
-          if value == :exact
-            raise EvaluationError, "#{label} :exact cannot be set for root" if user == "root"
-            raise EvaluationError, "account remove_groups cannot be used with groups_mode: :exact" unless UNSET.equal?(remove_groups)
-          end
-          value = value.to_s
-        when :groups, :remove_groups
-          value = validate.list(value, label, allow_single: true, allow_empty: key == :groups) do |name, entry|
-            validate.unix_name(name, entry)
-          end.sort
-        end
-        attributes[key] = priority == "normal" ? value : Modifier.new(priority, value)
-      end
-
-      added, = priority_value(attributes.fetch(:groups, []))
-      removed, = priority_value(attributes.fetch(:remove_groups, []))
-      if added.intersect?(removed)
-        raise EvaluationError, "account groups and remove_groups must not overlap"
-      end
-
-      unless UNSET.equal?(password_hash)
-        value, priority = validate_password_hash(password_hash)
-        body = file_content(value, {kind: "literal"}, priority)
-      end
-
-      site = @declaring_default_account ? @default_user_site : source_location
-      unless UNSET.equal?(nopasswd)
-        value, priority = priority_value(nopasswd)
-        validate.bool(value, "account nopasswd")
-        if @declaring_default_account
-          priority = UNSET.equal?(@default_user_nopasswd) ? "inferred" : "explicit_default_user"
-        end
-        @evaluation.record_account_sudo(user, value, priority, site, @feature_calls, @module_origin)
-      end
-
-      ssh = if @declaring_default_account
-        @default_user_ssh
-      else
-        account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files, site)
-      end
-      @evaluation.record_account_ssh(user, ssh, site, @feature_calls, @module_origin) unless ssh.empty?
-      declare("ensure_user", [user], attributes, body, target_user, site)
-    end
-
-    def login_shell(path, on_withdrawal: nil)
-      _, user = resolve_scope(:user, "login_shell")
-      value, priority = priority_value(path)
-      [value, on_withdrawal].compact.each do |shell|
-        unless String === shell && shell.valid_encoding? &&
-            shell.match?(%r{\A/(?:[^/:[:space:][:cntrl:]]+/)*[^/:[:space:][:cntrl:]]+\z}) &&
-            (shell.split("/") & [".", ".."]).empty?
-          raise EvaluationError, "login_shell requires an absolute executable path"
-        end
-      end
-      if value.nil? && !on_withdrawal.nil?
-        raise EvaluationError, "login_shell nil cannot specify on_withdrawal"
-      end
-      setting = value.nil? ? nil : {path: value, on_withdrawal: on_withdrawal}
-      setting = Modifier.new(priority, setting) unless priority == "normal"
-      declare("login_shell", [], {shell: setting}, nil, user)
-    end
-
     def secret(path, format: :raw)
+      raise EvaluationError, "secret does not accept a block" if block_given?
       unless [:raw, :json_string, :toml_string, :url_userinfo, :nm_psk, :ppp_word].include?(format)
         raise EvaluationError, "secret #{path.inspect}: format must be :raw, :json_string, :toml_string, :url_userinfo, :nm_psk or :ppp_word"
       end
@@ -629,6 +477,7 @@ module Dotm
     end
 
     def concat(*values)
+      raise EvaluationError, "concat does not accept a block" if block_given?
       result = TemplateOutput.new
       values.each { |value| result.append_expression(value) }
       if result.parts.any? { |part| Hash === part }
@@ -640,15 +489,18 @@ module Dotm
 
     # For dependencies the Ruby runtime cannot trace.
     def disable_cache!
+      raise EvaluationError, "disable_cache! does not accept a block" if block_given?
       @evaluation.mark_non_reusable!
     end
 
     def file(path, source: UNSET, content: UNSET, mode: UNSET, owner: UNSET, group: UNSET, validate: UNSET, backup: UNSET)
+      raise EvaluationError, "file does not accept a block" if block_given?
       declare_file(path, source: source, content: content, mode: mode, owner: owner, group: group,
         validate: validate, backup: backup)
     end
 
     def package_config(path, package:, service: nil, source: UNSET, content: UNSET, validate: UNSET, backup: UNSET)
+      raise EvaluationError, "package_config does not accept a block" if block_given?
       unless @entry.builtin && source_location[:builtin]
         raise EvaluationError, "package_config is only available in built-in modules and features"
       end
@@ -678,6 +530,7 @@ module Dotm
     end
 
     def directory(path, source: UNSET, mode: UNSET, file_mode: UNSET, owner: UNSET, group: UNSET, exclude: UNSET, metadata: UNSET)
+      raise EvaluationError, "directory does not accept a block" if block_given?
       validate_target_path(path)
       unless metadata.equal?(UNSET)
         raise EvaluationError, "legacy directory metadata #{metadata.inspect}; migrate permissions to Ruby and empty directories to .keep"
@@ -707,6 +560,7 @@ module Dotm
     end
 
     def symlink(path, to:, owner: UNSET, group: UNSET, validate: UNSET)
+      raise EvaluationError, "symlink does not accept a block" if block_given?
       validate_target_path(path)
       target_value, = priority_value(to)
       unless String === target_value && !target_value.empty? && !target_value.include?("\0")
@@ -720,23 +574,27 @@ module Dotm
     end
 
     def resource_text(name)
+      raise EvaluationError, "resource_text does not accept a block" if block_given?
       path = @evaluation.resource_path(source_directory, name)
       bytes = @evaluation.read_resource(path, builtin_resources: (@entry.resources if @entry.builtin))
       decode_resource_text(bytes, path, "resource_text")
     end
 
     def workspace_resource_text(name)
+      raise EvaluationError, "workspace_resource_text does not accept a block" if block_given?
       path = @evaluation.workspace_path(name, operation: "workspace_resource_text")
       decode_resource_text(@evaluation.read_workspace_resource(path), path, "workspace_resource_text")
     end
 
     def workspace_resource_bytes(name)
+      raise EvaluationError, "workspace_resource_bytes does not accept a block" if block_given?
       operation = "workspace_resource_bytes"
       path = @evaluation.workspace_path(name, operation: operation)
       @evaluation.read_workspace_resource(path, operation: operation)
     end
 
     def template(name, **locals)
+      raise EvaluationError, "template does not accept a block" if block_given?
       path = @evaluation.resource_path(source_directory, name)
       erb = TemplateERB.new(@evaluation.read_code(path, builtin_resources: (@entry.resources if @entry.builtin)).dup.force_encoding(Encoding::UTF_8))
       erb.filename = path
@@ -758,10 +616,12 @@ module Dotm
     end
 
     def default(value)
+      raise EvaluationError, "default does not accept a block" if block_given?
       Modifier.new("default", value)
     end
 
     def force(value)
+      raise EvaluationError, "force does not accept a block" if block_given?
       Modifier.new("force", value)
     end
 
@@ -772,57 +632,6 @@ module Dotm
       part = {kind: "secret", item: {name: relative.freeze}, source: origin.slice(:path, :line, :builtin)}
       part[:format] = format.to_s unless format == :raw
       Secret.new([part])
-    end
-
-    def account_ssh_options(identity_secret, identity_file, authorized_keys, authorized_keys_files, site)
-      options = {}
-      if identity_secret.nil?
-        raise EvaluationError, "account identity_file requires identity_secret" unless identity_file.nil?
-      else
-        path = identity_file.nil? ? "~/.ssh/id_rsa" : identity_file
-        reserved = %w[authorized_keys authorized_keys2 config environment known_hosts known_hosts.old rc]
-        unless String === path && path.ascii_only? && path.match?(%r{\A~/\.ssh/[A-Za-z0-9_][A-Za-z0-9_.-]*\z}) &&
-            !reserved.include?(path.delete_prefix("~/.ssh/"))
-          raise EvaluationError, "account identity_file must name a private-key file directly under ~/.ssh"
-        end
-
-        value, priority = priority_value(identity_secret)
-        secret = secret_at(value, :raw, site)
-        options[:identity] = {path: path.dup, priority: priority, content: render_file_content(secret, priority)}
-      end
-
-      if !authorized_keys.nil? && !authorized_keys_files.nil?
-        raise EvaluationError, "authorized_keys and authorized_keys_files are mutually exclusive"
-      end
-
-      unless authorized_keys_files.nil?
-        paths, priority = priority_value(authorized_keys_files)
-        keys = validate.list(paths, "authorized_keys_files", allow_single: true) do |path, label|
-          key = workspace_resource_text(path).gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
-          validate.openssh_public_key(key, "#{label} (#{path.inspect})")
-        end
-      end
-      unless authorized_keys.nil?
-        values, priority = priority_value(authorized_keys)
-        keys = validate.list(values, "authorized_keys", allow_single: true, allow_empty: true) do |key, label|
-          validate.openssh_public_key(key, label)
-        end
-      end
-      if keys
-        options[:authorization] = {
-          path: "~/.ssh/authorized_keys", priority: priority,
-          content: file_content(keys.map { |key| key + "\n" }.join, {kind: "literal"}, priority)
-        }
-      end
-      options
-    end
-
-    def require_account_authorized_keys
-      unless @entry.builtin && @entry.name == "builtin/base" && target_user
-        raise EvaluationError, "require_account_authorized_keys is reserved for the built-in base feature"
-      end
-
-      @evaluation.require_account_authorized_keys(target_user, source_location, @feature_calls)
     end
 
     def declare_file(path, source:, content:, validate:, backup:, mode: UNSET, owner: UNSET, group: UNSET, attributes: {})
@@ -934,179 +743,6 @@ module Dotm
       value
     end
 
-    def declare_systemd_service(name, scope: nil, enabled: UNSET, &block)
-      declare_unit_file("service", name, nil, scope, block)
-      declare_unit_enablement(name, enabled, scope) unless UNSET.equal?(enabled)
-      name.dup
-    end
-
-    def declare_systemd_timer(name, scope: nil, enabled: UNSET, &block)
-      declare_unit_file("timer", name, nil, scope, block)
-      declare_unit_enablement(name, enabled, scope) unless UNSET.equal?(enabled)
-      name.dup
-    end
-
-    def declare_systemd_mount(where, scope: nil, enabled: UNSET, &block)
-      unless scope.nil? || scope == :system
-        raise EvaluationError, "systemd.mount requires scope: :system"
-      end
-      raise EvaluationError, "systemd.mount definition requires a block" unless block
-
-      unit_name = mount_unit_name(where, "mount")
-      if scope.nil? && @user_override
-        STDERR.puts "warning: #{@evaluation.format_location(source_location)}: systemd.mount #{where.inspect} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
-      end
-      definition = MountDefinition.new(self, where)
-      definition.instance_eval(&block)
-      body = file_content(definition.render, {kind: "literal"}, "normal")
-      declare("systemd_unit_file", [unit_name], {scope: "system"}, body, nil)
-      declare_unit_enablement(unit_name, enabled, :system) unless UNSET.equal?(enabled)
-      unit_name
-    end
-
-    def declare_systemd_automount(where, scope: nil, enabled: UNSET, &block)
-      unless scope.nil? || scope == :system
-        raise EvaluationError, "systemd.automount requires scope: :system"
-      end
-      raise EvaluationError, "systemd.automount definition requires a block" unless block
-
-      unit_name = mount_unit_name(where, "automount")
-      if scope.nil? && @user_override
-        STDERR.puts "warning: #{@evaluation.format_location(source_location)}: systemd.automount #{where.inspect} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
-      end
-      definition = AutomountDefinition.new(self, where)
-      definition.instance_eval(&block)
-      body = file_content(definition.render, {kind: "literal"}, "normal")
-      declare("systemd_unit_file", [unit_name], {scope: "system"}, body, nil)
-      declare_unit_enablement(unit_name, enabled, :system) unless UNSET.equal?(enabled)
-      unit_name
-    end
-
-    def declare_systemd_tmpfiles(name, scope: nil, &block)
-      unless String === name && name.bytesize <= 255 &&
-          name.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
-        raise EvaluationError, "invalid tmpfiles name: expected a .conf filename"
-      end
-      resolved_scope, target_account = resolve_scope(scope, "systemd.tmpfiles")
-      raise EvaluationError, "systemd.tmpfiles definition requires a block" unless block
-
-      definition = TmpfilesDefinition.new(self)
-      definition.instance_eval(&block)
-      body = file_content(definition.render, {kind: "literal"}, "normal")
-      declare("systemd_tmpfiles", [name], {scope: resolved_scope.to_s}, body, target_account)
-      name.dup
-    end
-
-    def declare_systemd_dropin(name, fragment, scope: nil, &block)
-      unless String === fragment && fragment.bytesize <= 255 &&
-          fragment.match?(/\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf\z/)
-        raise EvaluationError, "invalid drop-in name: expected a .conf filename"
-      end
-      suffix = systemd_unit_suffix(name, max_bytes: 253)
-      raise EvaluationError, "invalid systemd unit name for drop-in" unless suffix
-
-      declare_unit_file(suffix, name, fragment, scope, block)
-      name.dup
-    end
-
-    def declare_systemd_enablement_list(
-      names,
-      enabled,
-      scope: nil,
-      priority: nil,
-      refuse_if_active: nil,
-      restart_on: nil,
-      reload_on: nil,
-      try_restart_on: nil
-    )
-      label = enabled ? "systemd.enable" : "systemd.disable"
-      units = names.flatten
-      raise EvaluationError, "#{label} requires one or more systemd unit names" if units.empty?
-
-      priority_name = case priority
-      when nil then "normal"
-      when :default then "default"
-      when :force then "force"
-      else
-        raise EvaluationError, "#{label}: invalid priority #{priority.inspect}; expected :default or :force"
-      end
-
-      guards = unless refuse_if_active.nil?
-        validate.list(refuse_if_active, "refuse_if_active") do |name, entry|
-          unless systemd_unit_suffix(name) == "service" && !name.end_with?("@.service")
-            raise EvaluationError, "#{entry} must be a concrete .service name"
-          end
-          name
-        end
-      end
-      triggers = {
-        restart_on: restart_on,
-        reload_on: reload_on,
-        try_restart_on: try_restart_on
-      }.compact
-      wrapped = wrap_priority(enabled, priority_name)
-      units.each do |unit_name|
-        if Modifier === unit_name
-          raise EvaluationError, "#{label}: use priority: :default or priority: :force instead of wrapping the unit name"
-        end
-        declare_unit_enablement(unit_name, wrapped, scope, refuse_if_active: guards, triggers: triggers)
-      end
-      nil
-    end
-
-    def declare_systemd_env(name, values, scope: nil)
-      unless systemd_unit_suffix(name, max_bytes: 253) == "service" && Hash === values
-        raise EvaluationError, "systemd.env requires a .service name and a hash of variables"
-      end
-      resolved_scope, target_account = resolve_systemd_scope("service", scope, "systemd.env")
-      values.each do |key, raw|
-        value, = priority_value(raw)
-        valid = String === key && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
-        valid &&= if key == "PATH"
-          Array === value && value.all? { |path| valid_environment_directory?(path) }
-        else
-          String === value && !value.match?(/[\x00\r\n]/)
-        end
-        raise EvaluationError, "invalid systemd environment value for #{key.inspect} in #{name}" unless valid
-      end
-      declare("systemd_unit", [name], {scope: resolved_scope.to_s, environment: values}, nil, target_account)
-    end
-
-    def module_param(name, required, default, merge, values)
-      raise EvaluationError, "module param requires a symbol" unless Symbol === name
-      raise EvaluationError, "duplicate module parameter #{name.inspect}" if params.key?(name)
-      unless merge.nil? || merge == :by_key || merge == :set
-        raise EvaluationError, "module parameter #{name.inspect}: merge must be :by_key or :set"
-      end
-      if merge == :by_key && !default.equal?(UNSET) &&
-          !(Hash === default && default.keys.all? { |key| String === key || Symbol === key })
-        raise EvaluationError, "module parameter #{name.inspect}: default must be a map with string or symbol keys"
-      end
-
-      site = source_location
-      if merge == :set && !default.equal?(UNSET)
-        default = @secret_references.capture(default, secret_source(site))
-        default = @evaluation.modules.canonical_set(default, name.inspect, references: @secret_references)
-      end
-      value = @evaluation.modules.parameter(@module_origin, @module_calls, name, merge, site, UNSET)
-      provided = !value.equal?(UNSET)
-      resolved = if provided
-        value
-      elsif !default.equal?(UNSET)
-        merge == :set ? default : @secret_references.capture(default, secret_source(site))
-      elsif required
-        sites = @module_calls.map { |call| "#{call.site[:path]}:#{call.site[:line]}" }.uniq
-        raise EvaluationError, "module #{@module_origin[:name].inspect}: missing required parameter #{name.inspect} (called at #{sites.join(', ')})"
-      end
-      store_param(name, resolved, provided, values)
-    end
-
-    def store_param(name, value, provided, allowed)
-      validate.enum(value, allowed, "parameter #{name.inspect}") unless allowed.equal?(UNSET)
-      @provided_params[name] = provided
-      params[name] = value
-    end
-
     def validate_output_key(name, site, label)
       unless Symbol === name && name.name.match?(/\A[a-z][a-z0-9_]{0,63}\z/)
         raise EvaluationError, "#{@evaluation.format_location(site)}: #{label} name must be a lowercase symbol matching /[a-z][a-z0-9_]*/ (1..64 chars)"
@@ -1176,153 +812,8 @@ module Dotm
       end
     end
 
-    def mount_unit_name(where, suffix)
-      unless String === where && where.valid_encoding? && where.start_with?("/") &&
-          !where.match?(/[\x00-\x1f\x7f]/) && !where.rstrip.end_with?("\\") && where == where.rstrip
-        raise EvaluationError, "invalid mount path: expected an absolute path"
-      end
-      if where != "/"
-        parts = where.split("/", -1)[1..]
-        if where.end_with?("/") || where.include?("//") || parts.any? { |part| part == "." || part == ".." }
-          raise EvaluationError, "invalid mount path: expected a canonical absolute path without '.', '..' or trailing '/'"
-        end
-      end
-
-      escaped = if where == "/"
-        "-"
-      else
-        stripped = where.delete_prefix("/")
-        bytes = stripped.bytes
-        bytes.each_with_index.map do |byte, index|
-          if byte == 47 # '/'
-            "-"
-          elsif index == 0 && byte == 46 # leading '.'
-            "\\x2e"
-          elsif (48..57).cover?(byte) || (65..90).cover?(byte) || (97..122).cover?(byte) ||
-              byte == 58 || byte == 95 || byte == 46 # 0-9 A-Z a-z : _ .
-            byte.chr
-          else
-            format("\\x%02x", byte)
-          end
-        end.join
-      end
-      unit_name = "#{escaped}.#{suffix}"
-      if unit_name.bytesize > 255
-        raise EvaluationError, "escaped mount unit name exceeds 255 bytes"
-      end
-      unit_name
-    end
-
-    def systemd_unit_suffix(name, max_bytes: 255)
-      return nil unless String === name && name.bytesize <= max_bytes &&
-          SYSTEMD_UNIT_NAME.match?(name) &&
-          !name.start_with?(".", "@") && name.count("@") <= 1
-
-      name.rpartition(".").last
-    end
-
-    def resolve_systemd_scope(suffix, scope, label, unit: nil)
-      if SYSTEM_ONLY_UNIT_TYPES.include?(suffix)
-        if scope.nil?
-          if @user_override
-            target = unit ? " #{unit.inspect}" : ""
-            STDERR.puts "warning: #{@evaluation.format_location(source_location)}: #{label}#{target} is system-only; ignoring for_user #{@user_override.inspect} and using scope :system"
-          end
-          return [:system, nil]
-        end
-        unless scope == :system
-          raise EvaluationError, "#{label}: systemd .#{suffix} units require scope: :system"
-        end
-        return [:system, nil]
-      end
-      resolved = scope.nil? ? (target_user ? :user : :system) : scope
-      unless resolved == :system || (resolved == :user && target_user)
-        raise EvaluationError, "#{label} requires a target user for :user scope or :system scope"
-      end
-      [resolved, resolved == :user ? target_user : nil]
-    end
-
     def wrap_priority(value, priority)
       priority == "normal" ? value : Modifier.new(priority, value)
-    end
-
-    def declare_unit_enablement(name, enabled_value, scope, refuse_if_active: nil, triggers: {})
-      suffix = systemd_unit_suffix(name)
-      unless suffix
-        raise EvaluationError, "expected a valid systemd unit name"
-      end
-      boolean, = priority_value(enabled_value)
-      unless boolean.equal?(true) || boolean.equal?(false)
-        raise EvaluationError, "systemd enabled state must be true or false"
-      end
-      resolved_scope, target_account = resolve_systemd_scope(
-        suffix, scope, boolean ? "systemd.enable" : "systemd.disable", unit: name
-      )
-      attributes = {scope: resolved_scope.to_s, enabled: enabled_value, running: enabled_value}
-      if refuse_if_active
-        unless resolved_scope == :system && suffix == "service" && !name.end_with?("@.service")
-          raise EvaluationError, "refuse_if_active requires a concrete .service with scope: :system"
-        end
-        if refuse_if_active.include?(name)
-          raise EvaluationError, "refuse_if_active cannot include the service being enabled (#{name})"
-        end
-        attributes[:refuse_if_active] = refuse_if_active
-      end
-      unless triggers.empty?
-        unless boolean && !name.end_with?("@.#{suffix}")
-          raise EvaluationError, "restart_on/reload_on/try_restart_on require a concrete unit in systemd.enable"
-        end
-        triggers.each do |option, raw|
-          paths = String === raw ? [raw] : raw
-          unless paths.is_a?(Array) && !paths.empty?
-            raise EvaluationError, "#{option} must be a path string or nonempty array of paths"
-          end
-          normalized = paths.map do |path|
-            unless path.is_a?(String)
-              raise EvaluationError, "#{option} entries must be path strings"
-            end
-            validate_target_path(path, user: target_account)
-            parts = path.split("/")
-            has_entry = parts.any? { |part| !part.empty? && part != "." && part != "~" }
-            unless !path.include?("\0") &&
-                (path.start_with?("/") || (resolved_scope == :user && path.start_with?("~/"))) &&
-                has_entry && !parts.include?("..")
-              raise EvaluationError, "#{option} requires absolute or home-relative paths without '..'"
-            end
-            path
-          end.uniq
-          attributes[option] = normalized
-        end
-      end
-      declare("systemd_unit", [name], attributes, nil, target_account)
-    end
-
-    def declare_unit_file(expected_suffix, name, fragment, scope, block)
-      suffix = systemd_unit_suffix(name, max_bytes: fragment ? 253 : 255)
-      unless suffix == expected_suffix
-        raise EvaluationError, "invalid #{expected_suffix} name: expected a .#{expected_suffix} unit name"
-      end
-      label = fragment ? "systemd.dropin" : "systemd.#{expected_suffix}"
-      resolved_scope, target_account = resolve_systemd_scope(suffix, scope, label, unit: name)
-      raise EvaluationError, "#{label} definition requires a block" unless block
-
-      definition = case suffix
-      when "service" then ServiceDefinition.new(self, !fragment.nil?, scope: resolved_scope)
-      when "timer" then TimerDefinition.new(self, !fragment.nil?)
-      else GenericDropinDefinition.new(self, suffix)
-      end
-      definition.instance_eval(&block)
-      body = file_content(definition.render, {kind: "literal"}, "normal")
-      kind = suffix == "service" ? "systemd_service" : "systemd_unit_file"
-      declare(kind, [name, fragment].compact, {scope: resolved_scope.to_s}, body, target_account)
-      if suffix == "service"
-        if definition.sysuser_name
-          declare("systemd_sysuser", [definition.sysuser_name], {}, nil, nil)
-        end
-        if !fragment && !definition.env_entries.empty?
-          declare_systemd_env(name, definition.env_entries, scope: resolved_scope)
-        end
-      end
     end
 
     def evaluate_file(path)
@@ -1402,27 +893,6 @@ module Dotm
       declare("boot", [], {bootloader: "systemd_boot", kernels: kernels, kernel_params: kernel_params},
         nil, nil, site)
       declare("packages", ["systemd", "mkinitcpio", *kernels], {}, nil, nil, site)
-    end
-
-    def validate_password_hash(password_hash)
-      value, priority = priority_value(password_hash)
-      unless String === value && value.valid_encoding? && value.ascii_only? &&
-          value.bytesize >= 13 && value.start_with?("$") &&
-          value.match?(/\A[\x21-\x39\x3b-\x7e]+\z/)
-        raise EvaluationError, "account password_hash must be a valid crypt(3) password hash"
-      end
-
-      [value, priority]
-    end
-
-    def declare_default_account
-      @declaring_default_account = true
-      nopasswd = UNSET.equal?(@default_user_nopasswd) ? true : @default_user_nopasswd
-      options = {nopasswd: nopasswd}
-      options[:password_hash] = @default_user_password_hash unless UNSET.equal?(@default_user_password_hash)
-      account(@default_user, **options)
-    ensure
-      @declaring_default_account = false
     end
 
     def declare(kind, arguments, attributes = {}, content = nil, target_account = target_user, site = source_location)
