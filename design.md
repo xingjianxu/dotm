@@ -6,6 +6,15 @@
 
 从 [GitHub Issues](https://github.com/xingjianxu/dotm/issues) 查找各项能力的任务正文和直接前置。参与开发前阅读 [AGENTS.md](AGENTS.md)。
 
+## 顶层 DSL 重设计（待实施）
+
+主机声明期望状态，feature 组合能力，发起端按目标平台离线选择实现，module 负责配置具体软件，目标端校验并应用已经解析的资源。首期后端仅支持 Arch Linux。
+
+- [目标语法与各层职责](docs/spec/top-level-dsl.md#layers) · [适配、冲突与合并](docs/spec/top-level-dsl.md#resolution) · [Arch 实现与迁移](docs/spec/top-level-dsl.md#surface)
+- [验收矩阵](docs/testing/top-level-dsl.md) · [GitHub 实施计划与依赖](https://github.com/xingjianxu/dotm/issues/525)
+
+下表仍指向当前版本的规范。各领域交付时同步更新对应章节。
+
 ## 设计章节索引
 
 | 原章节 | 现行规范 |

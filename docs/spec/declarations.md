@@ -1,5 +1,7 @@
 # Ruby 声明、module、模板与资源合并
 
+本文记录现行入口。新版主机、feature、module 和资源的可见范围见[顶层 DSL 目标规范](top-level-dsl.md#layers)，升级方法见[迁移边界](top-level-dsl.md#migration)。
+
 <a id="ruby"></a>
 
 ## Ruby 声明、feature 与模板

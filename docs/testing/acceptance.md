@@ -1,5 +1,7 @@
 # 实施顺序与验收
 
+新版顶层 DSL 与 Arch 后端的预期行为见[分域及集成验收矩阵](top-level-dsl.md)。实测证据按[任务依赖](https://github.com/xingjianxu/dotm/issues/525)分批登记。
+
 <a id="first-milestone"></a>
 
 ## 首个里程碑：一份包在本机与远程完成应用

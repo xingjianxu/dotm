@@ -2,6 +2,8 @@
 
 dotm 使用系统自带的 Ruby 3.2+ 对配置仓库求值。每台主机的配置写在 `hosts/<名称>.rb`（或 `hosts/<名称>/host.rb`），可复用的功能组合写在 `features/<名称>.rb`（或 `features/<名称>/feature.rb`），独立配置单元写在 `modules/<名称>.rb`（或 `modules/<名称>/module.rb`）。
 
+本页介绍当前版本的可用语法。[新版顶层 DSL 设计](https://github.com/xingjianxu/dotm/blob/master/docs/spec/top-level-dsl.md)和[实施进度](https://github.com/xingjianxu/dotm/issues/525)供提前了解。请等对应功能发布后再迁移主机配置。
+
 > [!WARNING]
 > Ruby 配置会在管理机的当前用户权限下执行，请只运行你信任的配置仓库。求值时 dotm 会自动传入 `--disable-gems` 并清理 `RUBYOPT`/`GEM_*`/`BUNDLE_*`，避免本机 Ruby 开发环境干扰配置结果。
 

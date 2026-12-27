@@ -1,5 +1,7 @@
 # `networks` 高级声明式 DSL
 
+本文记录现行网络语法。新版的[网络意图与 Arch 实现](top-level-dsl.md#network)将把软件专用配置移至 module。实施进度见[计划 #525](https://github.com/xingjianxu/dotm/issues/525)。
+
 ## 定位与分层
 
 `networks` 是与 `disks`、`boot` 同级的高级声明式网络 DSL。它通过 Network Compiler 将拓扑、地址、服务与策略统一解析、校验并编译为现有内置模块调用（`network/networkmanager`、`network/pppoe`、`network/easytier`、`network/dnsmasq`、`network/ddns-go`、`system/base`、`network/nftables`、`network/dae` 及可扩展自定义后端），保持 `高级 DSL → Module/Feature → Resource` 单向分层。
