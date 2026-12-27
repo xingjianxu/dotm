@@ -49,6 +49,13 @@ use_module "network/nftables", role: :gateway,
   }
 ~~~
 
+~~~ruby [IPv6 双向转发]
+use_module "system/base", sysctl: { "net.ipv6.conf.all.forwarding" => true }
+use_module "network/nftables", role: :gateway,
+  ipv6_forward_policy: :accept,
+  extra_config: 'add rule inet dotm_filter ipv6_forward_extra iifname "ppp0" tcp dport 25 drop'
+~~~
+
 ~~~ruby [IPv6 网关白名单]
 use_module "system/base", sysctl: { "net.ipv6.conf.all.forwarding" => true }
 use_module "network/nftables", role: :gateway,
@@ -64,7 +71,9 @@ use_module "network/nftables", role: :gateway,
 
 把接口、地址和 SSH 端口换成实机值。网关默认放行接口间 IPv4 转发，实际可达性还取决于路由和外部防火墙。出网示例只转换从 `lan0`、`lan1` 或 `wg0` 经 `ppp0` 发出的 IPv4 流量。入站示例将来自 `wan0`、发往本机 TCP 8443 的新连接转给 `10.10.0.20:443`。
 
-IPv6 示例允许 `eno3` 经 `ppp0` 出网及接收回包。`ppp0` 发起的新连接只允许到达 `eno3` 上指定地址的 TCP 443。请把示例中的 IPv6 地址换成当前可路由的服务地址，分配前缀变化时同步更新该规则。
+IPv6 双向转发示例丢弃从 `ppp0` 进入、目标为 TCP 25 的新连接。其他可路由的 IPv6 新连接默认放行，包括公网到内网设备的连接。
+
+IPv6 网关白名单示例允许 `eno3` 经 `ppp0` 出网及接收回包。`ppp0` 发起的新连接只允许到达 `eno3` 上指定地址的 TCP 443。请把示例中的 IPv6 地址换成当前可路由的服务地址，分配前缀变化时同步更新该规则。
 
 普通应用首次在目标机接管主配置时，按[校验与生效](#校验与生效)中的首装步骤核对备份。
 

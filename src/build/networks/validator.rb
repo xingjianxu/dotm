@@ -318,6 +318,9 @@ module Dotm
 
         role = fw.effective_role(@registry)
         if role == :host
+          if fw.ipv6_forward_policy
+            raise EvaluationError, "#{loc(fw.ipv6_forward_policy_site)}: firewall ipv6_forward_policy requires role :gateway"
+          end
           if !fw.masquerades.empty? || !fw.forwards.empty? || !fw.port_forwards.empty? || !fw.mss_clamp.empty?
             raise EvaluationError, "#{loc(fw.role_site || fw.site)}: firewall role :host cannot declare masquerade, forward, port_forward or mss_clamp"
           end
@@ -367,7 +370,7 @@ module Dotm
             if (endpoint = @registry.endpoints[rule.to]) && endpoint.family != :ipv6
               raise EvaluationError, "#{loc(rule.site)}: firewall ipv6 forward to IPv4 endpoint #{rule.to.inspect} is invalid"
             end
-            if fw.ipv6_forward_policy == :unmanaged
+            if fw.ipv6_forward_policy && fw.ipv6_forward_policy != :drop
               raise EvaluationError, "#{loc(rule.site)}: firewall ipv6 forward requires ipv6_forward_policy: :drop"
             end
           elsif fw.forward_policy && fw.forward_policy != :drop

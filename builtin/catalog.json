@@ -1743,10 +1743,11 @@
           "default": "unmanaged",
           "default_expr": ":unmanaged",
           "values": [
-            ":unmanaged",
-            ":drop"
+            ":accept",
+            ":drop",
+            ":unmanaged"
           ],
-          "values_expr": "[:unmanaged, :drop]",
+          "values_expr": "[:accept, :drop, :unmanaged]",
           "merge": null
         },
         {

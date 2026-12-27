@@ -853,6 +853,32 @@ fn invalid_rules_are_rejected_during_evaluation() {
 }
 
 #[test]
+fn ipv6_accept_manages_only_ipv6_when_ipv4_is_unmanaged() {
+    let root = TempDir::new().unwrap();
+    let bundle = build(
+        root.path(),
+        r#"
+use_module "network/nftables", role: :gateway, package: nil,
+  forward_policy: :unmanaged, ipv6_forward_policy: :accept,
+  extra_config: "add rule inet dotm_filter ipv6_forward_extra tcp dport 25 drop"
+"#,
+    );
+    let rules = render_blob(&bundle, "file", CONFIG);
+    let filter = r#"table inet dotm_filter {
+  chain ipv6_forward_extra {}
+  chain ipv6_forward {
+    type filter hook forward priority filter; policy accept;
+    meta nfproto ipv6 ct state invalid drop
+    meta nfproto ipv6 ct state { established, related } accept
+    meta nfproto ipv6 jump ipv6_forward_extra
+  }
+}
+"#;
+    assert!(rules.contains(filter), "{rules}");
+    assert!(rules.ends_with("add rule inet dotm_filter ipv6_forward_extra tcp dport 25 drop\n"));
+}
+
+#[test]
 fn strict_ipv6_forwarding_keeps_ipv4_nat_and_matches_the_destination_and_port() {
     let root = TempDir::new().unwrap();
     let ipv4 = r#"
@@ -869,6 +895,7 @@ use_module "network/nftables", role: :gateway, forward_policy: :drop,
         CONFIG,
     );
     assert_eq!(unmanaged, baseline);
+    assert!(!baseline.contains("ipv6_forward"));
 
     let strict = render_blob(
         &build(
@@ -895,12 +922,14 @@ use_module "network/nftables", role: :gateway, forward_policy: :drop,
     ] {
         assert!(forward.lines().any(|line| line.trim() == rule), "{forward}");
     }
+    assert!(forward.ends_with(
+        "ct state new accept\n    meta nfproto ipv6 jump ipv6_forward_extra\n    meta nfproto ipv6 drop\n"
+    ), "{forward}");
     assert_eq!(
-        forward.lines().last().unwrap().trim(),
-        "meta nfproto ipv6 drop"
-    );
-    assert_eq!(
-        strict.replace(&format!("  chain ipv6_forward {{\n{forward}  }}\n"), ""),
+        strict.replace(
+            &format!("  chain ipv6_forward_extra {{}}\n  chain ipv6_forward {{\n{forward}  }}\n"),
+            ""
+        ),
         baseline,
     );
 }
@@ -912,6 +941,18 @@ fn ipv6_forwarding_rejects_invalid_or_inactive_rules() {
         (
             "role: :host, ipv6_forward_policy: :drop",
             "ipv6_forward_policy",
+        ),
+        (
+            "role: :gateway, ipv6_forward_policy: :accept, ipv6_forward: {test: {in_interface: 'lan0', out_interface: 'ppp0'}}",
+            "requires ipv6_forward_policy: :drop",
+        ),
+        (
+            "role: :gateway, extra_config: 'add rule inet dotm_filter ipv6_forward_extra drop'",
+            "active extension chains",
+        ),
+        (
+            "role: :gateway, forward_policy: :unmanaged, ipv6_forward_policy: :accept, extra_config: 'add rule inet dotm_filter forward_extra drop'",
+            "active extension chains",
         ),
         ("role: :host, ipv6_forward: nil", "ipv6_forward"),
         (

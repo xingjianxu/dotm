@@ -666,8 +666,8 @@ module Dotm
 
       def ipv6_forward_policy(value)
         site = @evaluation.source_location
-        unless %i[unmanaged drop].include?(value)
-          raise EvaluationError, "#{loc(site)}: firewall ipv6_forward_policy must be :unmanaged or :drop, got #{value.inspect}"
+        unless %i[accept drop unmanaged].include?(value)
+          raise EvaluationError, "#{loc(site)}: firewall ipv6_forward_policy must be :accept, :drop or :unmanaged, got #{value.inspect}"
         end
         set_scalar(:ipv6_forward_policy, value, site, "ipv6_forward_policy")
       end
