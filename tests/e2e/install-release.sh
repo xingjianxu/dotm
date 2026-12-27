@@ -42,7 +42,7 @@ while (($#)); do
 done
 printf '%s\n' "$url" >> "$DOTM_RELEASE_FIXTURE/http.log"
 case $url in
-    https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json)
+    https://xingjianxu.github.io/dotm/dotm-install-channel.json)
         response=latest.json ;;
     https://api.github.com/repos/xingjianxu/dotm/releases/latest)
         response=release.json ;;
@@ -115,6 +115,14 @@ run_channel resolve latest --require bundle-v1 --index-out "$scratch/selected.js
     jq -e --arg sha "$newer" --arg digest "$digest" \
         '.git_sha == $sha and .sha256 == $digest and .arch == "x86_64" and .capabilities == ["bundle-v1"]'
 cmp -- "$scratch/selected.json" "$responses/latest.json"
+index_url=https://xingjianxu.github.io/dotm/dotm-install-channel.json
+[[ $(<"$scratch/http.log") == "$index_url" ]]
+: > "$scratch/http.log"
+mv -- "$responses/latest.json" "$scratch/unavailable.json"
+expect_failure 'no installation index' resolve latest --index-out "$scratch/selected.json"
+[[ $(<"$scratch/http.log") == "$index_url" ]]
+mv -- "$scratch/unavailable.json" "$responses/latest.json"
+cmp -- "$scratch/selected.json" "$responses/latest.json"
 for selector in stable v1.2.3; do
     run_channel resolve "$selector" |
         jq -e --arg sha "$older" '.tag == "v1.2.3" and .version == "1.2.3" and .git_sha == $sha'
@@ -153,15 +161,49 @@ legacy_tree=$(printf '100644 blob %s\tdotm-install-channel.json\n' "$legacy_blob
 legacy_commit=$(git --git-dir="$scratch/remote.git" commit-tree "$legacy_tree" -m 'Legacy index fixture')
 git --git-dir="$scratch/remote.git" update-ref "$index_ref" "$legacy_commit"
 
+# Exercise both publishers against the same Pages branch.
+dist=$scratch/source/docs/site/.vitepress/dist
+mkdir -p scripts/release "$dist"
+cp -- "$repo/scripts/release/deploy-docs.sh" scripts/release/
+deploy_docs() {
+    bash scripts/release/deploy-docs.sh --skip-build --remote "$scratch/remote.git"
+}
+pages_file() {
+    git --git-dir="$scratch/remote.git" show "gh-pages:$1"
+}
+printf 'first site\n' > "$dist/index.html"
+deploy_docs
+# A Pages rejection must not advance the legacy index on its own.
+cat > "$scratch/remote.git/hooks/update" <<'BASH'
+#!/usr/bin/env bash
+[[ $1 != refs/heads/gh-pages ]]
+BASH
+chmod +x "$scratch/remote.git/hooks/update"
+expect_failure 'failed to update remote channel refs' advance-latest "$scratch/remote.git" "$responses/latest.json"
+[[ $(git --git-dir="$scratch/remote.git" rev-parse "$index_ref") == "$legacy_commit" ]]
+rm -- "$scratch/remote.git/hooks/update"
 run_channel advance-latest "$scratch/remote.git" "$responses/latest.json"
 latest_commit=$(git --git-dir="$scratch/remote.git" rev-parse "$index_ref")
 git --git-dir="$scratch/remote.git" merge-base --is-ancestor "$legacy_commit" "$latest_commit"
 git --git-dir="$scratch/remote.git" show "$index_ref:dotm-install-channel.json" > "$scratch/published.json"
 cmp -- "$scratch/published.json" "$responses/latest.json"
+pages_file index.html | cmp - "$dist/index.html"
+pages_file dotm-install-channel.json | cmp - "$responses/latest.json"
+printf 'second site\n' > "$dist/index.html"
+deploy_docs
+pages_file index.html | cmp - "$dist/index.html"
+pages_file dotm-install-channel.json | cmp - "$responses/latest.json"
+pages_commit=$(git --git-dir="$scratch/remote.git" rev-parse gh-pages)
+cp -- "$scratch/older.json" "$dist/dotm-install-channel.json"
+if deploy_docs; then
+    printf 'Unexpected documentation deployment with a reserved release index\n' >&2
+    exit 1
+fi
 
 # Replaying the older build later must preserve the exact remote index commit.
 run_channel advance-latest "$scratch/remote.git" "$scratch/older.json"
 [[ $(git --git-dir="$scratch/remote.git" rev-parse "$index_ref") == "$latest_commit" ]]
+[[ $(git --git-dir="$scratch/remote.git" rev-parse gh-pages) == "$pages_commit" ]]
 
 formal_pages=$responses/formal-pages.json
 cat > "$formal_pages" <<'JSON'

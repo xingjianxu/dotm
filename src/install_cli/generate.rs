@@ -1070,7 +1070,7 @@ pub(super) fn requirements(
         ));
     }
     sources.insert(if channel == "latest" {
-        "https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json".to_owned()
+        "https://xingjianxu.github.io/dotm/dotm-install-channel.json".to_owned()
     } else {
         "https://api.github.com/repos/xingjianxu/dotm".to_owned()
     });

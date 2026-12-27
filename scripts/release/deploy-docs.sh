@@ -35,6 +35,8 @@ if (( ! skip_build )); then
     npm --prefix "$repo/docs/site" run build
 fi
 [[ -f "$dist/index.html" ]] || die "missing built documentation entry: $dist/index.html"
+index_name=dotm-install-channel.json
+[[ ! -e "$dist/$index_name" && ! -L "$dist/$index_name" ]] || die "$index_name is reserved for the release channel"
 touch "$dist/.nojekyll"
 
 scratch=$(mktemp -d)
@@ -61,6 +63,10 @@ parents=()
 if observed=$(git -C "$repo" ls-remote --refs -- "$remote" "refs/heads/$branch") && [[ -n "$observed" ]]; then
     git -C "$repo" fetch --no-tags --no-write-fetch-head -- "$remote" "refs/heads/$branch:$ref"
     old_commit=$(git -C "$repo" rev-parse "$ref")
+    # The release publisher owns the index on the same branch.
+    git -C "$repo" ls-tree "$old_commit" -- "$index_name" |
+        GIT_INDEX_FILE="$index_file" git -C "$repo" update-index --index-info
+    tree=$(GIT_INDEX_FILE="$index_file" git -C "$repo" write-tree)
     old_tree=$(git -C "$repo" rev-parse "$old_commit^{tree}")
     if [[ "$old_tree" == "$tree" ]]; then
         printf 'dotm docs: %s/%s already matches built site (%s).\n' "$remote" "$branch" "$tree"

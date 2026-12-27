@@ -129,7 +129,7 @@ smoke_current_update() (
     manifest=$(realpath -- "$1")
     scratch=$(mktemp -d)
     trap 'rm -rf -- "$scratch"' EXIT
-    index_url=https://raw.githubusercontent.com/xingjianxu/dotm/install-release-index/dotm-install-channel.json
+    index_url=https://xingjianxu.github.io/dotm/dotm-install-channel.json
     cat >"$scratch/curl" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
