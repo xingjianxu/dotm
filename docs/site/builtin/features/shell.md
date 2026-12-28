@@ -9,7 +9,7 @@
   path="builtin/features/shell/feature.rb"
   pkg="fish、ripgrep、fd、fzf、bat、eza、zoxide"
   pkg-source="official"
-  :modules="['shell/fish']"
+  :modules="['shell/fish', 'shell/tools']"
   validate="fish --no-config --no-execute %s"
   targets="~/.config/fish/conf.d/50-dotm.fish · ~/.config/fish/functions/*.fish · ~/.config/fish/completions/*.fish"
 />
@@ -37,7 +37,7 @@ zoxide 已加载
 
 <!--@include: ../../../spec/shell.md#params-->
 
-完整的转发接口见 [Fish 模块参数](../modules/shell/fish.md#参数参考)。
+完整的转发接口见 [Fish 模块参数](../modules/shell/fish.md#参数参考)与[终端附加工具参数](../modules/shell/tools.md#参数参考)。
 
 ## 受管资源与生效机制
 

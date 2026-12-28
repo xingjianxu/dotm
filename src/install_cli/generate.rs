@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use dotm::bundle::{
     self, ACCOUNT_SUDOERS, BOOT_SYSTEMD_CAPABILITY, BlobData, BlobFragment, BundleError,
     DISKS_DIRECTORIES_CAPABILITY, DISKS_FSTAB_CAPABILITY, DirectoryIdentity, InstallationBundle,
-    VerifiedBundle,
+    LOGIN_SCENARIOS_CAPABILITY, TARGET_PLATFORM_CAPABILITY, VerifiedBundle,
 };
 use dotm::config::SYSTEM_WORKSPACE;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
@@ -230,6 +230,7 @@ pub(super) fn run(options: InstallArgs, ctx: &RuntimeContext) -> io::Result<u8> 
         &built.verified,
         layout,
         boot_packages,
+        &built.rust_toolchains,
         channel,
         &arch_mirror,
         repository.git,
@@ -513,6 +514,7 @@ pub(super) fn recheck_evaluators(
             .map_err(io::Error::other)?;
         if current.verified.sha256() != built.verified.sha256()
             || current.connections != built.connections
+            || current.rust_toolchains != built.rust_toolchains
         {
             return Err(io::Error::other(
                 "configuration bundle inputs changed during generation",
@@ -1008,6 +1010,7 @@ pub(super) fn requirements(
     bundle: &VerifiedBundle,
     layout: &Layout,
     boot_packages: Vec<String>,
+    rust_toolchains: &[Value],
     channel: &str,
     arch_mirror: &str,
     repository_git: bool,
@@ -1018,7 +1021,6 @@ pub(super) fn requirements(
         packages.insert("git".to_owned());
     }
     let mut aur = BTreeSet::new();
-    let mut rust = Vec::new();
     for partition in &layout.partitions {
         match partition.fs.as_str() {
             "vfat" => packages.insert("dosfstools".to_owned()),
@@ -1045,21 +1047,6 @@ pub(super) fn requirements(
                     .filter_map(Value::as_str)
                     .map(str::to_owned),
             );
-        }
-        if declaration.source.builtin
-            && declaration
-                .module_origin
-                .as_ref()
-                .is_some_and(|module| module.name == "builtin/dev/rust")
-            && declaration.kind == "file"
-            && declaration.arguments.first().and_then(Value::as_str)
-                == Some("~/.config/dotm/rust-toolchains.json")
-            && let Some(BlobData::Plain { blob }) =
-                declaration.content.as_ref().map(|content| &content.data)
-        {
-            let mut request = serde_json::from_slice::<Value>(&bundle.blobs[blob])?;
-            request["account"] = json!(declaration.target_user.as_deref().unwrap_or("root"));
-            rust.push(request);
         }
     }
     let mut sources = BTreeSet::from(["https://github.com/xingjianxu/dotm".to_owned()]);
@@ -1098,6 +1085,8 @@ pub(super) fn requirements(
         ACCOUNT_SUDOERS,
         DISKS_FSTAB_CAPABILITY,
         DISKS_DIRECTORIES_CAPABILITY,
+        TARGET_PLATFORM_CAPABILITY,
+        LOGIN_SCENARIOS_CAPABILITY,
     ] {
         if bundle
             .manifest
@@ -1114,7 +1103,7 @@ pub(super) fn requirements(
             "host": bundle.manifest.host,
             "packages": packages,
             "aur": aur,
-            "rust": rust,
+            "rust": rust_toolchains,
             "dotm_channel": channel,
             "required_capabilities": capabilities,
         }),

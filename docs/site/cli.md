@@ -84,7 +84,7 @@ dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--remount alway
 - `dotm plan` 对比声明与实机状态，按主机展示变更项、待执行动作和删除候选。加 `--verbose` 可查看未变资源和声明来源。预览完整时返回 `0`，包括发现待变更项的情况。
 - `dotm apply` 自动准备配置包，有有效缓存时复用，在目标机加锁重算计划，预检通过后展示本轮计划，执行结束后报告结果。默认自动应用常规变更。可用 `--confirm` 先预览整批再确认。删除候选继续逐项询问。
 
-特权操作通过目标机上的 `dotm.socket` 执行。 [本机特权服务](./usage.md#privileged-socket)
+新版 DSL 先在发起端为目标离线选择实现。预览和应用在目标端核对配置包要求的 Arch Linux 平台。特权操作通过目标机上的 `dotm.socket` 执行。 [新版顶层 DSL](./top-level-dsl.md) · [本机特权服务](./usage.md#privileged-socket)
 
 ### 常用选项
 
@@ -96,7 +96,7 @@ dotm apply [-H <名称> ... | --all] [--confirm | --no-confirm] [--remount alway
 | `--verbose` | 为 `plan` 和 `apply` 的文本报告展开未变资源、差异详情和声明来源。 |
 | `--color <模式>` | 控制文本报告的颜色，可选 `auto`（默认）、`always`、`never`。 |
 | `--icons <模式>` | 选择文本报告的标题图标。取值为 `auto`、`unicode`、`emoji`、`ascii` 或 `never`。 |
-| `--bundle <摘要或路径>` | 优先复用指定包。找不到或已失效时按当前工作区重新选包或构建，并给出提示。 |
+| `--bundle <摘要或路径>` | 按摘要或路径选包。指定包缺失或过期时，新版 DSL 主机返回 `4`。无版本标记的主机默认提示并选用当前工作区的包。 |
 | `--strict-bundle` | 必须与 `--bundle <摘要或路径>` 同用。指定包缺失或不再匹配时返回 `4`，停止该主机的部署。 |
 | `--confirm`、`--no-confirm` | 请求应用前确认，或覆盖用户级确认偏好。详见 [dotm apply](./cli/apply.md#confirm)。 |
 | `--remount always\|never` | 在已挂载受管文件系统的挂载选项变更时预先指定是否重新挂载；省略时在交互终端询问，无交互终端或 `--json` 默认跳过并报告待生效挂载点。详见 [dotm apply](./cli/apply.md#remount)。 |
@@ -253,9 +253,9 @@ dotm init --new [路径] [--host <名称>] [--json]
 dotm init <URL> [路径] [--host <名称>] [--aur-user <账号>] [-i <私钥路径>] [--json]
 ```
 
-无位置参数时在当前目录创建工作区。用 `--new <路径>` 指定其他目录。脚手架创建主机示例并在 `.gitignore` 中补充 `/.current/`，已有主机入口时返回 `4`。两种模式均可用 `--json` 读取报告。
+无位置参数时在当前目录创建工作区。用 `--new <路径>` 指定其他目录。脚手架创建以 `dsl 2` 开头的主机示例，并在 `.gitignore` 中补充 `/.current/`。已有主机入口时返回 `4`。两种模式均可用 `--json` 读取报告。
 
-使用 Git URL 时，以调用者权限执行 `git clone`，保留当前用户的 SSH 密钥、`SSH_AUTH_SOCK` 和 Git 凭据。本地 Git 仓库可通过 `file://<绝对路径>` 克隆。 [dotm init](./cli/init.md)
+使用 Git URL 时，以调用者权限执行 `git clone`，保留已克隆主机文件的 DSL 版本、当前用户的 SSH 密钥、`SSH_AUTH_SOCK` 和 Git 凭据。本地 Git 仓库可通过 `file://<绝对路径>` 克隆。 [dotm init](./cli/init.md)
 
 - 默认目标为 `/etc/dotm`。如果目标目录已存在除 `.current/` 以外的内容，会拒绝覆盖并返回退出码 `4`。
 - 写入 `/etc/dotm` 时保留既有 `/etc/dotm/.current/`（`root:root 0755`），并将仓库内容统一为 `root:dotm`（根目录 `0771`、子目录 `0770`、普通文件 `0660`、可执行文件 `0770`）。`dotm` 组账号启用 `dotm.socket` 后可免 `sudo` 执行。
@@ -351,7 +351,9 @@ dotm env export [--shell fish|sh]
 
 <!--@include: ../spec/cli.md#cli-exit-code-table-->
 
-`build --json` 输出一个对象，`command` 为 `"build"`，`exit_code` 是进程退出码，`hosts` 按请求顺序记录每台主机结果。成功项包含配置包的路径、摘要和工作区指纹。读取单台主机的包路径可用 `dotm build -H lab --json | jq -r ".hosts[0].path"`。
+`build --json` 输出一个对象，`command` 为 `"build"`，`exit_code` 是进程退出码，`hosts` 按请求顺序记录每台主机结果。成功项包含配置包的路径、摘要和工作区指纹。新版 DSL 主机还提供 `resolution`，用于查看适配选择、主机裁决和声明来源。 [构建报告](./cli/build.md)
+
+读取单台主机的包路径可用 `dotm build -H lab --json | jq -r ".hosts[0].path"`。
 
 `plan --json` 和 `apply --json` 各返回一个 JSON 对象，其中包含以下顶层字段。
 

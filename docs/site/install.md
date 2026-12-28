@@ -3,16 +3,28 @@
 在工作区的主机入口声明磁盘。GPT 系统盘预设将 ESP 挂载到 `/boot`，安装器默认使用 systemd-boot 和 Arch 的 `linux` 内核。
 
 ```ruby
+dsl 2
+
 disks do
   disk :system, device: :runtime, preset: :gpt_btrfs, home: true
 end
 ```
 
-要同时提供 LTS 内核并设置启动参数，在主机入口写 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。列表首项用于默认启动。装好后可用同一条声明和 `dotm plan`、`dotm apply` 更新配置，参数在下次启动时生效。磁盘配置见[离线分区与 Snapper](./disks.md)。
+同时提供标准和 LTS 内核时，可以在主机入口写下面的 `boot` 块。首项用于默认启动。装好后可使用同一声明和 `dotm plan`、`dotm apply` 更新配置，参数在下次启动时生效。
+
+```ruby
+boot do
+  kernel :standard
+  kernel :lts
+  params "quiet", "loglevel=4"
+end
+```
+
+未启用 `dsl 2` 的主机使用 `boot bootloader: :systemd_boot, kernels: [:linux, :linux_lts], kernel_params: %w[quiet loglevel=4]`。分区、挂载和快照参见[磁盘布局、挂载与 Snapper](./disks.md)。
 
 新装系统第一次应用改动后的配置包前，联网运行 `sudo pacman -Syu` 初始化软件包同步库。离线维护可提供对应 Arch 仓库快照的同步库。dotm 使用同步库检查软件包和组，再决定本轮需要补装的包。
 
-可选的 `install do … end` 块设置 `dotm_channel` 和 `mirror`。pacman 默认使用清华 TUNA 镜像源。`mirror` 支持镜像根地址（如 `"https://mirrors.ustc.edu.cn/archlinux"`，会自动补全 `/$repo/os/$arch`）或含 `$repo` 和 `$arch` 的完整模板。
+可选的 `install do … end` 块设置 `dotm_channel` 和 `mirror`。pacman 默认使用清华 TUNA 镜像源。用 `mirror "https://mirrors.ustc.edu.cn/archlinux"` 指定镜像根地址，Arch 后端会补全 `/$repo/os/$arch`。如需完整 pacman 模板，用安装器的 `--mirror` 选项。无版本标记的主机也可在 `install` 块内沿用原有模板。
 
 ## 在管理机上生成
 

@@ -141,14 +141,14 @@ module DotmDisk
     end
   end
 
-  def self.declared_layout(host, files, host_path, source, independent_path)
+  def self.declared_layout(host, files, host_path, source, independent_path, dsl_version: DotmDsl.version(source, host_path))
     inline = Inline.find(source, host_path)
     if inline && independent_path
       raise Invalid, "conflicting disk declarations at #{host_path}:#{inline[0]} and #{independent_path}:1"
     end
     return unless inline || independent_path
 
-    context = Declarations.new(files, host)
+    context = Declarations.new(files, host, dsl_version: dsl_version)
     if inline
       line, block = inline
       files.evaluate(context, host_path, line: line, code: block)
@@ -157,7 +157,7 @@ module DotmDisk
       files.evaluate(context, independent_path)
       location = {path: independent_path, line: 1}
     end
-    compiler = Layout.new
+    compiler = Layout.new(dsl_version: dsl_version)
     layout = compiler.compile(context.entries)
     [layout, {source: location, disks: compiler.fstab_config(context.entries)}]
   end

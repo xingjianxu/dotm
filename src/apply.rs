@@ -146,6 +146,9 @@ fn prepare_with_key<'a>(
             permission_denied: false,
         });
     }
+    // Reject a mismatched platform before creating a lock. Recheck under the
+    // lock before recovery or any writes to target state.
+    check_platform(bundle)?;
     let (lock, lock_issue) = match state.lock_apply() {
         Ok(lock) => (Some(lock), None),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -166,6 +169,9 @@ fn prepare_with_key<'a>(
             issue: lock_issue.expect("a failed lock reports an issue"),
             permission_denied: true,
         });
+    }
+    if lock.is_some() {
+        check_platform(bundle)?;
     }
     let installing = install_id.is_some();
     let machine = config::load_machine(machine_path).map_err(config_error)?;
@@ -308,6 +314,17 @@ fn prepare_with_key<'a>(
         lock,
         action_executable: None,
         install_id,
+    })
+}
+
+fn check_platform(bundle: &VerifiedBundle) -> Result<(), PreflightError> {
+    bundle.check_target_platform().map_err(|error| {
+        let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
+        PreflightError {
+            code: if permission_denied { 3 } else { 4 },
+            issue: Issue::message(error.to_string()),
+            permission_denied,
+        }
     })
 }
 

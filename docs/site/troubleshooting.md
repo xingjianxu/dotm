@@ -54,7 +54,9 @@ ruby --disable-gems -rerb -e 'puts RUBY_VERSION'
 
 ### `login_env` 报错提示只能在主机作用域调用
 
-`login_env` 只能在**主机入口顶层**调用，不能写在 `for_user` 块、feature 或 module 中（可以在 `default_user` 之前或之后调用，不受书写顺序影响）。
+登录场景须在 **DSL 2 主机顶层**声明，例如 `login_env :console, :ssh`。需要指定具体 PAM 服务名时，可写在 DSL 2 系统 module 中。无版本标记的主机只允许在主机顶层声明服务名。两种主机入口均可在 `default_user` 前后声明登录环境。
+
+若 `:desktop` 的预检未能确认入口，可在目标机执行 `systemctl show --property=Id,LoadState,ActiveState display-manager.service`，再核对已活动的显示管理器。同一主机需有唯一可用的受支持入口。确认后重新预览。[登录会话配置](./ruby-api.md#环境变量与登录会话)
 
 ### 指定配置包后发生回退或严格模式拒绝使用
 

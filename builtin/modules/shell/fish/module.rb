@@ -9,6 +9,7 @@ param :abbreviations, merge: :by_key, default: {}
 param :shortcuts, default: true, values: [true, false]
 param :greeting
 param :integrations, merge: :by_key, default: {}
+param :tool_integrations, default: {}
 param :plugins, merge: :by_key, default: {}
 param :as_login_shell, default: false, values: [true, false]
 param :functions, merge: :by_key, default: {}
@@ -107,7 +108,9 @@ unless params[:path_prepend].nil?
 end
 
 interactive = []
-integrations = validate.mapping(params[:integrations], [:fzf, :zoxide], "integrations")
+tool_integrations = validate.mapping(params[:tool_integrations], [:fzf, :zoxide], "tool_integrations")
+tool_integrations.compact.each { |tool, enabled| validate.bool(enabled, "tool_integrations #{tool}") }
+integrations = tool_integrations.merge(validate.mapping(params[:integrations], [:fzf, :zoxide], "integrations"))
 integrations.compact.each { |tool, enabled| validate.bool(enabled, "integrations #{tool}") }
 if integrations[:fzf]
   interactive.concat(["if command -q fzf", "    command fzf --fish | source", "end"])

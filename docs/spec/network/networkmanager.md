@@ -122,7 +122,7 @@ Bond 接受以太网端口。网桥接受以太网、Bond 和 VLAN 端口。VLAN
 - 连接文件变动后，dotm 合并执行一次 `nmcli connection reload`。重读仍在管理的连接文件时，dotm 不主动重连，NetworkManager 仍可为闲置设备选择自动连接。更新当前连接的地址和路由需要另行激活。仅修正权限或归属不会触发重读或激活动作。若 NetworkManager 曾因权限忽略该文件，修复后运行 `sudo nmcli connection reload`，再按需激活。
 - `activate: true` 允许 dotm 在本连接或依赖变化后按拓扑顺序使用 UUID 激活。受影响的 VLAN 父连接也可先行重新激活。首次启用此参数会触发动作，未发生变更的重复应用不会重新连接。失败按 dotm 动作状态重试。主动激活可能切换地址或路由，模块不提供自动回滚。
 - 静态 DNS 片段写入前，用 `NetworkManager --print-config` 单独读取暂存文件并核对两个 DNS 设置。普通应用在相关内容变更后检查磁盘上的合并配置，执行 `nmcli general reload conf`，核对 NetworkManager 已切换至 `none` 模式且 `/etc/resolv.conf` 内容符合声明。旧进程在接管期间改写文件会使动作失败。确认写入来源后重新预览并应用。
-- Arch LiveCD 安装时分别检查暂存连接文件和静态 DNS 片段。连接文件依旧隐藏含凭据诊断。连接和静态 DNS 重载以及所有 `activate:` 动作均记为跳过。目标启动后的自动连接由 `autoconnect:` 控制。
+- Arch LiveCD 使用合并和验证后的连接条目。Wi-Fi 密文路径只用于匹配所选配置包中的密文摘要。安装时分别检查暂存连接文件和静态 DNS 片段。连接文件依旧隐藏含凭据诊断。连接和静态 DNS 重载以及所有 `activate:` 动作均记为跳过。目标启动后的自动连接由 `autoconnect:` 控制。
 
 <!-- #endregion validation -->
 

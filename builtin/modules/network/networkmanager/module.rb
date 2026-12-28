@@ -21,6 +21,7 @@ profiles = entries.reject { |_name, raw| raw.nil? }.to_h do |name, raw|
 end
 nm_validate_devices(profiles)
 output :interfaces, profiles.values.filter_map { |profile| profile[:interface] }.uniq.sort
+installation_input :network_connections, entries
 dependencies, controllers, vlan_parents = nm_dependencies(profiles)
 depths = nm_depths(dependencies)
 

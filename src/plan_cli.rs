@@ -860,7 +860,15 @@ fn run_workspace(
         }
     }
     if let Some(target) = target {
-        return run_via_socket(target, &package, terminal, remount, outcome, stdout, stderr);
+        return run_via_socket(
+            target,
+            (&root, &package),
+            terminal,
+            remount,
+            outcome,
+            stdout,
+            stderr,
+        );
     }
     if apply {
         let mut decisions = None;
@@ -880,6 +888,13 @@ fn run_workspace(
                         Some(terminal.confirm_remount(&package.verified.manifest.host, remounts)?);
                 }
             }
+        }
+        if (confirm || decisions.is_some())
+            && let Err(error) = verify_local_confirmation(&root, &package, stderr)
+        {
+            outcome.failure(error.exit_code(), error);
+            outcome.will_bind = false;
+            return Ok(None);
         }
         apply_package(
             outcome,
@@ -982,7 +997,7 @@ fn local_confirmation(
 
 fn run_via_socket(
     mut target: socket::Target,
-    package: &LocatedBundle,
+    (workspace, package): (&Path, &LocatedBundle),
     terminal: Option<&mut Terminal>,
     remount_mode: Option<RemountMode>,
     outcome: &mut Outcome,
@@ -997,6 +1012,14 @@ fn run_via_socket(
                 return Err(error);
             }
         };
+        if confirmation.is_some()
+            && let Err(error) = verify_local_confirmation(workspace, package, stderr)
+        {
+            target.finish(None, None, None, &mut io::sink(), &mut io::sink())?;
+            outcome.failure(error.exit_code(), error);
+            outcome.will_bind = false;
+            return Ok(None);
+        }
         let (package, decisions, remount) = match &confirmation {
             Some((decisions, remount)) => (Some(package), Some(decisions), remount.as_ref()),
             None => (None, None, None),
@@ -1170,6 +1193,15 @@ fn preview(
     bundle: &VerifiedBundle,
     machine: &config::MachineSettings,
 ) {
+    if let Err(error) = bundle.check_target_platform() {
+        let permission_denied = error.kind() == io::ErrorKind::PermissionDenied;
+        outcome.failure(if permission_denied { 3 } else { 4 }, error);
+        outcome.will_bind = false;
+        if permission_denied {
+            outcome.socket_access_hint();
+        }
+        return;
+    }
     let managed = state.read_managed_snapshot();
     let mut plan = target::plan_with_snapshot(bundle, machine, managed.as_ref().ok());
     plan.preview_packages(bundle, machine);
@@ -1281,7 +1313,7 @@ fn current_package(
     selection: &mut Option<BundleSelection>,
     stderr: &mut impl Write,
 ) -> Result<LocatedBundle, bundle::BundleError> {
-    if let Some(selector) = selector {
+    let fallback = if let Some(selector) = selector {
         let requested = match selector {
             BundleSelector::Digest(digest) => digest.to_owned(),
             BundleSelector::Path(path) => path.display().to_string(),
@@ -1301,6 +1333,19 @@ fn current_package(
         if strict {
             return Err(bundle::BundleError::Invalid(reason));
         }
+        Some((report, reason))
+    } else {
+        None
+    };
+
+    let output = cache.build_located(root, host);
+    if let Some((report, reason)) = fallback {
+        if output
+            .as_ref()
+            .is_ok_and(|built| built.bundle.verified.manifest.target_platform.is_some())
+        {
+            return Err(bundle::BundleError::Invalid(reason));
+        }
         report.decision = "fallback_missing_or_stale";
         output::write_warning(
             stderr,
@@ -1312,9 +1357,48 @@ fn current_package(
             ),
         )?;
     }
-    let output = cache.build_located(root, host)?;
+    let output = output?;
     stderr.write_all(&output.logs)?;
     Ok(output.bundle)
+}
+
+fn verify_local_confirmation(
+    workspace: &Path,
+    package: &LocatedBundle,
+    diagnostics: &mut impl Write,
+) -> Result<(), bundle::BundleError> {
+    if package.verified.manifest.target_platform.is_some() {
+        let cache = Cache::from_environment()?;
+        verify_current_confirmation((workspace, &cache), package, diagnostics)?;
+    }
+    Ok(())
+}
+
+fn verify_current_confirmation(
+    (workspace, cache): (&Path, &Cache),
+    package: &LocatedBundle,
+    diagnostics: &mut impl Write,
+) -> Result<(), bundle::BundleError> {
+    if package.verified.manifest.target_platform.is_none() {
+        return Ok(());
+    }
+    let current = match cache.build_located(workspace, &package.info.host) {
+        Ok(current) => current,
+        Err(error) => {
+            if let bundle::BundleError::Build(build) = &error {
+                diagnostics.write_all(&build.logs)?;
+            }
+            return Err(error);
+        }
+    };
+    diagnostics.write_all(&current.logs)?;
+    if current.bundle.info.sha256 != package.info.sha256 {
+        return Err(bundle::BundleError::Invalid(format!(
+            "host {:?}: configuration changed after preview; run apply again",
+            package.info.host,
+        )));
+    }
+    Ok(())
 }
 
 fn write_json(stdout: &mut impl Write, outcome: &Outcome, apply: bool) -> io::Result<()> {

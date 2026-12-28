@@ -6,15 +6,16 @@ module DotmDisk
   UNSET = Object.new.freeze
   MAX_MIB = 999_999_999_999
   Directory = Struct.new(:path, :mode, :owner, :group, :site, keyword_init: true)
-  Row = Struct.new(:name, :path, :snapper, :directories, :site, keyword_init: true)
-  Content = Struct.new(:kind, :label, :mountpoint, :options, :snapper, :subvolumes, :directories, :site, keyword_init: true)
+  Row = Struct.new(:name, :path, :snapshots, :directories, :site, keyword_init: true)
+  Content = Struct.new(:kind, :label, :mountpoint, :options, :snapshots, :subvolumes, :directories, :site, keyword_init: true)
   Partition = Struct.new(:name, :size, :type, :label, :content, :site, :explicit_preset_label, keyword_init: true)
   Disk = Struct.new(:name, :device, :table, :partitions, :site, :preset, keyword_init: true)
 
   class Scope
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       @files = files
       @host = host
+      @dsl_version = dsl_version
     end
 
     def host_id
@@ -26,7 +27,31 @@ module DotmDisk
       nil
     end
 
+    def dsl(*)
+      raise Invalid, "#{site}: declare dsl 2 once as the first statement of the host entry"
+    end
+
     private
+
+    def snapshot_policy(snapper, snapshots, location)
+      if @dsl_version == 2
+        unless snapper.equal?(UNSET)
+          raise Invalid, "#{location}: DSL 2 uses snapshots: for the snapshot policy"
+        end
+
+        snapshots
+      else
+        unless snapshots.equal?(UNSET)
+          raise Invalid, "#{location}: snapshots: requires dsl 2 in the host entry"
+        end
+
+        snapper
+      end
+    end
+
+    def snapshot_option
+      @dsl_version == 2 ? "snapshots:" : "snapper:"
+    end
 
     def site
       location = caller_locations(2, 1).first
@@ -41,7 +66,7 @@ module DotmDisk
   class Declarations < Scope
     attr_reader :entries
 
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       super
       @entries = []
     end
@@ -52,18 +77,19 @@ module DotmDisk
       instance_exec(&block)
     end
 
-    def disk(name, device:, preset: UNSET, esp: UNSET, snapper: UNSET,
+    def disk(name, device:, preset: UNSET, esp: UNSET, snapper: UNSET, snapshots: UNSET,
       label: UNSET, mountpoint: UNSET, mount_options: UNSET, home: UNSET, home_size: UNSET, &block)
       location = site
+      snapshots = snapshot_policy(snapper, snapshots, location)
       if preset.equal?(UNSET)
         unless home.equal?(UNSET) && home_size.equal?(UNSET)
           raise Invalid, "#{location}: home: and home_size: require a GPT preset; declare HOME in a custom disk's partitions"
         end
-        unless [esp, snapper, label, mountpoint, mount_options].all? { |value| value.equal?(UNSET) }
-          raise Invalid, "#{location}: set ESP, labels, mounts and Snapper inside a custom disk's partitions"
+        unless [esp, snapshots, label, mountpoint, mount_options].all? { |value| value.equal?(UNSET) }
+          raise Invalid, "#{location}: set ESP, labels, mounts and snapshot policies inside a custom disk's partitions"
         end
         required_block(location, "a custom disk", block)
-        scope = DiskScope.new(@files, @host)
+        scope = DiskScope.new(@files, @host, dsl_version: @dsl_version)
         scope.instance_exec(&block)
         unless scope.scheme
           raise Invalid, "#{location}: disk #{name.inspect} requires a gpt or mbr block"
@@ -80,7 +106,7 @@ module DotmDisk
         raise Invalid, "#{location}: only one installation disk preset is allowed (first declared at #{@preset_site})"
       end
       @preset_site = location
-      @entries << Presets.build(name, device, preset, location, esp: esp, snapper: snapper,
+      @entries << Presets.build(name, device, preset, location, esp: esp, snapshots: snapshots, snapshot_option: snapshot_option,
         label: label, mountpoint: mountpoint, options: mount_options, home: home, home_size: home_size)
       nil
     end
@@ -105,7 +131,7 @@ module DotmDisk
 
       @scheme = scheme
       @table_site = location
-      scope = TableScope.new(@files, @host)
+      scope = TableScope.new(@files, @host, dsl_version: @dsl_version)
       scope.instance_exec(&block)
       @partitions = scope.partitions
       nil
@@ -115,7 +141,7 @@ module DotmDisk
   class TableScope < Scope
     attr_reader :partitions
 
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       super
       @partitions = []
     end
@@ -123,7 +149,7 @@ module DotmDisk
     def partition(name, size:, type: UNSET, label: UNSET, &block)
       location = site
       required_block(location, "partition #{name.inspect}", block)
-      scope = PartitionScope.new(@files, @host)
+      scope = PartitionScope.new(@files, @host, dsl_version: @dsl_version)
       scope.instance_exec(&block)
       unless scope.content
         raise Invalid, "#{location}: partition #{name.inspect} requires a filesystem or swap declaration"
@@ -138,8 +164,9 @@ module DotmDisk
   class PartitionScope < Scope
     attr_reader :content
 
-    def filesystem(kind, label: UNSET, mountpoint: UNSET, mount_options: UNSET, fat_bits: UNSET, snapper: UNSET, &block)
+    def filesystem(kind, label: UNSET, mountpoint: UNSET, mount_options: UNSET, fat_bits: UNSET, snapper: UNSET, snapshots: UNSET, &block)
       location = site
+      snapshots = snapshot_policy(snapper, snapshots, location)
       if kind == :swap
         raise Invalid, "#{location}: use the swap declaration for swap partitions"
       end
@@ -151,7 +178,7 @@ module DotmDisk
       directories = []
       if block
         if kind == :btrfs && mountpoint.equal?(UNSET)
-          scope = FilesystemScope.new(@files, @host)
+          scope = FilesystemScope.new(@files, @host, dsl_version: @dsl_version)
           scope.instance_exec(&block)
           subvolumes = scope.subvolumes
           raise Invalid, "#{location}: empty Btrfs subvolume block" if subvolumes.empty?
@@ -160,13 +187,13 @@ module DotmDisk
             raise Invalid, "#{location}: a directory block requires a mounted ext4, XFS or Btrfs filesystem"
           end
 
-          scope = DirectoryScope.new(@files, @host)
+          scope = DirectoryScope.new(@files, @host, dsl_version: @dsl_version)
           scope.instance_exec(&block)
           directories = scope.directories
         end
       end
       set_content(Content.new(kind: kind, label: label, mountpoint: mountpoint,
-        options: mount_options, snapper: snapper, subvolumes: subvolumes, directories: directories, site: location))
+        options: mount_options, snapshots: snapshots, subvolumes: subvolumes, directories: directories, site: location))
     end
 
     def swap(label: UNSET, &block)
@@ -174,7 +201,7 @@ module DotmDisk
       raise Invalid, "#{location}: swap does not accept a block" if block
 
       set_content(Content.new(kind: :swap, label: label, mountpoint: UNSET, options: UNSET,
-        snapper: UNSET, subvolumes: [], site: location))
+        snapshots: UNSET, subvolumes: [], site: location))
     end
 
     private
@@ -192,16 +219,17 @@ module DotmDisk
   class FilesystemScope < Scope
     attr_reader :subvolumes
 
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       super
       @subvolumes = []
     end
 
-    def subvolume(name, mountpoint:, snapper: UNSET, &block)
+    def subvolume(name, mountpoint:, snapper: UNSET, snapshots: UNSET, &block)
       location = site
-      scope = DirectoryScope.new(@files, @host)
+      snapshots = snapshot_policy(snapper, snapshots, location)
+      scope = DirectoryScope.new(@files, @host, dsl_version: @dsl_version)
       scope.instance_exec(&block) if block
-      @subvolumes << Row.new(name: name, path: mountpoint, snapper: snapper,
+      @subvolumes << Row.new(name: name, path: mountpoint, snapshots: snapshots,
         directories: scope.directories, site: location)
       nil
     end
@@ -210,7 +238,7 @@ module DotmDisk
   class DirectoryScope < Scope
     attr_reader :directories
 
-    def initialize(files, host)
+    def initialize(files, host, dsl_version: 1)
       super
       @directories = []
     end
@@ -243,7 +271,7 @@ module DotmDisk
   end
 
   module Presets
-    def self.build(name, device, preset, site, esp:, snapper:, label:, mountpoint:, options:, home:, home_size:)
+    def self.build(name, device, preset, site, esp:, snapshots:, snapshot_option:, label:, mountpoint:, options:, home:, home_size:)
       unless %i[gpt_xfs gpt_btrfs mbr_xfs].include?(preset)
         raise Invalid, "#{site}: unknown disk preset #{preset.inspect}"
       end
@@ -273,18 +301,18 @@ module DotmDisk
       end
 
       root = if preset == :gpt_btrfs
-        btrfs_root(snapper, options, home, site)
+        btrfs_root(snapshots, options, home, site, snapshot_option)
       else
-        raise Invalid, "#{site}: snapper: requires the gpt_btrfs preset" unless snapper.equal?(UNSET)
+        raise Invalid, "#{site}: #{snapshot_option} requires the gpt_btrfs preset" unless snapshots.equal?(UNSET)
 
         Content.new(kind: :xfs, label: "ROOT", mountpoint: "/", options: options,
-          snapper: UNSET, subvolumes: [], site: site)
+          snapshots: UNSET, subvolumes: [], site: site)
       end
       partitions << Partition.new(name: :root, size: :remaining, type: :linux,
         label: "ROOT", content: root, site: site, explicit_preset_label: !label.equal?(UNSET))
       unless home_size.equal?(UNSET)
         content = Content.new(kind: :xfs, label: "HOME", mountpoint: "/home", options: UNSET,
-          snapper: UNSET, subvolumes: [], site: site)
+          snapshots: UNSET, subvolumes: [], site: site)
         partitions << Partition.new(name: :home, size: home_size, type: :linux,
           label: "HOME", content: content, site: site)
       end
@@ -299,19 +327,19 @@ module DotmDisk
       end
       label = parameters.fetch(:label, "ESP")
       content = Content.new(kind: :vfat, label: label, mountpoint: parameters.fetch(:mountpoint, "/boot"),
-        options: ["umask=0077"], snapper: UNSET, subvolumes: [], site: site)
+        options: ["umask=0077"], snapshots: UNSET, subvolumes: [], site: site)
       Partition.new(name: :esp, size: parameters.fetch(:size, "1GiB"), type: :esp,
         label: label, content: content, site: site, explicit_preset_label: parameters.key?(:label))
     end
 
-    def self.btrfs_root(snapper, options, home, site)
-      profiles = case snapper
+    def self.btrfs_root(snapshots, options, home, site, snapshot_option)
+      profiles = case snapshots
       when UNSET, false then {}
       when true then {root: true}
-      else DotmDisk.option_hash(snapper, %i[root home], "snapper: must be a boolean or a root/home options hash", site)
+      else DotmDisk.option_hash(snapshots, %i[root home], "#{snapshot_option} must be a boolean or a root/home options hash", site)
       end
       if !home && profiles.fetch(:home, false) != false
-        raise Invalid, "#{site}: snapper home: requires home: true and the @home subvolume"
+        raise Invalid, "#{site}: #{snapshot_option.delete_suffix(":")} home: requires home: true and the @home subvolume"
       end
 
       sources = [["@root", "/", :root]]
@@ -321,14 +349,14 @@ module DotmDisk
         policy = profiles.fetch(key, false)
         if policy != false
           policy = policy == true ? {} :
-            DotmDisk.option_hash(policy, %i[timeline keep min_age], "snapper #{key}: expects true, false or a policy hash", site)
+            DotmDisk.option_hash(policy, %i[timeline keep min_age], "#{snapshot_option.delete_suffix(":")} #{key}: expects true, false or a policy hash", site)
           policy = policy.merge(name: key)
         end
-        Row.new(name: name, path: path, snapper: policy, site: site)
+        Row.new(name: name, path: path, snapshots: policy, site: site)
       end
       options = ["compress=zstd:3"] if options.equal?(UNSET)
       Content.new(kind: :btrfs, label: "ROOT", mountpoint: UNSET, options: options,
-        snapper: UNSET, subvolumes: subvolumes, site: site)
+        snapshots: UNSET, subvolumes: subvolumes, site: site)
     end
   end
 

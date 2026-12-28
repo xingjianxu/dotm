@@ -2,7 +2,7 @@
 
 ## 定位与作用域
 
-内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录，并通过 `system/base` 安装系统监控与管理工具。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 按主机和目标用户合并。主账号的 SSH 授权由用户 DSL 提供。
+内置 feature `base` 为 Arch 主机配置主机名、时区、语言、主账号、Fish 和 SSH 公钥登录，并由 `system/base` 按主机的选择安装系统监控与管理工具。它声明 `scope :user`，每台主机为一个主账号启用一次。用 `default_user` 或 `for_user` 选定该账号。主机级模块按主机合并，Fish 按主机和目标用户合并。主账号的 SSH 授权由用户 DSL 提供。
 
 在 `hosts/wks-lab.rb` 中调用。示例公钥放在工作区根目录下的 `keys/ssh/xingjian.pub`。
 
@@ -57,7 +57,7 @@ use_feature "builtin/base", hostname: "wks-lab"
 | 主账号登录 shell | 由管理员变更 | `as_login_shell: true` 或撤回已登记的切换 | 设为 `/usr/bin/fish`，下次登录时生效。 |
 | Fish 的 `conf.d/50-dotm.fish`、`functions/take.fish` | 主账号，`0600` | Fish 模块默认启用快捷项 | 默认写入 `~/.config/fish`。可在主机入口对 `shell/fish` 传 `shortcuts: false` 关闭默认快捷项。 |
 | `/etc/ssh/sshd_config`、`sshd.service` | 配置文件 `root:root`，`0644` | 启用 feature | 接管服务端主配置、启用并启动服务。主配置变化时触发校验和重载。 |
-| 官方包 `fish`、`openssh` 和系统工具包 | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。系统工具沿用 `system/base` 的默认清单。 |
+| 官方包 `fish`、`openssh` 和系统工具包 | 由 pacman 管理 | 相应模块的包声明生效 | 按主机补装缺少的软件包。未标记主机沿用 `system/base` 的默认清单，新版主机用 `system/base` 的 `package:` 显式选装。 |
 
 <!-- #endregion resources -->
 

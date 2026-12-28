@@ -9,18 +9,20 @@ use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, EntryType, Header};
 
 use crate::build::{
-    BuildError, ContentOrigin, Declaration, Evaluation, FileContent, FileData, FileFragment,
-    Inputs, Priority, SecretFormat, SourceLocation,
+    BuildError, BuildErrorKind, ContentOrigin, Declaration, Evaluation, FileContent, FileData,
+    FileFragment, Inputs, Priority, Resolution, SecretFormat, SourceLocation,
 };
 use crate::packages::{self, Declarations};
 use crate::secrets::workspace::{self as secrets, SecretItem};
 
 mod cache;
 mod disks;
+mod target_platform;
 pub use cache::{
     BuildOutput, BuiltBundle, BundleInfo, BundleSelector, Cache, LocatedBundle,
     lock_workspace_preview, lock_workspace_reader,
 };
+pub use target_platform::TargetPlatform;
 
 pub use disks::{
     DirectoryIdentity, DisksConfig, DisksDirectory, DisksDisk, DisksMount, DisksPartition,
@@ -58,6 +60,8 @@ const ENV_USER_HOME_CAPABILITY: &str = "env_user_home";
 const FILE_HIDDEN_BACKUP_CAPABILITY: &str = "file_hidden_backup";
 const FILE_VALIDATE_CAPABILITY: &str = "file_validate";
 const LOGIN_ENV_CAPABILITY: &str = "login_env";
+pub const LOGIN_SCENARIOS_CAPABILITY: &str = "login_scenarios";
+pub const TARGET_PLATFORM_CAPABILITY: &str = "target_platform";
 const LOGIN_SHELL_CAPABILITY: &str = "login_shell";
 const PACKAGE_CONFIG_ATTRIBUTES: &str = "package_config_attributes";
 const PACKAGES_CAPABILITY: &str = "packages";
@@ -77,6 +81,12 @@ pub struct Manifest {
     pub workspace_fingerprint: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "target_platform::deserialize_platform"
+    )]
+    pub target_platform: Option<TargetPlatform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +113,7 @@ impl Manifest {
                     self.age_recipient.is_some(),
                     false,
                     false,
+                    self.target_platform.is_some(),
                 )
                 .is_empty())
     }
@@ -303,6 +314,7 @@ fn required_capabilities<C: HasSecretFormat>(
     has_age_key: bool,
     has_secret_paths: bool,
     has_disk_directories: bool,
+    has_target_platform: bool,
 ) -> Vec<String> {
     let declared = |kind| {
         declarations
@@ -356,6 +368,7 @@ fn required_capabilities<C: HasSecretFormat>(
             })
             .then_some(FILE_VALIDATE_CAPABILITY),
         declared(LOGIN_ENV_CAPABILITY).then_some(LOGIN_ENV_CAPABILITY),
+        declared(LOGIN_SCENARIOS_CAPABILITY).then_some(LOGIN_SCENARIOS_CAPABILITY),
         declared(LOGIN_SHELL_CAPABILITY).then_some(LOGIN_SHELL_CAPABILITY),
         declarations
             .iter()
@@ -427,11 +440,41 @@ fn required_capabilities<C: HasSecretFormat>(
                         .is_some_and(|(_, suffix)| !matches!(suffix, "service" | "timer"))
             })
             .then_some(SYSTEMD_UNIT_TYPES_CAPABILITY),
+        has_target_platform.then_some(TARGET_PLATFORM_CAPABILITY),
     ]
     .into_iter()
     .flatten()
     .map(str::to_owned)
     .collect()
+}
+
+fn validate_login_scenarios<C>(
+    declarations: &[Declaration<C>],
+    target_platform: Option<TargetPlatform>,
+) -> Result<(), BundleError> {
+    for declaration in declarations
+        .iter()
+        .filter(|declaration| declaration.kind == LOGIN_SCENARIOS_CAPABILITY)
+    {
+        if target_platform != Some(TargetPlatform::Arch)
+            || declaration.target_user.is_some()
+            || declaration.content.is_some()
+            || declaration.arguments.is_empty()
+            || declaration.attributes.len() != 1
+            || declaration
+                .attributes
+                .get("handler")
+                .and_then(Value::as_str)
+                != Some("arch_pam")
+            || declaration
+                .arguments
+                .iter()
+                .any(|value| !matches!(value.as_str(), Some("console" | "ssh" | "desktop")))
+        {
+            return Err(invalid("invalid Arch login_scenarios declaration"));
+        }
+    }
+    Ok(())
 }
 
 fn builtin_package_config_source<C>(declaration: &Declaration<C>) -> bool {
@@ -713,6 +756,14 @@ impl VerifiedBundle {
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
+
+    /// Verify the release identifier in the target process's current root.
+    pub fn check_target_platform(&self) -> io::Result<()> {
+        match self.manifest.target_platform {
+            Some(platform) => platform.check(),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -774,6 +825,7 @@ pub(crate) fn is_sha256(value: &str) -> bool {
 
 struct EncodedBundle {
     manifest: Manifest,
+    resolution: Option<Resolution>,
     bytes: Vec<u8>,
     inputs: Inputs,
     logs: Vec<u8>,
@@ -786,6 +838,7 @@ pub struct EvaluatedBundle {
     pub verified: VerifiedBundle,
     pub inputs: Inputs,
     pub connections: BTreeMap<String, serde_json::Value>,
+    pub rust_toolchains: Vec<Value>,
     pub logs: Vec<u8>,
 }
 
@@ -826,6 +879,7 @@ fn encode_with_inputs(
     mut evaluation: Evaluation,
 ) -> Result<EvaluatedBundle, BundleError> {
     let connections = evaluation.install_connections.take().unwrap_or_default();
+    let rust_toolchains = evaluation.install_rust.take().unwrap_or_default();
     let workspace_id = sha256(workspace.as_os_str().as_encoded_bytes());
     let EncodedBundle {
         bytes,
@@ -839,13 +893,27 @@ fn encode_with_inputs(
         verified,
         inputs,
         connections,
+        rust_toolchains,
         logs,
     })
 }
 
-fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
+fn fingerprint(
+    inputs: &Inputs,
+    manifest: &Manifest,
+    resolution: Option<&Resolution>,
+) -> io::Result<String> {
     // Include emitted candidates so an uncaptured Ruby input can still change the fingerprint.
-    let evidence = if manifest.format_version == FORMAT_VERSION {
+    let evidence = if let Some(resolution) = resolution {
+        serde_json::to_vec(&(
+            inputs,
+            &manifest.declarations,
+            &manifest.required_capabilities,
+            &manifest.default_user,
+            &manifest.age_recipient,
+            resolution,
+        ))
+    } else if manifest.format_version == FORMAT_VERSION {
         serde_json::to_vec(&(inputs, &manifest.declarations))
     } else {
         serde_json::to_vec(&(
@@ -862,6 +930,7 @@ fn fingerprint(inputs: &Inputs, manifest: &Manifest) -> io::Result<String> {
 
 struct PreparedBundle {
     manifest: Manifest,
+    resolution: Option<Resolution>,
     blobs: BTreeMap<String, Vec<u8>>,
     inputs: Inputs,
     logs: Vec<u8>,
@@ -898,6 +967,7 @@ fn encode(
 ) -> Result<EncodedBundle, BundleError> {
     let PreparedBundle {
         manifest,
+        resolution,
         blobs,
         inputs,
         logs,
@@ -905,6 +975,7 @@ fn encode(
     Ok(EncodedBundle {
         bytes: encode_archive(&manifest, &blobs)?,
         manifest,
+        resolution,
         inputs,
         logs,
     })
@@ -925,12 +996,26 @@ fn prepare_bundle(
     validate_sysusers(&evaluation.declarations)?;
     validate_account_sudoers(&evaluation.declarations, &packages)?;
     validate_package_configs(&evaluation.declarations)?;
+    let mut resolution = evaluation.resolution.take();
+    if let Some(report) = resolution.as_mut()
+        && let Err(diagnostic) = report.normalize()
+    {
+        return Err(BundleError::Build(BuildError::with_diagnostic(
+            BuildErrorKind::Ruby,
+            evaluation.host,
+            diagnostic.to_owned(),
+            evaluation.logs,
+        )));
+    }
+    let target_platform = resolution.as_ref().map(|report| report.platform);
+    validate_login_scenarios(&evaluation.declarations, target_platform)?;
     let authorized = secrets::resolve(workspace, &mut evaluation).map_err(BundleError::Build)?;
     let required_capabilities = required_capabilities(
         &evaluation.declarations,
         authorized.recipient.is_some(),
         !authorized.items.is_empty(),
         disks.as_ref().is_some_and(DisksConfig::uses_directories),
+        target_platform.is_some(),
     );
     let default_user = if required_capabilities
         .iter()
@@ -1013,15 +1098,18 @@ fn prepare_bundle(
         workspace_id: workspace_id.to_owned(),
         workspace_fingerprint: String::new(),
         required_capabilities,
+        target_platform,
         default_user,
         age_recipient: authorized.recipient,
         directory_trees: evaluation.inputs.sync_trees().collect(),
         declarations,
     };
-    manifest.workspace_fingerprint = fingerprint(&evaluation.inputs, &manifest)?;
+    manifest.workspace_fingerprint =
+        fingerprint(&evaluation.inputs, &manifest, resolution.as_ref())?;
     verify_blob_references(&manifest, &blobs)?;
     Ok(PreparedBundle {
         manifest,
+        resolution,
         blobs,
         inputs: evaluation.inputs,
         logs: evaluation.logs,
@@ -1363,11 +1451,13 @@ fn parse_manifest(data: &[u8]) -> Result<Manifest, BundleError> {
     validate_sysusers(&manifest.declarations)?;
     validate_account_sudoers(&manifest.declarations, &packages)?;
     validate_package_configs(&manifest.declarations)?;
+    validate_login_scenarios(&manifest.declarations, manifest.target_platform)?;
     let required = required_capabilities(
         &manifest.declarations,
         manifest.age_recipient.is_some(),
         manifest.uses_secret_paths() && manifest.secret_items().next().is_some(),
         disks.as_ref().is_some_and(DisksConfig::uses_directories),
+        manifest.target_platform.is_some(),
     );
     let valid = match manifest.format_version {
         FORMAT_VERSION => {
@@ -1418,6 +1508,7 @@ mod tests {
             age_recipient: None,
             directory_trees: Vec::new(),
             required_capabilities: Vec::new(),
+            target_platform: None,
             default_user: None,
             declarations: Vec::new(),
         })

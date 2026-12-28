@@ -25,7 +25,7 @@ module Dotm
             raise EvaluationError, "#{Networks.format_location(@evaluation, site)}: network #{lan.name.inspect} internet_via references undeclared network #{target_name.inspect}"
           end
 
-          fw = @registry.ensure_firewall!(site)
+          fw = @registry.ensure_firewall!(site, explicit: false)
           # Avoid duplicating if the user explicitly declared the same masquerade rule.
           unless fw.masquerades.any? { |rule| rule.from == lan.name && rule.to == target_name && rule.source.nil? && rule.destination.nil? }
             fw.masquerades << MasqueradeRule.new(
@@ -39,6 +39,7 @@ module Dotm
               (@registry.dns.nameservers.nil? || @registry.dns.nameservers.empty?)
             @registry.dns.upstream_network = target_pppoe.name
             @registry.dns.upstream_site = site
+            @registry.dns.upstream_inferred = true
           end
 
           # An explicit accept policy needs no implicit IPv6 whitelist entry.

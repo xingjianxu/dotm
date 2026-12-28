@@ -1,6 +1,8 @@
 # Ruby 声明、module、模板与资源合并
 
-本文记录现行入口。新版主机、feature、module 和资源的可见范围见[顶层 DSL 目标规范](top-level-dsl.md#layers)，升级方法见[迁移边界](top-level-dsl.md#migration)。
+新建工作区使用 `dsl 2`。无标记主机保留原有声明语义。两版共用资源、作用域、模板、模块合并和输出调度。新版主机与 feature 的公开入口按[顶层 DSL 规则](top-level-dsl.md#surface)限定，操作步骤见[迁移边界](top-level-dsl.md#migration)。
+
+在新版中，`packages` 使用逻辑 Symbol，`default_user` 不产生免密授权。显式授权写作 `account "alice", admin: :passwordless`。具体包清单、原生服务和动作、登录 shell 等资源声明仅在 module 内可用。下文中旧账号参数和原生系统入口描述无标记主机或对应 module 的行为。
 
 <a id="ruby"></a>
 
@@ -8,7 +10,7 @@
 
 主机也可用独立的[磁盘 DSL](disks.md#disk-dsl)声明分区、挂载和快照。普通构建和安装产物生成都会求值磁盘声明。普通构建记录磁盘身份与挂载元数据，不执行分区。
 
-主机入口可声明一次 `boot bootloader: :systemd_boot`，供安装器和后续 `dotm plan`、`dotm apply` 使用。省略时，安装使用默认的 `linux` 内核和空启动参数。`kernels:` 默认为 `[:linux]`，接受非空且不重复的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened` 列表，首项作为默认启动项。`kernel_params:` 默认为空数组，各项是单个 `key` 或 `key=value` 字符串，按声明顺序应用到各菜单项。每项计入一个分隔空格，合计至多 1536 字节，包含根参数的完整命令行至多 2047 字节。保留 `root`、`rootflags`、`rootfstype`、`ro`、`rw` 和 `initrd` 供引导方案使用。参见[原生 systemd-boot 生命周期](install-boot.md#native-systemd-boot)。
+新版使用 `boot { kernel :standard }`。无标记主机入口可声明一次 `boot bootloader: :systemd_boot`，供安装器和后续 `dotm plan`、`dotm apply` 使用。省略时，安装使用默认的 `linux` 内核和空启动参数。`kernels:` 默认为 `[:linux]`，接受非空且不重复的 `:linux`、`:linux_lts`、`:linux_zen`、`:linux_hardened` 列表，首项作为默认启动项。`kernel_params:` 默认为空数组，各项是单个 `key` 或 `key=value` 字符串，按声明顺序应用到各菜单项。每项计入一个分隔空格，合计至多 1536 字节，包含根参数的完整命令行至多 2047 字节。保留 `root`、`rootflags`、`rootfstype`、`ro`、`rw` 和 `initrd` 供引导方案使用。参见[原生 systemd-boot 生命周期](install-boot.md#native-systemd-boot)。
 
 ### 主机与功能组合
 
@@ -218,9 +220,9 @@ Arch 包将内置库安装到 `/usr/share/dotm/builtin/`，Cargo 开发构建从
 
 内置模块在 `builtin/modules/<完整名称>/module.rb` 定义。发起端从磁盘准备内置库快照时递归查找入口，遇到 `module.rb` 就以所在目录为模块根目录。工作区里已定义的模块目录也属于该模块，子目录用于配套资源或拆分声明。主入口中的 `template`、`file source:` 和 `directory source:` 以模块根目录为基准。直接读取的内置资源须位于所属模块根目录内。递归目录沿用权限、链接、空目录和排除规则。
 
-`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "@/name"` 只查找工作区，缺失时报错。`use_feature "builtin/name"` 直接选择内置 feature。显式本地名与同一工作区定义的裸名共享来源和循环检测。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`base`](base.md)、[`dev`](dev.md) 和 [`shell`](shell.md)。`base` 配置主机设置、主账号、Fish 和 SSH 公钥登录，并通过 [`system/base`](system/base.md) 安装系统监控与管理工具。`dev` 组合 Rust、JS、Git、GitHub CLI 与开发工具。`shell` 通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置，并声明文本搜索、文件浏览和目录跳转工具。
+`use_feature "name"` 先查 `features/name.rb` 和 `features/name/feature.rb`，均不存在时查找内置定义。`use_feature "@/name"` 只查找工作区，缺失时报错。`use_feature "builtin/name"` 直接选择内置 feature。显式本地名与同一工作区定义的裸名共享来源和循环检测。`builtin/` 后恰有一个有效名称。内置入口为 `builtin/features/name/feature.rb`。feature 按每次调用独立展开。正式包提供 [`base`](base.md)、[`dev`](dev.md) 和 [`shell`](shell.md)。`base` 配置主机设置、主账号、Fish 和 SSH 公钥登录，并通过 [`system/base`](system/base.md) 按需安装系统监控与管理工具。`dev` 组合 Rust、JS、Git、GitHub CLI 与开发工具。新版主机的附加工具分别由 [`dev/tools`](dev/tools.md) 和 [`shell/tools`](shell/tools.md) 汇总。`shell` 通过 [`shell/fish`](shell/fish.md) 汇总 Fish 配置，并声明文本搜索、文件浏览和目录跳转工具。
 
-只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`ai/antigravity`](ai/antigravity.md)、[`ai/codex`](ai/codex.md)、[`ai/pi`](ai/pi.md)、[`dev/gh`](dev/gh.md)、[`dev/git`](dev/git.md)、[`dev/js`](dev/js.md)、[`dev/rust`](dev/rust.md)、[`editor/neovim`](editor/neovim.md)、[`network/caddy`](network/caddy.md)、[`network/dae`](network/dae.md)、[`network/ddns-go`](network/ddns-go.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/imnulogin`](network/imnulogin.md)、[`network/networkmanager`](network/networkmanager.md)、[`network/nftables`](network/nftables.md)、[`network/pppoe`](network/pppoe.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
+只有实际引用的定义参与求值。诊断、预览和包清单记录逻辑位置（如 `builtin/modules/network/ssh/module.rb:1`）及调用位置。正式包提供 [`ai/antigravity`](ai/antigravity.md)、[`ai/codex`](ai/codex.md)、[`ai/pi`](ai/pi.md)、[`dev/gh`](dev/gh.md)、[`dev/git`](dev/git.md)、[`dev/js`](dev/js.md)、[`dev/rust`](dev/rust.md)、[`dev/tools`](dev/tools.md)、[`editor/neovim`](editor/neovim.md)、[`network/caddy`](network/caddy.md)、[`network/dae`](network/dae.md)、[`network/ddns-go`](network/ddns-go.md)、[`network/dnsmasq`](network/dnsmasq.md)、[`network/easytier`](network/easytier.md)、[`network/fail2ban`](network/fail2ban.md)、[`network/imnulogin`](network/imnulogin.md)、[`network/networkmanager`](network/networkmanager.md)、[`network/nftables`](network/nftables.md)、[`network/pppoe`](network/pppoe.md)、[`network/smbd`](network/smbd.md)、[`network/ssh`](network/ssh.md)、[`network/sshd`](network/sshd.md)、[`network/xray`](network/xray.md)、[`package-manager/arch`](package-manager/arch.md)、[`shell/fish`](shell/fish.md)、[`shell/tools`](shell/tools.md)、[`system/base`](system/base.md)、[`system/sudo`](system/sudo.md)、[`system/sysctl`](system/sysctl.md)、[`system/users`](system/users.md)、[`systemd/journald`](systemd/journald.md)、[`systemd/timesyncd`](systemd/timesyncd.md)。验收夹具仅供测试构建使用。维护内置配置单元须遵循[设计与实现原则](builtin.md)。
 
 <a id="templates"></a>
 

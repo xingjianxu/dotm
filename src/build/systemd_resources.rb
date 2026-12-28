@@ -5,6 +5,11 @@ module Dotm
     SYSTEMD_UNIT_NAME = /\A(?:[A-Za-z0-9_.:@-]|\\x[0-9A-Fa-f]{2})+\.(?:#{SYSTEMD_UNIT_TYPES.join("|")})\z/
 
     def systemd(scope: nil, &block)
+      if dsl_v2? && !@module_origin
+        location = @evaluation.format_location(source_location)
+        raise EvaluationError, "#{location}: systemd is available inside modules in dsl 2. Use service or schedule for your own tasks, or move native settings to a module"
+      end
+
       proxy = SystemdScope.new(self, scope)
       if block
         proxy.instance_eval(&block)

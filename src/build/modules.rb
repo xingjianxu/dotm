@@ -18,7 +18,7 @@ module Dotm
       "builtin/dev/gh" => {credentials: "token_secret"},
       "builtin/dev/git" => {credentials: "token_secret"},
       "builtin/network/dae" => {node_secrets: :path_list, subscription_secrets: :path_list},
-      "builtin/network/ddns-go" => {updates: "token_secret"},
+      "builtin/network/ddns-go" => {updates: "token_secret", credentials: :path},
       "builtin/network/easytier" => {network_key_secret: :path},
       "builtin/network/imnulogin" => {credentials_secret: :path, site_secret: :path},
       "builtin/network/networkmanager" => {connections: "psk_secret"},
@@ -48,6 +48,12 @@ module Dotm
       @output_sites[key][name] = site
     end
 
+    def direct?(id, user)
+      @calls.any? do |(account, entry), calls|
+        account == user && entry.builtin && entry.name == "builtin/#{id}" && calls.any?(&:host?)
+      end
+    end
+
     def add(name, user, call, explicit_for_user: nil)
       entry = resolve(name, call.site)
       analysis = @evaluation.unit_analysis(entry, "module", call.site, feature_calls: call.feature_calls)
@@ -55,6 +61,14 @@ module Dotm
         "module", entry, analysis[:scope], user, call.site,
         explicit_for_user: explicit_for_user, feature_calls: call.feature_calls
       )
+      # Arch DSL 2 keeps the compatibility parameters of system/base, but
+      # resolves their original calls together with system/sysctl and routing.
+      forwarded = call.arguments.slice(*Sysctl.forwarded_parameters(entry, @evaluation.dsl_v2?))
+      unless forwarded.empty?
+        writer = resolve(Sysctl::MODULE, call.site)
+        @calls[[nil, writer]] << call.with(arguments: forwarded)
+        call = call.with(arguments: call.arguments.except(*forwarded.keys))
+      end
       @calls[[resolved_user, entry]] << call
     end
 
@@ -69,6 +83,13 @@ module Dotm
 
         sites = call.feature_calls.map { |feature| "  called at #{location(feature[:site])}" }
         raise EvaluationError, ([error.message] + sites).join("\n")
+      end
+
+      unless @evaluation.dsl_v2?
+        names = @dependencies.keys.map { |_, entry| entry.name }
+        if names.include?("builtin/system/base") && names.include?("builtin/#{Sysctl::MODULE}")
+          raise EvaluationError, "system/base and system/sysctl both manage #{Sysctl::PATH}; use system/base sysctl: on an unversioned host"
+        end
       end
 
       origins = {}
@@ -92,17 +113,28 @@ module Dotm
       return unset if entries.empty?
 
       shape = SECRET_PARAMETERS[origin[:name]]&.fetch(name, nil)
-      return select(origin, name.inspect, preferred(entries), merge, shape) unless merge == :by_key
+      return select(origin, name.inspect, preferred(entries, origin, name), merge, shape) unless merge == :by_key
 
+      sysctl = origin[:name] == "builtin/#{Sysctl::MODULE}" && name == :sysctl
       values = {}
       entries.each do |value, call|
         unless Hash === value && value.keys.all? { |key| String === key || Symbol === key }
           raise EvaluationError, "#{location(call.site)}: module #{origin[:name].inspect} parameter #{name.inspect} requires a map with string or symbol keys (#{location(site)})"
         end
-        value.each { |key, item| (values[key] ||= []) << [item, call, key] }
+        if sysctl
+          Sysctl.merge_keys(value, location(call.site)).each do |key, (path, item)|
+            (values[key] ||= []) << [item, call, path]
+          end
+        else
+          value.each { |key, item| (values[key] ||= []) << [item, call, key] }
+        end
       end
       values.keys.sort_by { |key| [key.class.name, key.to_s] }.to_h do |key|
-        candidates = preferred(values.fetch(key))
+        candidates = preferred(values.fetch(key), origin, name)
+        if sysctl && candidates.map(&:last).uniq.size > 1
+          sites = candidates.map { |_, call| location(call.site) }.uniq.join(", ")
+          raise EvaluationError, "module #{origin[:name].inspect}: conflicting sysctl spellings for #{key.inspect} at #{sites}"
+        end
         merged_key = combine_sources(candidates.map(&:last))
         [merged_key, select(origin, "#{name.inspect}[#{key.inspect}]", candidates, nil, shape)]
       end
@@ -223,8 +255,11 @@ module Dotm
       end
     end
 
-    def preferred(entries)
+    def preferred(entries, origin, name)
       host_values = entries.select { |_, call| call.host? }
+      if !host_values.empty? && host_values.size != entries.size
+        @evaluation.resolution&.override(origin, name, host_values)
+      end
       host_values.empty? ? entries : host_values
     end
 
@@ -300,7 +335,13 @@ module Dotm
       active[key] = site
       analysis = @evaluation.unit_analysis(entry, "module")
       @dependencies[key] = analysis[:dependencies]
-      @dependencies[key].each do |line, child|
+      links = @dependencies[key]
+      # A static caller may add system/base options during evaluation. Make
+      # the writer wait for that caller even if it has no calls yet.
+      unless Sysctl.forwarded_parameters(entry, @evaluation.dsl_v2?).empty?
+        links = [*links, [1, Sysctl::MODULE]]
+      end
+      links.each do |line, child|
         child_site = {path: entry.path, line: line}
         child_entry = resolve(child, child_site)
         child_analysis = @evaluation.unit_analysis(child_entry, "module", child_site)

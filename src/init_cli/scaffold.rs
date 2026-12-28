@@ -9,7 +9,9 @@ use nix::libc::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
 use tempfile::{Builder, TempDir};
 
 const EXCLUDE_CURRENT: &[u8] = b"/.current/";
-const HOST_SAMPLE: &str = r#"# 在这里声明本机资源。取消注释前，请根据实际用途修改路径和内容。
+const HOST_SAMPLE: &str = r#"dsl 2
+
+# 在这里声明本机资源。取消注释前，请根据实际用途修改路径和内容。
 # file "/etc/example.conf", content: "example\n"
 "#;
 

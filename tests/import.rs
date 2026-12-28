@@ -1671,3 +1671,24 @@ fn missing_import_option_values_do_not_consume_dry_run() {
         assert_eq!(fs::read(repo.join("hosts/lab.rb")).unwrap(), b"# existing");
     }
 }
+
+#[test]
+fn dsl2_import_preserves_the_marker_comments_and_static_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = &temp.path().join("repo");
+    let input = temp.path().join("input");
+    fs::write(&input, b"fresh").unwrap();
+    let source =
+        format!("# owner comment\ndsl 2\nfor_system do\n  file {input:?}, source: 'chosen'\nend\n");
+    put(repo, "hosts/lab.rb", &source);
+    put(repo, "hosts/lab/chosen", "old");
+    success(import(repo, &input, &["hosts/lab.rb", "--dry-run"]));
+    assert_eq!(fs::read(repo.join("hosts/lab/chosen")).unwrap(), b"old");
+    success(import(repo, &input, &["hosts/lab.rb"]));
+    assert_eq!(fs::read(repo.join("hosts/lab/chosen")).unwrap(), b"fresh");
+    assert_eq!(
+        fs::read_to_string(repo.join("hosts/lab.rb")).unwrap(),
+        source
+    );
+    build::evaluate(repo, "lab").unwrap();
+}

@@ -40,7 +40,7 @@ systemd.env "backup.service", { "RUST_LOG" => "info" }, scope: :system
 
 ## 配置包与 Rust 数据结构
 
-Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`login_env` 发出一组主机允许接入的 PAM 服务名，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。示例主机入口 `hosts/fields.rb` 如下。
+Ruby 子进程沿用已有的结构化输出通道。`env` 发出一条候选赋值，`systemd.env`（及 `systemd.service` 块内 `env`）按键拆为 unit 环境属性。旧版 `login_env` 发出一组主机允许接入的 PAM 服务名。DSL 2 主机把登录场景写为 `login_scenarios` 声明，固定 `handler: "arch_pam"`，包要求 `target_platform` 和 `login_scenarios` 能力。DSL 2 的系统 module 可以通过 `login_env` 生成含具体白名单服务名的历史资源。发起端把候选项及现有优先级、排序元数据放入 `manifest.json`。普通变量用 UTF-8 字符串，`PATH` 使用独立的值类型（区分 `replace`、`prepend`、`append`）。示例主机入口 `hosts/fields.rb` 如下。
 
 ```ruby
 for_user("alice") do
@@ -87,6 +87,10 @@ end
 <a id="pam"></a>
 
 ## PAM 登录入口接入规范（第一版 Arch 白名单）
+
+在 `dsl 2` 主机顶层用 `login_env :console, :ssh, :desktop` 选取登录场景。控制台和 SSH 分别对应 `login` 和 `sshd`。桌面由目标系统管理器确认，检查 `display-manager.service` 指向的 manager 及已活动的受支持 manager。GDM 对应 `gdm-password`，LightDM 对应 `lightdm`，SDDM 对应 `sddm`。结果须唯一且状态可确认，同一目标重复匹配只计一次。只有 PAM 文件存在、没有活动或默认入口时无法确认。安装尚未启动目标系统管理器时，可在首次启动后预览桌面接入。[systemd 显示管理器约定](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html#display-manager.service) · [GDM 包](https://archlinux.org/packages/extra/x86_64/gdm/files/) · [LightDM 包](https://archlinux.org/packages/extra/x86_64/lightdm/files/) · [SDDM 包](https://archlinux.org/packages/extra/x86_64/sddm/files/)
+
+应用在锁内重新确认落点，发现多项、未知入口、状态不确定或没有可用登录栈时拒绝。已有块继续按真实服务路径记录和撤回，移除 `:desktop` 后无需查询显示管理器即可处理原有标记。逻辑场景与系统 module 声明的具体服务若落到同一路径，共用同一份标记块。
 
 1. **白名单与只读厂商文件处理。** 第一版仅对 Arch Linux 标准布局的白名单 PAM 服务执行自动接入（包含 `login`、`sshd` 以及常见标准显示管理器如 `sddm`、`gdm-password`、`lightdm`）。按 PAM 查找顺序先查 `/etc/pam.d/<服务>`，若仅存在 `/usr/lib/pam.d/<服务>` 中的发行版厂商只读文件，则先将其完整复制到 `/etc/pam.d/<服务>`（属 `root:root`、模式 `0644`）再插入受管标记块，绝不修改 `/usr/lib/pam.d/` 下的厂商文件，也不改动公共 `system-login`。
 2. **明确落点与 `pam_env` 安全参数。** 在受支持服务的 `session` 段中，将带标记的 `session substack dotm-env-session` 置于 `pam_systemd.so` 之前（或无 `pam_systemd` 时置于 `session` 段既有 `pam_env` 之后），确保 systemd 用户会话初始化及后续登录 shell 均可见新变量。Linux-PAM 的 `substack` 本身占用控制字段，片段内环境读取规则使用 `optional`。标准公共栈通过 `include` 间接调用 `pam_systemd` 时，在登录入口的对应 `include` 前插入，不改动公共栈。独立片段 `/etc/pam.d/dotm-env-session` 中的每条 `pam_env.so` 均显式指定 `conffile=/dev/null readenv=1 user_readenv=0 envfile=...`（使用 `pam_env.conf` 处理 `PATH` 拼接时则显式指定 `conffile=/etc/security/dotm/... readenv=0 user_readenv=0`），杜绝二次导入系统默认 `/etc/security/pam_env.conf` 或读取用户可写文件。对 SSH 核对服务端有效配置的 `UsePAM yes`。同包声明 `/etc/ssh/sshd_config` 的文件内容时按计划配置核对，未声明或仅管理文件权限、属主时核对目标机当前有效配置。若该路径的计划状态无法确认，预检拒绝继续。Arch 基线的 `pam_env` 会在井号处截断字面值，PAM 启用时在预检中拒绝该变量和来源。若动态 PATH 叠加前 PAM 句柄没有可用 PATH，先使用 `/usr/local/sbin:/usr/local/bin:/usr/bin` 作为登录阶段的基础值，避免引入空搜索项；声明的完整替换不使用该缺省。

@@ -8,7 +8,19 @@ ESP 归 root 所有，文件和目录权限掩码都须至少屏蔽 `0022`。自
 
 ## 原生 systemd-boot
 
-安装默认使用 Arch 的 `linux` 内核。主机入口可用 [`boot bootloader: :systemd_boot`](declarations.md) 指定其他内核和启动参数。安装和日常 `apply` 使用同一菜单生成逻辑。没有显式 `boot` 声明时，默认设置只在安装时应用。此后可添加 `boot` 声明管理启动项。内核包接受 `linux`、`linux-lts`、`linux-zen` 和 `linux-hardened`，首项作为默认启动内核。
+主机入口启用 `dsl 2` 后，可以用一个 `boot` 块按顺序声明内核与启动参数。内核用途映射为 `:standard` 对应 `linux`、`:lts` 对应 `linux-lts`、`:desktop` 对应 `linux-zen`、`:hardened` 对应 `linux-hardened`。首项为默认启动内核，省略全部 `kernel` 时选用 `:standard`。重复或未知内核、重复引导块及旧参数语法均报错。未启用新版的主机继续使用 [`boot bootloader: :systemd_boot`](declarations.md)。
+
+```ruby
+dsl 2
+
+boot do
+  kernel :lts
+  kernel :standard
+  params "quiet", "loglevel=4"
+end
+```
+
+每个 `params` 参数是一个不含空格的启动参数，可写多次并按声明顺序应用。参数与分隔空格合计至多 1536 字节。取件和根挂载参数 `root`、`rootflags`、`rootfstype`、`ro`、`rw`、`initrd` 由后端设置。Arch 后端选用 systemd-boot 与 mkinitcpio，安装和日常 `apply` 共用菜单生成逻辑。没有显式 `boot` 声明时，安装默认使用 `linux` 和空启动参数，日常构建省略引导事务。
 
 1. 写盘前按安装布局、固件和授权选择检查 ESP。安装器要求本轮获准新建或重建 ESP。取得磁盘锁后，重新核对写盘前的引导预检。
 2. 写盘和挂载后，核对同一系统盘上的根和 ESP 分区、文件系统 UUID、分区 UUID 和实际 Btrfs 根子卷。在目标根写入 `/var/lib/dotm/boot-binding.json`，属主为 `root:root`，权限为 `0600`。安装期间和日常应用都使用该绑定确认目标。

@@ -36,11 +36,11 @@ dotm check
 mkdir -p features/editor
 ```
 
-脚手架生成主机入口和 `.gitignore`，练习还会用到以下目录。
+脚手架生成以 `dsl 2` 开头的主机入口和 `.gitignore`，练习还会用到以下目录。
 - **`features/`**：可复用的功能组合，例如开发工具集。
 - **`hosts/`**：每台主机的入口文件，用来决定这台机器要启用哪些 feature 和 module。
 
-也可以通过 module 独立维护 Git 等配置。见 [两个 feature 共用 Git module](./examples.md#shared-git-module)。
+具体软件配置放在 module，可以由多个 feature 共用。[两个 feature 共用 Git module](./examples.md#shared-git-module)
 
 ### 1. 写一个可复用的 feature
 
@@ -75,13 +75,15 @@ theme=<%= params[:theme] %>
 
 ```bash
 cat > "hosts/$(uname -n).rb" <<EOF
+dsl 2
+
 default_user "$(id -un)"
 use_feature "editor", theme: "dark"
 EOF
 ```
 
-这里做了两件事：
-- `default_user` 告诉 dotm：下面所有用户级配置（比如 `~/` 开头的路径）都默认作用于当前用户。
+- `dsl 2` 为此主机启用新版 DSL，目标平台默认为 Arch Linux。
+- `default_user` 将后续用户级配置（比如 `~/` 开头的路径）设为当前用户。管理员授权单独声明。
 - `use_feature "editor", theme: "dark"` 启用刚才写的 feature，并把主题设为 `dark`。
 
 此时你的目录结构应该是这样的：
@@ -161,5 +163,6 @@ dotm plan --verbose
 
 - 准备正式使用，或打算用一台机器管理多台 Arch 主机 → 阅读 [安装与部署](./usage.md)
 - 想知道 dotm 如何保护已有文件不丢失、怎么处理冲突 → 阅读 [核心机制与安全保护](./how-it-works.md)
+- 想用新版声明设置站点、网络或任务 → 阅读 [顶层 DSL 与 Arch 适配](./top-level-dsl.md)
 - 想把电脑里现成的 dotfiles 快速迁进仓库 → 阅读 [导入现有配置](./import.md)
 - 想看更多完整写法（软件安装、systemd 服务、环境变量等） → 阅读 [常见场景与示例](./examples.md)

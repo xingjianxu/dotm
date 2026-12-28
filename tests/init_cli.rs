@@ -282,6 +282,7 @@ fn new_workspace_preserves_existing_gitignore_and_refuses_occupied_paths() {
     assert!(!root.join("xdg").exists());
 
     let entry = dest.join("hosts/lab.rb");
+    assert!(fs::read_to_string(&entry).unwrap().starts_with("dsl 2\n"));
     fs::write(&entry, b"# existing host declaration\n").unwrap();
     let report = init_report(&initialize(&dest), 4);
     assert_eq!(report["written_files"], json!([]));

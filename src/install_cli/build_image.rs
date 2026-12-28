@@ -56,6 +56,7 @@ extern "C" fn handle_serve_signal(_signal: std::ffi::c_int) {
 struct BuildImagePayloadHeader {
     layout: Layout,
     install: Value,
+    rust_toolchains: Vec<Value>,
     bundle_len: u64,
     repository_len: u64,
     identity_len: u64,
@@ -273,6 +274,7 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
                 &built.verified,
                 layout,
                 boot_packages,
+                &built.rust_toolchains,
                 channel,
                 &arch_mirror,
                 repository.git,
@@ -372,6 +374,7 @@ pub(super) fn run(options: BuildImageArgs, ctx: &RuntimeContext) -> io::Result<u
             let header = BuildImagePayloadHeader {
                 layout: clone_layout(layout)?,
                 install: install.clone(),
+                rust_toolchains: built.rust_toolchains.clone(),
                 bundle_len: built.bytes.len() as u64,
                 repository_len: fs::metadata(&repository_archive)?.len(),
                 identity_len: identity_bytes.as_ref().map_or(0, |raw| raw.len() as u64),
@@ -737,6 +740,7 @@ pub(super) fn serve(output: &Path) -> io::Result<u8> {
         &verified,
         &layout,
         boot_packages,
+        &header.rust_toolchains,
         &request.channel,
         &arch_mirror,
         install["repository_git"].as_bool().ok_or_else(|| {

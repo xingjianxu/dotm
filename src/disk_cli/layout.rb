@@ -10,7 +10,8 @@ module DotmDisk
       vfat: /\A(?:umask|fmask|dmask)=[0-7]{3,4}\z/
     }.freeze
 
-    def initialize
+    def initialize(dsl_version: 1)
+      @snapshot_option = dsl_version == 2 ? "snapshots:" : "snapper:"
       @devices = []
       @partitions = []
       @mounts = []
@@ -137,7 +138,7 @@ module DotmDisk
       elsif fs == :btrfs
         add_btrfs(content, index, name, options)
       else
-        unless content.snapper.equal?(UNSET)
+        unless content.snapshots.equal?(UNSET)
           raise Invalid, "#{content.site}: Snapper requires Btrfs"
         end
         unless content.mountpoint.equal?(UNSET)
@@ -189,15 +190,15 @@ module DotmDisk
       subvolumes = content.subvolumes
       if subvolumes.empty?
         if content.mountpoint.equal?(UNSET)
-          if snapper_enabled?(content.snapper)
+          if snapshot_enabled?(content.snapshots)
             raise Invalid, "#{content.site}: Snapper requires a mounted Btrfs subvolume"
           end
           return
         end
         subvolumes = [Row.new(name: "@#{name}", path: content.mountpoint,
-          snapper: content.snapper, directories: content.directories, site: content.site)]
-      elsif !content.mountpoint.equal?(UNSET) || !content.snapper.equal?(UNSET)
-        raise Invalid, "#{content.site}: set mountpoint: and snapper: on subvolume declarations when using a Btrfs block"
+          snapshots: content.snapshots, directories: content.directories, site: content.site)]
+      elsif !content.mountpoint.equal?(UNSET) || !content.snapshots.equal?(UNSET)
+        raise Invalid, "#{content.site}: set mountpoint: and #{@snapshot_option} on subvolume declarations when using a Btrfs block"
       end
 
       names = {}
@@ -207,11 +208,11 @@ module DotmDisk
         path = absolute_path(row.path, "mountpoint", row.site)
         add_mount(index, path, source, options, 0, row.site)
         add_directories(path, options, row.directories)
-        add_snapshot(row.snapper, index, path, names, options, row.site) if snapper_enabled?(row.snapper)
+        add_snapshot(row.snapshots, index, path, names, options, row.site) if snapshot_enabled?(row.snapshots)
       end
     end
 
-    def snapper_enabled?(value)
+    def snapshot_enabled?(value)
       !value.equal?(UNSET) && value != false
     end
 
@@ -223,7 +224,7 @@ module DotmDisk
         raise Invalid, "#{site}: Snapper source mountpoint cannot contain double quotes, backslashes, backticks or dollar signs"
       end
       keys = %i[name snapshots_subvolume snapshots_mountpoint also_mount_at timeline keep min_age]
-      policy = policy == true ? {} : DotmDisk.option_hash(policy, keys, "snapper: must be a boolean or options hash", site)
+      policy = policy == true ? {} : DotmDisk.option_hash(policy, keys, "#{@snapshot_option} must be a boolean or options hash", site)
 
       default_name = {"/" => :root, "/home" => :home}[path]
       name = identifier(policy.fetch(:name, default_name), "Snapper configuration name", site)
@@ -251,11 +252,11 @@ module DotmDisk
         raise Invalid, "#{site}: Snapper keep: and min_age: require timeline: true"
       end
       keep = KEEP.merge(DotmDisk.option_hash(policy.fetch(:keep, {}), KEEP.keys, "Snapper keep: expects a hash", site))
-      keep.each { |period, value| snapper_integer(value, "keep #{period}", site) }
+      keep.each { |period, value| snapshot_integer(value, "keep #{period}", site) }
       if keep.values.all?(&:zero?)
         raise Invalid, "#{site}: Snapper keep: requires at least one positive retention count"
       end
-      age = snapper_integer(policy.fetch(:min_age, 3600), "min_age", site)
+      age = snapshot_integer(policy.fetch(:min_age, 3600), "min_age", site)
       @snapshots << {name: name, source: path, store: store_path, timeline: timeline ? "yes" : "no",
         age: age, **keep}
     end
@@ -398,7 +399,7 @@ module DotmDisk
       index[value] = site
     end
 
-    def snapper_integer(value, field, site)
+    def snapshot_integer(value, field, site)
       unless value.is_a?(Integer) && value.between?(0, 2**31 - 1)
         raise Invalid, "#{site}: Snapper #{field} expects a nonnegative integer up to #{2**31 - 1}"
       end

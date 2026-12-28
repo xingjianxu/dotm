@@ -2010,3 +2010,50 @@ end"#,
         "https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch"
     );
 }
+
+#[test]
+fn dsl2_installer_embeds_the_arch_contract_and_effective_boot_policy() {
+    let site = Workspace::new();
+    site.put(
+        "repo/hosts/lab.rb",
+        format!(
+            r#"dsl 2
+disks do
+  {DISK}
+end
+boot {{ kernel :lts; kernel :standard; params 'quiet' }}
+install do
+  mirror 'https://mirror.example.org/archlinux'
+end
+packages :json_query
+"#
+        ),
+    );
+    success(site.generate(&["--no-identities"]));
+    let script = fs::read_to_string(site.path(&format!("repo/subdir/{SCRIPT}"))).unwrap();
+    let install = json_payload(&script, "install.json");
+    let config = read_verified(
+        &payload(&script, "bundle.tar.zst").unwrap(),
+        install["bundle_sha256"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        install["kernels"],
+        serde_json::json!(["linux-lts", "linux"])
+    );
+    assert!(install.to_string().contains("mirror.example.org"));
+    assert!(
+        config
+            .manifest
+            .required_capabilities
+            .iter()
+            .any(|c| c == "target_platform")
+    );
+    assert!(
+        config
+            .manifest
+            .declarations
+            .iter()
+            .any(|d| d.kind == "packages" && d.arguments.iter().any(|p| p == "jq"))
+    );
+}

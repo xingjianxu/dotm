@@ -20,17 +20,18 @@ use_module "network/ddns-go", updates: {
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `updates:` | `Hash` | **必填** | **`by_key`** 按名称合并。多个 feature 可以添加不同条目。主机按同名整条覆盖，或沿用原键的拼写和类型以 `nil` 撤回。至少需要一条活动配置。 |
+| `updates:` | `Hash` | **必填** | **`by_key`** 按名称合并。多个 feature 可以添加不同条目。主机按同名整条覆盖，或沿用原键的拼写和类型以 `nil` 撤回。运行服务至少需要一条活动配置。 |
+| `credentials:` | `Hash` | `{}` | **`by_key`** 将更新键映射为 API Token 密文路径。与 `updates:` 中对应键的拼写和类型须一致。可用 `nil` 撤回继承值。 |
 | `package:` | `String \| nil` | `"ddns-go"` | 接受安装自 AUR 的 `"ddns-go"`。传 `nil` 跳过包声明，目标机须另行提供兼容的 `/usr/bin/ddns-go`、`ddns-go.service` 及其实际使用的账号和组，并提供 `/usr/bin/jq`。 |
 | `extra_config:` | `Hash` | `{}` | **`by_key`** 仅开放 ddns-go 原生 `lang` 字段，值为语言标签字符串，例如 `"zh"`。同键 `nil` 撤回继承项。通过 `json_content` 合并到原生配置。 |
 
 ### 更新条目
 
-条目名接受 1–64 个 ASCII 字母、数字、点、下划线或连字符，必须以字母或数字开头。大小写变体及同名的 String、Symbol 键不能同时出现。一个条目至少启用一个地址族。
+条目名接受 1–64 个 ASCII 字母、数字、点、下划线或连字符，必须以字母或数字开头。大小写变体及同名的 String、Symbol 键不能同时出现。一个活动条目至少启用一个地址族，并从 `token_secret:` 或 `credentials:` 获得一个凭据。孤立的凭据和重复来源会报错。
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `token_secret:` | `String` | **必填** | API Token 的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。使用限定至相关 zone 的 Cloudflare API Token，授予 Zone Read 和 DNS Edit 权限。 |
+| `token_secret:` | `String` | 由 `credentials:` 提供 | API Token 的密文路径，支持相对 `.age` 路径或 `@/` 工作区路径。需限定 Token 至相关 zone 并授予 Zone Read 和 DNS Edit 权限。`credentials:` 的值遵循同一规则。 |
 | `ipv4:` | `Hash \| nil` | `nil` | 启用 A 记录更新，子键见下。 |
 | `ipv6:` | `Hash \| nil` | `nil` | 启用 AAAA 记录更新，子键见下。 |
 | `ttl:` | `Symbol \| Integer` | `:auto` | Cloudflare TTL。指定整数时范围为 60–86400 秒。Cloudflare 代理记录使用 `:auto`。ddns-go 在创建记录或更新地址时发送 TTL。 |
@@ -59,9 +60,9 @@ use_module "network/ddns-go", updates: {
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| AUR 包 `ddns-go` 与官方包 `jq` | — | `package:` 非 `nil` | 提供程序、非 root 单元和离线校验器。参考包为 `ddns-go 6.18.2-1`。 |
-| `/etc/ddns-go/config.yml` | 继承目标机属性 | 始终声明 | 原生配置采用 JSON 格式（YAML 1.2 子集），关联选定的 AUR 包及 `ddns-go.service`，含目标端解密的 Token 与 `notallowwanaccess: true`。 |
-| `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 始终启用 | 直接沿用包单元开机自启并运行；通过 `try_restart_on:` 监听配置内容变更后自动执行 `systemctl try-restart`。 |
+| AUR 包 `ddns-go` 与官方包 `jq` | — | 有活动更新且 `package:` 非 `nil` | 提供程序、非 root 单元和离线校验器。参考包为 `ddns-go 6.18.2-1`。 |
+| `/etc/ddns-go/config.yml` | 继承目标机属性 | 有活动更新 | 原生配置采用 JSON 格式（YAML 1.2 子集），关联选定的 AUR 包及 `ddns-go.service`，含目标端解密的 Token 与 `notallowwanaccess: true`。 |
+| `ddns-go.service` | AUR 包提供的 `ddns-go` 账号 | 有活动更新时启用，`dsl 2` 中显式撤回最后一条时停用 | 沿用包单元。启用时用 `try_restart_on:` 监听配置内容变更，触发 `systemctl try-restart`。 |
 
 <!-- #endregion resources -->
 
@@ -69,7 +70,7 @@ use_module "network/ddns-go", updates: {
 
 <!-- #region validation -->
 
-- **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项路径，使用 Core DSL 生成确定性配置。构建保持 `reusable: true`。
+- **发起端**。Ruby 校验域名、来源、时间值、合并冲突及敏感项路径，使用 Core DSL 生成确定性配置。字段通过 feature 转发时保留密文来源。构建保持 `reusable: true`。
 - **落盘前**。ddns-go 无离线校验参数。目标端使用 `jq` 检查最终结构、启用的地址族及 Bearer Token 字符串，并限制配置文件不超过 1 MiB。解密时按 JSON 字符串转义并移除尾随 CR/LF。失败时旧文件继续保留，本次不生成备份。Token 的权限和实际 DNS 更新须在运行时核验。
 - **服务启动**。模块不再生成 `ddns-go.service.d` drop-in，完全沿用 AUR 软件包自带的 `ddns-go.service` 读取 `/etc/ddns-go/config.yml`（同步间隔、Web 监听与 `EnvironmentFile` 等均沿用包单元默认行为）。配置文件内固定写入 `notallowwanaccess: true` 拒绝外网访问 Web UI。AUR 包使用 `tmpfiles.d` 生成配置，当前规则设置 `root:ddns-go` 和 `0664`，允许其他本机用户读取文件。首次接管时应用继承实际属性。
 - **应用与诊断**。敏感预览和落盘校验输出隐藏明文。运行期日志与诊断沿用包单元默认行为，可通过 systemd 查看服务状态与日志，并在 Cloudflare 核对记录实际地址。
@@ -85,8 +86,8 @@ use_module "network/ddns-go", updates: {
 
 接管前检查系统和用户范围内是否有其他 ddns-go 实例在更新同一记录。用 `systemctl cat ddns-go.service` 检查实际加载的主单元和 drop-in，记录原服务参数和配置位置。首次覆盖已有的 `/etc/ddns-go/config.yml` 时，dotm 用工作区 age 公钥加密备份，并在应用结果报告路径。
 
-1. **撤回单项**。删除对应条目或以同键 `nil` 覆盖继承项，预览后应用。撤回一个地址族时替换整个条目，只保留所需的地址族。
-2. **撤回模块**。移除模块调用，显式声明 `systemd.disable "ddns-go.service", scope: :system` 并应用。确认服务停止后，再接受配置文件的删除候选。包和 Cloudflare 的现有记录由管理员管理。
+1. **撤回单项**。删除对应条目和独立凭据，或以同键 `nil` 覆盖继承的更新和凭据，预览后应用。撤回一个地址族时替换整个条目，只保留所需的地址族。
+2. **撤回模块**。在 `dsl 2` 中按同键撤回最后一条更新和凭据时，模块会停用服务。若直接移除整个调用，可在系统级 module 中声明 `systemd.disable "ddns-go.service"`，并应用停用计划。确认服务停止后，再接受配置文件的删除候选。包和 Cloudflare 的现有记录由管理员管理。
 3. **恢复配置**。需要取回原文件时，用 `dotm secret decrypt` 写入受限的临时路径。核对原先的配置路径、文件权限和服务账号，再恢复配置与旧启动方式。若凭据仍用于服务，检查旧配置文件及目录权限后再启动。
 4. **实机核验**。确认旧实例只运行一份，并在 Cloudflare 核对 A 和 AAAA 记录的实际值。通过动态域名连接目标机时，变更前保留可以直接访问的管理地址。
 

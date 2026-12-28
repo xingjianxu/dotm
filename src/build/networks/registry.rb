@@ -142,7 +142,7 @@ module Dotm
       def interface
         value = @et.interface
         unless value
-          raise EvaluationError, "#{@registry.format_location(@site)}: easytier #{@et.name.inspect} does not declare an interface"
+          raise EvaluationError, "#{@registry.format_location(@site)}: #{@registry.mesh_label} #{@et.name.inspect} does not declare an interface"
         end
 
         @registry.record_read([:easytier, @et.name, :interface], value, @site)
@@ -162,7 +162,8 @@ module Dotm
     end
 
     class Registry
-      attr_reader :networks, :pppoes, :easytiers, :proxies, :custom_backends, :endpoints, :dns, :ddns_updates, :router_site, :firewall
+      attr_reader :networks, :pppoes, :easytiers, :proxies, :custom_backends, :endpoints, :dns, :ddns_updates,
+        :router_site, :firewall, :connection_implementation
 
       def initialize(evaluation)
         @evaluation = evaluation
@@ -183,9 +184,31 @@ module Dotm
 
       def declared? = @declared
       def router? = @router
+      def dsl_v2? = @evaluation.dsl_v2?
+
+      def mesh_label = dsl_v2? ? "mesh" : "easytier"
+
+      def generate_module(capability, name:, arguments:, sites:, legacy_module:, dependency: false)
+        if dsl_v2?
+          sites = sites.compact.uniq
+          feature_calls = sites.flat_map { |site| site.fetch(:network_feature_calls, []) }.uniq
+          locations = sites.map { |site| site.reject { |key, _| key == :network_feature_calls } }
+          implementation = @evaluation.generate_module(
+            capability, name: name, arguments: arguments, sites: locations, dependency: dependency,
+            feature_calls: feature_calls
+          )
+          @connection_implementation = implementation if [:connections, :host_dns].include?(capability)
+          implementation
+        else
+          site = sites.first
+          call = ModuleCall.new(site, [], nil, nil, arguments, [site], true)
+          @evaluation.modules.add(legacy_module, nil, call)
+          legacy_module
+        end
+      end
 
       def ensure_easytier(name, site)
-        Networks.validate_name(name, "#{format_location(site)}: easytier name")
+        Networks.validate_name(name, "#{format_location(site)}: #{mesh_label} name")
         if @networks.key?(name) || @pppoes.key?(name) || @endpoints.key?(name)
           raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as another network or endpoint"
         end
@@ -218,7 +241,8 @@ module Dotm
         @custom_backends << CustomBackend.new(module_path, options, block, site)
       end
 
-      def ensure_firewall!(site)
+      def ensure_firewall!(site, explicit: true)
+        @explicit_firewall ||= explicit
         if @firewall
           @firewall.sites << site
           @firewall
@@ -226,6 +250,8 @@ module Dotm
           @firewall = FirewallConfig.new(site)
         end
       end
+
+      def explicit_firewall? = @explicit_firewall
 
       def router_mode?
         @router || !@pppoes.empty? || @networks.values.any? { |net| net.dhcp || net.ra || net.internet_via }
@@ -284,12 +310,23 @@ module Dotm
         @router_site ||= site
       end
 
-      def source_location = @evaluation.source_location
+      def source_location
+        site = @evaluation.source_location
+        if dsl_v2? && @active_feature_calls&.any?
+          site.merge(network_feature_calls: @active_feature_calls)
+        else
+          site
+        end
+      end
 
-      def apply(context:, site:, secret_source: nil, secret_references: nil, &block)
+      def apply(context:, site:, secret_source: nil, secret_references: nil, feature_calls: [], &block)
         @declared = true
+        previous_calls = @active_feature_calls
+        @active_feature_calls = feature_calls
         DSL.new(self, context, site, secret_source: secret_source || site, secret_references: secret_references).instance_eval(&block)
         nil
+      ensure
+        @active_feature_calls = previous_calls
       end
 
       def ensure_network(name, kind, site)
@@ -362,7 +399,8 @@ module Dotm
 
       def reject_easytier_collision(name, site)
         if (existing = @easytiers[name])
-          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as an easytier at #{format_location(existing.site)}"
+          kind = dsl_v2? ? "a mesh" : "an easytier"
+          raise EvaluationError, "#{format_location(site)}: #{name.inspect} is already declared as #{kind} at #{format_location(existing.site)}"
         end
       end
 
@@ -452,10 +490,11 @@ module Dotm
         end
 
         @easytiers.each do |name, et|
-          check_frozen!([:easytier, name, :interface], et.interface, et.interface_site || et.site, "easytier #{name.inspect} interface")
-          check_frozen!([:easytier, name, :address], et.address, et.address_site || et.site, "easytier #{name.inspect} address")
-          check_frozen!([:easytier, name, :remote_subnets], et.remote_subnets.freeze, et.site, "easytier #{name.inspect} remote_subnets")
-          check_frozen!([:easytier, name, :subnets], et.all_subnets, et.site, "easytier #{name.inspect} subnets")
+          label = "#{mesh_label} #{name.inspect}"
+          check_frozen!([:easytier, name, :interface], et.interface, et.interface_site || et.site, "#{label} interface")
+          check_frozen!([:easytier, name, :address], et.address, et.address_site || et.site, "#{label} address")
+          check_frozen!([:easytier, name, :remote_subnets], et.remote_subnets.freeze, et.site, "#{label} remote_subnets")
+          check_frozen!([:easytier, name, :subnets], et.all_subnets, et.site, "#{label} subnets")
         end
 
         @endpoints.each do |name, endpoint|

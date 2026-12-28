@@ -23,6 +23,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 | `abbreviations:` | `Hash` | `{}` | **`by_key`**。缩写对应非空单行展开文本。在交互命令行输入缩写并按空格或回车时展开。 |
 | `shortcuts:` | `Boolean` | `true` | 启用 `..`、`...`、`md`、`se` 和 `take`。传 `false` 关闭这组快捷项。 |
 | `integrations:` | `Hash` | `{}` | **`by_key`**。支持 fzf 和 zoxide，建议使用 Symbol 键 `:fzf`、`:zoxide`。用 `true` 初始化该工具，`false` 或同键 `nil` 关闭集成。 |
+| `tool_integrations:` | `Hash` | `{}` | Shell feature 从 `shell/tools` 接收的集成建议。用户要调整集成时，用 `integrations:` 提供明确的值。 |
 | `plugins:` | `Hash` | `{}` | **`by_key`**。支持 `:autopair` 和 `:systemd`，建议使用 Symbol 键。用 `true` 启用对应插件，用 `false` 或同键 `nil` 关闭。 |
 | `as_login_shell:` | `Boolean` | 省略 | `true` 将账户登录 shell 设为 `/usr/bin/fish`。`false` 保留当前路径并清除撤回登记。省略时，该调用不提供登录 shell 取值。 |
 | `greeting:` | `String \| nil` | `nil` | 定制交互欢迎语，使用单行文本。`""` 关闭欢迎语，`nil` 沿用用户设置。 |
@@ -49,7 +50,7 @@ use_module "shell/fish", env: { EDITOR: "nvim" }, greeting: ""
 
 ### 工具集成与登录 shell
 
-已启用的集成在交互启动块内先初始化 fzf，再初始化 zoxide。Shell feature 可为两者选装 Arch 包，单独调用模块时由调用方提供所需命令。
+已启用的集成在交互启动块内先初始化 fzf，再初始化 zoxide。新版 Shell feature 默认按 `shell/tools` 的有效软件包清单启用对应集成。单独调用 Fish 模块时由调用方提供所需命令。
 
 - `fzf --fish` 注册上游快捷键，可能替换当前会话中的同键绑定。可在后加载的 `config.fish` 中重设绑定，或用 `integrations: { fzf: false }` 关闭初始化。
 - `zoxide init fish --no-cmd` 加载目录跟踪和跳转功能。模块只为启动时尚无同名命令或缩写的 `z`、`zi` 分别注册跳转函数，保留已有命令和缩写，包括旧版 Fish 的通用缩写。`zi` 使用 fzf 进行交互选择，即使关闭 fzf 的 Fish 快捷键，也需要可用的 `fzf` 命令。

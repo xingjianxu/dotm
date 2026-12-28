@@ -43,6 +43,8 @@ Ruby 以调用账号求值。`dotm` 组账号在本机启用 `dotm.socket` 时�
 
 ## 磁盘与分区 DSL
 
+内联布局与独立的 `disks.rb` 跟随同一主机入口的 DSL 版本。独立磁盘入口从主机首条有效语句识别 `dsl 2`，只求值所选的磁盘布局及其引用文件。版本只在主机入口声明。
+
 `disk :system, device: :runtime, preset: :gpt_btrfs` 声明一块逻辑盘。盘名在主机内唯一，匹配 `[a-z][a-z0-9_-]*`。在 `device:` 中指定绝对路径，例如 `/dev/vda`、`/dev/nvme0n1` 或 `/dev/disk/by-id/…`。脚本在目标端解析路径及符号链接，要求指向整盘块设备。固定路径不得被运行参数覆盖。选用 `:runtime` 时，由用户运行脚本时用 `--device system=/dev/vda` 绑定。禁止两个逻辑盘绑定同一个实际设备。
 
 ### 安装盘预设
@@ -145,18 +147,20 @@ dotm 以 `# BEGIN dotm managed disks` 和 `# END dotm managed disks` 为边界�
 
 <!-- #region disk-snapper-presets -->
 
-`:gpt_btrfs` 可对 `@root`、`@home` 分别启用 Snapper。省略或 `snapper: false` 时都关闭，`snapper: true` 仅开启根快照。
+新版以 `snapshots:` 声明快照策略，由 Arch 选用 Snapper。没有 `dsl 2` 标记的主机使用原有 `snapper:`，可传入同样的选项。两种写法各自只在对应版本可用。
+
+`:gpt_btrfs` 可对 `@root`、`@home` 分别启用快照。省略或 `snapshots: false` 时都关闭，`snapshots: true` 仅开启根快照。
 
 | 配置名 | 启用选项 | 源子卷 | 存储子卷 | 快照挂载点 |
 | --- | --- | --- | --- | --- |
-| `root` | `snapper: { root: true }` | `@root` | `@root_snapshots` | `/.snapshots` |
-| `home` | `snapper: { home: true }` | `@home` | `@home_snapshots` | `/home/.snapshots` |
+| `root` | `snapshots: { root: true }` | `@root` | `@root_snapshots` | `/.snapshots` |
+| `home` | `snapshots: { home: true }` | `@home` | `@home_snapshots` | `/home/.snapshots` |
 
-双开用 `snapper: { root: true, home: true }`。两份存储与各自的源同在 ROOT 文件系统，按需创建并共享容量。启用 Snapper 不增加物理分区。Btrfs 根快照包含 `@root` 中的系统文件和默认 pacman 数据库，`home: false` 时也包含其中普通 `/home` 目录的数据。独立的 `@home`、`@log`、`@cache` 子卷不在根快照中。设置 `home: false` 时，`snapper` 中的 `home` 只能省略或设为 `false`。
+双开用 `snapshots: { root: true, home: true }`。两份存储与各自的源同在 ROOT 文件系统，按需创建并共享容量。启用 Snapper 不增加物理分区。Btrfs 根快照包含 `@root` 中的系统文件和默认 pacman 数据库，`home: false` 时也包含其中普通 `/home` 目录的数据。独立的 `@home`、`@log`、`@cache` 子卷不在根快照中。设置 `home: false` 时，`snapshots:` 中的 `home` 只能省略或设为 `false`。
 
 <!-- #endregion disk-snapper-presets -->
 
-手写 Btrfs 源在 `subvolume` 或单挂载的 `filesystem :btrfs` 上声明 `snapper:`。其他文件系统不能作为该功能的快照源。选项也可用于独立 Btrfs 数据盘，无需使用安装盘预设。
+手写 Btrfs 源在 `subvolume` 或单挂载的 `filesystem :btrfs` 上声明 `snapshots:`。其他文件系统不能作为该功能的快照源。选项也可用于独立 Btrfs 数据盘，无需使用安装盘预设。
 
 <!-- #region disk-snapper-options -->
 

@@ -2,14 +2,14 @@
 
 ## 定位与作用域
 
-内置 feature `dev` 声明 `scope :user`，在 `default_user` 或 `for_user` 指定的用户下启用。每次调用独立展开。`dev/git`、`dev/gh`、`dev/rust` 按主机和用户合并，`dev/js` 在同一主机上合并为一个系统实例。
+内置 feature `dev` 声明 `scope :user`，在 `default_user` 或 `for_user` 指定的用户下启用。每次调用独立展开。`dev/git`、`dev/gh`、`dev/rust` 按主机和用户合并，`dev/js` 在同一主机上合并为一个系统实例。新版主机的附加工具由系统级模块 `dev/tools` 安装。
 
 ```ruby
 default_user "alice"
 use_feature "builtin/dev"
 ```
 
-[Git 参数](dev/git.md#参数与逃生舱) · [GitHub CLI 参数](dev/gh.md#参数与逃生舱) · [JS 参数](dev/js.md#参数与逃生舱) · [Rust 参数](dev/rust.md#参数与逃生舱) · [Feature 如何公开模块参数](declarations.md#feature-module-options)
+[Git 参数](dev/git.md#参数与逃生舱) · [GitHub CLI 参数](dev/gh.md#参数与逃生舱) · [JS 参数](dev/js.md#参数与逃生舱) · [Rust 参数](dev/rust.md#参数与逃生舱) · [开发附加工具](dev/tools.md) · [Feature 如何公开模块参数](declarations.md#feature-module-options)
 
 ## 参数与逃生舱
 
@@ -17,7 +17,7 @@ use_feature "builtin/dev"
 
 | 参数 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `package:` | `String \| Array<String> \| nil` | `%w[cmake ninja just jq shellcheck shfmt uv]` | 选择单个附加包或非空列表，限于默认值中的包名。去重后按名称排序。传 `nil` 跳过这组包。 |
+| `package:` | `String \| Array<String> \| nil` | `%w[cmake ninja just jq shellcheck shfmt uv]` | 选择单个附加包或非空列表，限于默认值中的包名。去重后按名称排序。传 `nil` 跳过这组包。新版转发到 `dev/tools` 的 `package:`。 |
 | `gh:` | `Hash` | `{}` | 转发 `dev/gh` 全部参数，包括站点凭据和编辑器等 CLI 选项。 |
 | `git:` | `Hash` | `{}` | 转发 `dev/git` 全部参数，包括提交身份、别名、凭据助手和 HTTPS 凭据。 |
 | `js:` | `Hash` | `{}` | 转发 `dev/js` 全部参数，全机共享 Node.js 包选择及工具开关。 |
@@ -25,7 +25,7 @@ use_feature "builtin/dev"
 
 四个模块始终启用。省略某组或传空表时，该调用不提供模块参数。各组的第一层参数名接受 String 或 Symbol，同名键不能重复。嵌套映射保留原键，`extra_config:` 放在对应模块的参数组内。多个调用未指定的选项沿用模块默认值。
 
-顶层 `package:` 只控制七个附加工具。用 `git: { package: nil }` 等选项跳过对应模块的包声明，仍会执行该模块的配置和校验。尤其是 `rust: { package: nil }` 仍会管理工具链，目标机须自行提供 rustup、Python 等依赖。
+feature 的 `package:` 只控制七个附加工具。新版主机可用 `use_module "dev/tools", package: %w[just jq]` 裁决。同一主机有多个调用分别选择工具时，显式选择须为同一集合，或由主机指定全机清单。用 `git: { package: nil }` 等选项跳过对应模块的包声明，仍会执行该模块的配置和校验。尤其是 `rust: { package: nil }` 仍会管理工具链，目标机须自行提供 rustup、Python 等依赖。
 
 <!-- #endregion params -->
 
@@ -37,7 +37,7 @@ use_feature "builtin/dev"
 
 | 资源 | 属主与权限 | 触发条件 | 说明 |
 | --- | --- | --- | --- |
-| `cmake`、`ninja`、`just`、`jq`、`shellcheck`、`shfmt`、`uv` | 由 pacman 管理 | 顶层 `package:` 选中 | 由 feature 直接安装，保留工具现有配置。 |
+| `cmake`、`ninja`、`just`、`jq`、`shellcheck`、`shfmt`、`uv` | 由 pacman 管理 | 顶层 `package:` 选中 | 由新版的 `dev/tools` 声明，未标记主机由 feature 声明。两种方式均保留工具的现有配置。 |
 | Git、GitHub CLI、JS 和 Rust 所需官方包 | 由 pacman 管理 | 各模块的 `package:` 非 `nil` | 默认包括 Git、gh、Node.js、npm、TypeScript、语言服务器、Biome、pnpm、node-gyp、rustup 和基础编译工具。 |
 | `~/.gitconfig`、`~/.git-credentials` | 目标用户，`0600` | 有相应 Git 配置或凭据 | 由 `dev/git` 分别接管整份文件。 |
 | `~/.config/gh/config.yml`、`~/.config/gh/hosts.yml` | 目标用户，目录 `0700`、文件 `0600` | 有相应 CLI 选项或站点凭据 | 由 `dev/gh` 分别接管整份文件。 |

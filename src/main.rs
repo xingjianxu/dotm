@@ -229,7 +229,7 @@ fn run_build(options: HostReportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
             Ok(output) => {
                 stderr.write_all(&output.logs)?;
                 if json.is_some() {
-                    reports.push(json!({
+                    let mut report = json!({
                         "host": host,
                         "status": "ok",
                         "exit_code": 0,
@@ -237,7 +237,11 @@ fn run_build(options: HostReportArgs, ctx: &RuntimeContext) -> io::Result<u8> {
                         "sha256": output.info.sha256,
                         "workspace_fingerprint": output.info.workspace_fingerprint,
                         "errors": [],
-                    }));
+                    });
+                    if let Some(resolution) = output.info.resolution {
+                        report["resolution"] = serde_json::to_value(resolution)?;
+                    }
+                    reports.push(report);
                 } else {
                     if printed_host {
                         writeln!(stdout)?;

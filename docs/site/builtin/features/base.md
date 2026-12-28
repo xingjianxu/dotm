@@ -1,6 +1,6 @@
 # `base` {#builtin-base}
 
-为 Arch 主机配置主机名、时区和语言，安装系统监控与管理工具，为主账号配置 Fish 与 SSH 公钥登录。
+为 Arch 主机配置主机名、时区和语言，按需安装系统监控与管理工具，为主账号配置 Fish 与 SSH 公钥登录。
 
 <BuiltinMeta
   kind="Feature"
@@ -76,7 +76,7 @@ use_feature "builtin/base",
 
 ### 与 Shell feature 共用 Fish
 
-`builtin/base` 可以和 `builtin/shell` 一起启用。前者安装系统监控与管理工具，后者安装搜索、文件浏览和目录跳转工具。两者为同一个用户汇总 Fish 配置。可在主机入口为该用户裁决登录 shell 选项、关闭默认 Fish 快捷项或补充启动设置。
+`builtin/base` 可以和 `builtin/shell` 一起启用。前者可安装系统监控与管理工具，后者安装搜索、文件浏览和目录跳转工具。新版主机可以用 `system/base` 的 `package:` 选定系统工具。两者为同一个用户汇总 Fish 配置。可在主机入口为该用户裁决登录 shell 选项、关闭默认 Fish 快捷项或补充启动设置。
 
 ```ruby
 default_user "alice", authorized_keys_files: "keys/ssh/alice.pub"

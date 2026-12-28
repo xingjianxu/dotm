@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::build::{self, Inputs};
+use crate::build::{self, Inputs, Resolution};
 
 use super::{
     BundleError, EncodedBundle, VerifiedBundle, encode, fingerprint, invalid, is_sha256,
@@ -23,6 +23,8 @@ pub struct BundleInfo {
     pub path: PathBuf,
     pub sha256: String,
     pub workspace_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,8 @@ struct IndexEntry {
     host: String,
     workspace_fingerprint: String,
     inputs: Inputs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution: Option<Resolution>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     secret_paths: BTreeSet<String>,
 }
@@ -169,6 +173,7 @@ impl Cache {
         .map_err(BundleError::Build)?;
         let EncodedBundle {
             manifest,
+            resolution,
             bytes,
             inputs,
             mut logs,
@@ -183,6 +188,7 @@ impl Cache {
             host: manifest.host,
             workspace_fingerprint: manifest.workspace_fingerprint,
             inputs,
+            resolution,
         };
         let _lock = self.lock()?;
         if !entry.matches_workspace(&workspace) {
@@ -381,6 +387,7 @@ impl IndexEntry {
             path,
             sha256: self.sha256.clone(),
             workspace_fingerprint: self.workspace_fingerprint.clone(),
+            resolution: self.resolution.clone(),
         }
     }
 
@@ -421,7 +428,9 @@ impl IndexEntry {
                 .map(|item| &item.name)
                 .collect::<BTreeSet<_>>()
                 != self.secret_paths.iter().collect::<BTreeSet<_>>()
-            || manifest.workspace_fingerprint != fingerprint(&self.inputs, manifest)?
+            || manifest.target_platform != self.resolution.as_ref().map(|entry| entry.platform)
+            || manifest.workspace_fingerprint
+                != fingerprint(&self.inputs, manifest, self.resolution.as_ref())?
         {
             return Err(invalid("manifest does not match cache index"));
         }

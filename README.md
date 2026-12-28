@@ -20,7 +20,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 内置 feature 文档 · [`base`](docs/spec/base.md) 配置主机设置与系统监控和管理工具、主账号、Fish 和 SSH 公钥登录 · [`dev`](docs/spec/dev.md) 组合 Rust、JS、Git、GitHub CLI 和开发工具 · [`shell`](docs/spec/shell.md) 组合 Fish、ripgrep、fzf 和 zoxide 等工具。
 
-内置模块文档 · [`ai/antigravity`](docs/spec/ai/antigravity.md) · [`ai/codex`](docs/spec/ai/codex.md) · [`ai/pi`](docs/spec/ai/pi.md) · [`dev/gh`](docs/spec/dev/gh.md) · [`dev/git`](docs/spec/dev/git.md) · [`dev/js`](docs/spec/dev/js.md) · [`dev/rust`](docs/spec/dev/rust.md) · [`editor/neovim`](docs/spec/editor/neovim.md) · [`network/caddy`](docs/spec/network/caddy.md) · [`network/dae`](docs/spec/network/dae.md) · [`network/ddns-go`](docs/spec/network/ddns-go.md) · [`network/dnsmasq`](docs/spec/network/dnsmasq.md) · [`network/easytier`](docs/spec/network/easytier.md) · [`network/fail2ban`](docs/spec/network/fail2ban.md) · [`network/imnulogin`](docs/spec/network/imnulogin.md) · [`network/networkmanager`](docs/spec/network/networkmanager.md) · [`network/nftables`](docs/spec/network/nftables.md) · [`network/pppoe`](docs/spec/network/pppoe.md) · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`package-manager/arch`](docs/spec/package-manager/arch.md) · [`shell/fish`](docs/spec/shell/fish.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`system/users`](docs/spec/system/users.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
+内置模块文档 · [`ai/antigravity`](docs/spec/ai/antigravity.md) · [`ai/codex`](docs/spec/ai/codex.md) · [`ai/pi`](docs/spec/ai/pi.md) · [`dev/gh`](docs/spec/dev/gh.md) · [`dev/git`](docs/spec/dev/git.md) · [`dev/js`](docs/spec/dev/js.md) · [`dev/rust`](docs/spec/dev/rust.md) · [`dev/tools`](docs/spec/dev/tools.md) · [`editor/neovim`](docs/spec/editor/neovim.md) · [`network/caddy`](docs/spec/network/caddy.md) · [`network/dae`](docs/spec/network/dae.md) · [`network/ddns-go`](docs/spec/network/ddns-go.md) · [`network/dnsmasq`](docs/spec/network/dnsmasq.md) · [`network/easytier`](docs/spec/network/easytier.md) · [`network/fail2ban`](docs/spec/network/fail2ban.md) · [`network/imnulogin`](docs/spec/network/imnulogin.md) · [`network/networkmanager`](docs/spec/network/networkmanager.md) · [`network/nftables`](docs/spec/network/nftables.md) · [`network/pppoe`](docs/spec/network/pppoe.md) · [`network/smbd`](docs/spec/network/smbd.md) · [`network/ssh`](docs/spec/network/ssh.md) · [`network/sshd`](docs/spec/network/sshd.md) · [`network/xray`](docs/spec/network/xray.md) · [`package-manager/arch`](docs/spec/package-manager/arch.md) · [`shell/fish`](docs/spec/shell/fish.md) · [`shell/tools`](docs/spec/shell/tools.md) · [`system/base`](docs/spec/system/base.md) · [`system/sudo`](docs/spec/system/sudo.md) · [`system/sysctl`](docs/spec/system/sysctl.md) · [`system/users`](docs/spec/system/users.md) · [`systemd/journald`](docs/spec/systemd/journald.md) · [`systemd/timesyncd`](docs/spec/systemd/timesyncd.md)。 [内置目录与升级说明](https://xingjianxu.github.io/dotm/builtin/#升级现有模块调用)
 
 ## 为 Agent 安装 dotm 使用 Skill
 
@@ -55,6 +55,21 @@ makepkg -si
 
 LiveCD 脚本和 `dotm installer image build` 生成的裸盘镜像都会将构建所用的配置工作区安装到 `/etc/dotm`。装机后用 `dotm config` 核对路径和来源。可用 `-C` 或 `DOTM_WORKSPACE` 指定工作区。未显式指定时，dotm 依次检查当前目录及上级、有效的用户 `repo` 和系统工作区。系统设置和私钥保存在 `/etc/dotm/.current/`。系统环境快照保存在 `/var/lib/dotm/environment.json`。Git 工作区在根 `.gitignore` 添加 `/.current/`。 [装机后的工作区](https://xingjianxu.github.io/dotm/install.html#installed-workspace)
 
+## 按主机声明需求
+
+新建工作区的主机以 `dsl 2` 开头。当前提供 Arch Linux 后端。主机和 feature 描述需求，dotm 在构建时离线选择实现。以反向代理为例。
+
+```ruby
+dsl 2
+web do
+  site "api.example.org" do
+    reverse_proxy "127.0.0.1:3000"
+  end
+end
+```
+
+Arch 后端将站点交给 `network/caddy`。具体软件选项用 `use_module` 设置。在 `dotm build --json` 中查看 `resolution` 了解选择结果。无标记主机保留原有行为。新版 `default_user` 不授予免密 sudo，迁移前请核对授权。[顶层 DSL 与迁移](https://xingjianxu.github.io/dotm/top-level-dsl.html)
+
 ## 快速开始
 
 在尚未预设或绑定 dotm 主机名的机器上，用已加入 `dotm` 组的账号运行下列命令。 [准备本机特权服务](https://xingjianxu.github.io/dotm/usage.html#privileged-socket)示例以当前 hostname 为配置名，在当前用户的家目录写入一个测试文件。
@@ -64,7 +79,8 @@ workspace=$(mktemp -d "$HOME/dotm-quickstart.XXXXXX")
 cd "$workspace"
 dotm init
 cat > "hosts/$(uname -n).rb" <<EOF_RUBY
-default_user "$(id -un)", nopasswd: false
+dsl 2
+default_user "$(id -un)"
 file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 EOF_RUBY
 ```

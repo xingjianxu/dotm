@@ -8,12 +8,13 @@ module Dotm
         end
 
         def compile!
-          @registry.proxies.each_value do |proxy|
-            if proxy.module_path
+          @registry.proxies.to_h do |name, proxy|
+            implementation = if proxy.module_path
               compile_custom(proxy)
             else
               compile_builtin_dae(proxy)
             end
+            [name, implementation]
           end
         end
 
@@ -52,8 +53,7 @@ module Dotm
           args[:node_secrets] = proxy.node_secrets unless proxy.node_secrets.nil?
           args[:subscription_secrets] = proxy.subscription_secrets unless proxy.subscription_secrets.nil?
 
-          call = ModuleCall.new(proxy.site, [], nil, nil, args, [proxy.site], true)
-          @evaluation.modules.add("network/dae", nil, call)
+          @registry.generate_module(:proxy, name: proxy.name, arguments: args, sites: proxy.sites, legacy_module: "network/dae")
         end
 
         def compile_custom(proxy)
@@ -69,8 +69,7 @@ module Dotm
           args[:node_secrets] = proxy.node_secrets unless proxy.node_secrets.nil?
           args[:subscription_secrets] = proxy.subscription_secrets unless proxy.subscription_secrets.nil?
 
-          call = ModuleCall.new(proxy.site, [], nil, nil, args, [proxy.site], true)
-          @evaluation.modules.add(proxy.module_path, nil, call)
+          @registry.generate_module(:proxy, name: proxy.name, arguments: args, sites: proxy.sites, legacy_module: proxy.module_path)
         end
 
         def resolve_ifaces(items)

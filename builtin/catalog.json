@@ -366,6 +366,10 @@
         {
           "kind": "module",
           "name": "dev/rust"
+        },
+        {
+          "kind": "module",
+          "name": "dev/tools"
         }
       ],
       "params": [
@@ -807,6 +811,40 @@
     },
     {
       "kind": "module",
+      "name": "dev/tools",
+      "scope": "system",
+      "summary": "按主机选装 CMake、Ninja、jq 等开发工具。",
+      "packages": "cmake、ninja、just、jq、shellcheck、shfmt、uv",
+      "package_source": "official",
+      "targets": [],
+      "ports": [],
+      "outputs": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"dev/tools\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/dev/tools.html"
+    },
+    {
+      "kind": "module",
       "name": "editor/neovim",
       "scope": "system",
       "summary": "安装 Neovim，默认提供全机共享的 vi 和 vim 命令。",
@@ -1144,6 +1182,15 @@
       "params": [
         {
           "name": "updates",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "credentials",
           "required": false,
           "default": {},
           "default_expr": "{}",
@@ -2800,6 +2847,10 @@
         {
           "kind": "module",
           "name": "shell/fish"
+        },
+        {
+          "kind": "module",
+          "name": "shell/tools"
         }
       ],
       "params": [
@@ -2941,6 +2992,15 @@
           "merge": "by_key"
         },
         {
+          "name": "tool_integrations",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        },
+        {
           "name": "plugins",
           "required": false,
           "default": {},
@@ -2994,6 +3054,42 @@
     },
     {
       "kind": "module",
+      "name": "shell/tools",
+      "scope": "system",
+      "summary": "按主机选装 ripgrep、fd、fzf 等终端工具。",
+      "packages": "ripgrep、fd、fzf、bat、eza、zoxide",
+      "package_source": "official",
+      "targets": [],
+      "ports": [],
+      "outputs": [
+        "fish_integrations"
+      ],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "package",
+          "required": false,
+          "default": null,
+          "default_expr": "tools",
+          "values": null,
+          "values_expr": null,
+          "merge": "set"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"shell/tools\"",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/shell/tools.html"
+    },
+    {
+      "kind": "module",
       "name": "system/base",
       "scope": "system",
       "summary": "管理 Arch 主机基础设置，安装温度、磁盘健康与系统管理工具。",
@@ -3017,7 +3113,7 @@
           "name": "package",
           "required": false,
           "default": null,
-          "default_expr": "tools",
+          "default_expr": "(dsl_v2? ? nil : tools)",
           "values": null,
           "values_expr": null,
           "merge": "set"
@@ -3172,6 +3268,42 @@
       ],
       "example": "use_module \"system/sudo\",\n  rules: {\n    wheel: { group: \"wheel\", nopasswd: true, commands: :all }\n  }",
       "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/sudo.html"
+    },
+    {
+      "kind": "module",
+      "name": "system/sysctl",
+      "scope": "system",
+      "summary": "汇总并应用显式的内核参数。",
+      "packages": "无",
+      "package_source": "none",
+      "targets": [
+        "/etc/sysctl.d/60-dotm-system.conf"
+      ],
+      "ports": [],
+      "outputs": [],
+      "dependencies": [],
+      "params": [
+        {
+          "name": "sysctl",
+          "required": false,
+          "default": {},
+          "default_expr": "{}",
+          "values": null,
+          "values_expr": null,
+          "merge": "by_key"
+        },
+        {
+          "name": "extra_config",
+          "required": false,
+          "default": null,
+          "default_expr": null,
+          "values": null,
+          "values_expr": null,
+          "merge": null
+        }
+      ],
+      "example": "use_module \"system/sysctl\", sysctl: { \"vm.swappiness\" => 10 }",
+      "doc_url": "https://xingjianxu.github.io/dotm/builtin/modules/system/sysctl.html"
     },
     {
       "kind": "module",
