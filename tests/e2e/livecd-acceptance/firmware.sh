@@ -35,15 +35,23 @@ prepare() (
     export XDG_CONFIG_HOME="$workspace/config" XDG_CACHE_HOME="$workspace/cache"
     export XDG_DATA_HOME="$workspace/data" XDG_STATE_HOME="$workspace/state"
     mkdir -m 0700 -- "$HOME" "$TMPDIR"
-    mkdir -p -- "$workspace/project/hosts"
+    mkdir -p -- "$workspace/project/hosts" "$workspace/project/modules"
     cd -- "$workspace/project"
     cat > "hosts/$host.rb" <<RUBY
+dsl 2
 install do
   dotm_channel :latest
 end
-boot bootloader: :systemd_boot, kernel_params: %w[console=ttyS0,115200n8]
+boot do
+  params "console=ttyS0,115200n8"
+end
 use_module "system/base", hostname: "$host", kernel_modules: ["bridge"]
-packages "jq", "sudo"
+packages :json_query
+use_module "@/firmware"
+RUBY
+    cat > modules/firmware.rb <<RUBY
+scope :system
+packages "sudo"
 systemd.enable "serial-getty@ttyS0.service", scope: :system
 for_system do
   file "/etc/dotm-t2-firmware", content: "$host system\n", mode: 0o644

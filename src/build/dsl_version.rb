@@ -37,18 +37,13 @@ module DotmDsl
     when :method_add_arg
       first[2][1] if first[1] == [:fcall, markers.first] && first[2][0] == :arg_paren
     end
-    unless arguments && arguments[0] == :args_add_block && arguments[2] == false &&
-        Array === arguments[1] && arguments[1].first&.first(2) == [:@int, "2"]
+    case arguments
+    in [:args_add_block, [[:@int, "2", _], *options], false]
+      return 2 if options.empty?
+      return 2 if options in [[:bare_assoc_hash, [[:assoc_new, [:@label, "platform:", _],
+        [:symbol_literal, [:symbol, [:@ident, "arch", _]]]]]]]
+    else
       raise ArgumentError, "#{location}: expected literal dsl 2 as the first statement of the host entry"
-    end
-    args = arguments[1]
-    return 2 if args.length == 1
-
-    kw = args[1]
-    pair = kw[1].first if kw[0] == :bare_assoc_hash && kw[1].length == 1
-    if args.length == 2 && pair && pair[0] == :assoc_new && pair[1].first(2) == [:@label, "platform:"] &&
-        pair[2][0] == :symbol_literal && pair[2][1][0] == :symbol && pair[2][1][1].first(2) == [:@ident, "arch"]
-      return 2
     end
     raise ArgumentError, "#{location}: dsl 2 only supports a literal platform: :arch"
   end

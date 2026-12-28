@@ -24,6 +24,8 @@ prepare() (
     export XDG_CONFIG_HOME=$workspace/config XDG_CACHE_HOME=$workspace/cache
     export XDG_DATA_HOME=$workspace/data XDG_STATE_HOME=$workspace/state TMPDIR=$workspace/tmp
     mkdir -p -- "$TMPDIR" "$workspace/project/hosts"
+    mkdir -- "$workspace/project/modules"
+    cp -- "$fixture/module.rb" "$workspace/project/modules/offline.rb"
     cp -- "$fixture/host.rb" "$workspace/project/hosts/t2offline.rb"
     cd -- "$workspace/project"
     "$dotm" --version

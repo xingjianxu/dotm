@@ -73,6 +73,9 @@ fn marker_is_static_unique_and_host_local() {
         "dsl 2; dsl 2",
         "foo; dsl 2",
         "dsl 2, platform: :debian",
+        "dsl 2, platform:",
+        "dsl 2, *args",
+        "dsl 2, **options",
         "dsl 2, platform: (raise 'executed')",
         "dsl 2 do; end",
     ] {
