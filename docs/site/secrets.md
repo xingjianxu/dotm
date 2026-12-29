@@ -20,15 +20,18 @@ dotm secret key public
 
 也可以用 `dotm secret encrypt hosts/demo.token.age` 从标准输入录入原始字节，或加上 `--from-file /path/to/token.txt` 读取文件。要录入整份文件并同时写下 Ruby 声明，使用 [加密导入](./import.md#导入整份敏感文件)。
 
-在 `hosts/lab.rb` 中写入。
+下面是一份完整的 DSL 2 主机入口 `hosts/lab.rb`。`dsl 2` 只在主机入口的第一条有效语句写一次。已有 DSL 2 入口时，在所需账号的作用域中加入文件声明。
 
 ```ruby
+dsl 2
 default_user "alice"
 
 file "~/dotm-demo.secret",
      content: secret("demo.token.age"),
      mode: 0o600
 ```
+
+DSL 2 中的 `default_user` 不授予免密 sudo。无版本标记的主机默认向最终的非 `root` 默认账号授予免密 sudo。修改已有入口时沿用当前版本，迁移前单独核对管理员授权。 [顶层 DSL 与迁移](./top-level-dsl.md#migration)
 
 `dotm secret edit` 和 `dotm secret encrypt` 接受仓库内外的本机 `.age` 路径。上述命令从仓库根目录执行。从 `hosts/` 目录运行时，可以写成 `dotm secret edit demo.token.age`。使用 `-C` 或 `DOTM_WORKSPACE` 选择工作区公钥时，相对路径仍以当前目录为基准。换钥只更新仓库内的密文。
 

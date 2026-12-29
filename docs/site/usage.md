@@ -191,7 +191,7 @@ end
 use_module "network/sshd"
 ```
 
-部署前运行 `dotm ports --host lab`，检查 `sshd` 一行的端口应为 `2222`、状态为 `active`，并核对主机覆写与模块占用的来源。外部脚本可运行 `dotm ports get sshd --host lab` 直接读取 `2222`。
+部署前运行 `dotm ports --host lab`，检查 `sshd` 一行的端口是否为 `2222`、状态是否为「已占用」（JSON 中为 `active`），并核对主机覆写与模块占用的来源。外部脚本可运行 `dotm ports get sshd --host lab` 直接读取 `2222`。
 
 若另一台主机的 SSH 客户端也需要这个值，把覆写移至根目录 `ports.rb` 的 `for_host "lab"` 块，再在客户端以 `port(:sshd, host: "lab")` 取值。[跨主机 SSH 配置示例](./examples.md#openssh-modules)
 
@@ -203,10 +203,13 @@ use_module "network/sshd"
 
 1. **首次部署前**：
    - 默认直接使用当前系统的完整主机名（`uname -n`）作为配置名（逻辑主机名）。
-   - 如果你想给这台机器起一个不同于系统 hostname 的配置名（比如系统名叫 `archlinux`，但你想用 `hosts/lab.rb`），在首次 `apply` 之前运行一次：
+   - 如果系统名是 `archlinux`，而这台机器使用 `hosts/lab.rb`，可在首次 `apply` 之前设置逻辑主机名。
+
      ```bash
-     sudo dotm config set host lab
+     dotm config set host lab
      ```
+
+     启用本机 `dotm.socket` 且当前账号属于 `dotm` 组时，dotm 通过特权服务保存设置。无法使用该服务时，由管理员以 `root` 权限执行。 [本机特权服务](#privileged-socket)
 2. **首次 `apply` 时建立绑定**：
    - 首次 `apply` 通过预检后、正式修改系统前，dotm 会把本次使用的逻辑主机名永久记录到 `/var/lib/dotm/state/state.db` 中。
    - **绑定之后，即使你以后修改了操作系统的 hostname，这台机器依然沿用原配置，不会意外切换。**

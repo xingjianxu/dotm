@@ -42,7 +42,7 @@ end
 
 def check_ruby
   count = 0
-  IO.popen(%w[git ls-files -z README.md docs], "r") do |git|
+  IO.popen(%w[git ls-files -z README.md docs .agents/skills/dotm-usage/SKILL.md], "r") do |git|
     git.read.split("\0").grep(/\.md\z/).each do |path|
       text = File.read(path)
       text.scan(/^(```|~~~)ruby[^\n]*\n(.*?)^\1/m) do |_, body|
@@ -59,28 +59,51 @@ end
 def check_build(binary)
   index = File.read("docs/site/builtin/index.md").split("## 调用方式与查找优先级").fetch(1)
   fields = File.read("docs/spec/environment.md").split("## 配置包与 Rust 数据结构").fetch(1)
+  examples = {"index" => index, "fields" => fields, "lab" => File.read("docs/site/secrets.md"),
+    "agent" => File.read(".agents/skills/dotm-usage/SKILL.md")}
   Dir.mktmpdir do |dir|
     env = {
       "HOME" => dir, "DOTM_WORKSPACE" => nil,
       "XDG_CACHE_HOME" => "#{dir}/cache", "XDG_CONFIG_HOME" => "#{dir}/config",
       "XDG_DATA_HOME" => "#{dir}/data", "XDG_STATE_HOME" => "#{dir}/state",
     }
-    Dir.mkdir("#{dir}/hosts")
-    {"index" => index, "fields" => fields}.each do |host, text|
-      File.write("#{dir}/hosts/#{host}.rb", snippet(text, "ruby", host))
-      result, status = Open3.capture2(env, binary, "build", "--host", host, "--json", chdir: dir)
-      check(status.success?, "Failed to build #{host} example")
-      next unless host == "fields"
+    root = "#{dir}/workspace"
+    Dir.mkdir(root)
+    Dir.mkdir("#{root}/hosts")
+    examples.each do |host, text|
+      File.write("#{root}/hosts/#{host}.rb", snippet(text, "ruby", host))
+    end
+    dotm = lambda do |*args, input: ""|
+      output, status = Open3.capture2(env, binary, *args, stdin_data: input, chdir: root)
+      check(status.success?, "Failed to run dotm #{args.join(' ')} for documentation examples")
+      output
+    end
+    dotm.call("secret", "key", "init", "-i", "#{dir}/test.key")
+    dotm.call("secret", "encrypt", "hosts/demo.token.age", input: "example token")
+    result = JSON.parse(dotm.call("build", "--all", "--json"))
+    manifests = result.fetch("hosts").to_h do |entry|
+      body, status = Open3.capture2("tar", "--zstd", "-xOf", entry.fetch("path"), "manifest.json")
+      check(status.success?, "Failed to read manifest for #{entry.fetch('host')}")
+      [entry.fetch("host"), JSON.parse(body)]
+    end
+    expected = JSON.parse(snippet(fields, "json", "fields"))
+    check(manifests.fetch("fields").fetch("declarations") == [expected],
+      "docs/spec/environment.md disagrees with manifest.json")
+    %w[agent lab].each do |host|
+      manifest = manifests.fetch(host)
+      declarations = manifest.fetch("declarations")
+      check(manifest["target_platform"] == "arch" && declarations.none? { |d| d["kind"] == "account_sudoers" },
+        "#{host} must use DSL 2 without granting passwordless sudo")
+      file = declarations.find { |d| d["kind"] == "file" }
+      check(file && file["target_user"] == "alice" && file.dig("attributes", "mode") == 0o600,
+        "#{host} must manage a private file for alice")
+      next unless host == "lab"
 
-      path = JSON.parse(result).fetch("hosts").fetch(0).fetch("path")
-      manifest, status = Open3.capture2("tar", "--zstd", "-xOf", path, "manifest.json")
-      check(status.success?, "Failed to read manifest")
-      expected = JSON.parse(snippet(fields, "json", host))
-      check(JSON.parse(manifest).fetch("declarations") == [expected],
-        "docs/spec/environment.md disagrees with manifest.json")
+      check(file.dig("content", "secret_parts", 0, "item", "name") == "hosts/demo.token.age",
+        "docs/site/secrets.md must use the encrypted example token")
     end
   end
-  puts "Built both examples and verified manifest.json"
+  puts "Built #{examples.size} examples and verified manifests"
 end
 
 check_catalog

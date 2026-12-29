@@ -8,7 +8,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 用统一端口表让服务、防火墙和跨主机客户端引用同一个端口名。部署前运行 `dotm ports --host lab` 可离线查看生效值、占用状态和声明来源，发现同一主机已登记的端口声明之间的冲突。外部脚本可用 `dotm ports get <name>` 读取单个端口的生效值。[端口表 DSL](docs/spec/declarations.md#ports)
 
-用 `networks` 高级声明式 DSL 统一描述拓扑、DHCP/DNS/RA、PPPoE、EasyTier、防火墙与 `proxy :dae`，并通过 `dotm networks --explain` 和 `dotm networks get <属性路径>` 离线查询脱敏快照。[网络声明 DSL](docs/spec/networks.md)
+用 `networks` 描述接口拓扑、DHCP/DNS/RA、PPPoE、组网、防火墙与透明代理。DSL 2 使用 `mesh` 和 `proxy` 声明逻辑名称，Arch 后端选择 EasyTier 和 dae。用 `dotm networks --explain -H lab` 查看推导过程，用 `dotm networks get lan.interface -H lab` 离线读取网卡名。[网络声明 DSL](docs/spec/networks.md)
 
 将磁盘布局写在主机配置中，用 `dotm disk provision` 预览和重建本机硬盘，或用 `dotm disk script` 生成独立脚本，在离线安装环境中分区、格式化、挂载、导出 fstab 和配置 Snapper。日常部署用同一份声明管理 `/etc/fstab` 和数据盘挂载。[磁盘布局与挂载指南](https://xingjianxu.github.io/dotm/disks.html)
 
@@ -16,7 +16,7 @@ dotm 可以管理文件、目录、符号链接、pacman 与 AUR 软件包、账
 
 `use_module "network/ssh"` 引用内置模块，`use_module "@/network/ssh"` 引用工作区模块。[内置定义解析规则](docs/spec/declarations.md#builtin)
 
-用户可以用 `default_user "alice", identity_secret: "@/secrets/alice.age"` 将 SSH 私钥部署到 `~/.ssh/id_rsa`。 [账号 SSH 密钥](docs/spec/system-resources.md#account-ssh)
+在 `dsl 2` 主机中，可用 `default_user "alice", identity_secret: "@/secrets/alice.age"` 将 SSH 私钥部署到 `~/.ssh/id_rsa`。 [账号 SSH 密钥](docs/spec/system-resources.md#account-ssh)
 
 内置 feature 文档 · [`base`](docs/spec/base.md) 配置主机设置与系统监控和管理工具、主账号、Fish 和 SSH 公钥登录 · [`dev`](docs/spec/dev.md) 组合 Rust、JS、Git、GitHub CLI 和开发工具 · [`shell`](docs/spec/shell.md) 组合 Fish、ripgrep、fzf 和 zoxide 等工具。
 
@@ -36,7 +36,7 @@ npx skills add xingjianxu/dotm --skill dotm-usage
 
 ## 在 Arch Linux 上安装
 
-在已更新的 Arch Linux x86_64 上安装构建依赖、Git 和 Ruby，再用普通账号打包安装。
+在已更新的 Arch Linux x86_64 上安装构建工具和 Git，再用普通账号打包安装。
 
 ```bash
 sudo pacman -S --needed base-devel git

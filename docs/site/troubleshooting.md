@@ -14,7 +14,7 @@
 
 ### 本机系统主机名和想要的配置名不一致
 
-- **尚未执行过 `apply`（未绑定）**：运行 `sudo dotm config set host <配置名>` 指定名称后再部署。
+- **尚未绑定**时，运行 `dotm config set host <配置名>` 指定名称后再部署。启用本机 `dotm.socket` 且当前账号属于 `dotm` 组时可以直接运行。无法使用该服务时，由管理员以 `root` 权限执行。 [本机特权服务](./usage.md#privileged-socket)
 - **已经绑定过其他主机名**：如果报错提示预设名称或本次目标与已有绑定冲突，先用 `dotm config` 确认这台机器在 `/var/lib/dotm/state/state.db` 中绑定的逻辑名称，再检查 `/etc/dotm/.current/config.toml` 的 `host` 设置或 `--host` 参数是否写错。
 
 ---
@@ -93,7 +93,7 @@ sudo pacman -Syu
 
 ### 目标机提示无法解密
 
-检查目标机 `/etc/dotm/.current/age.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理换钥与恢复备份)
+检查目标机 `/etc/dotm/.current/age.txt` 是否含一个与工作区公钥配对的私钥，属主属组为 `root:root`，权限为 `0600`。路径各级目录应为实际目录。如果诊断显示目标端私钥读取权限不足，请检查当前账号是否已加入 `dotm` 组且 `dotm.socket` 处于活动状态（`systemctl status dotm.socket`）。发生过换钥时，核对目标机私钥和待部署配置包属于同一次换钥后的版本。[管理与换钥](./secrets.md#管理、换钥与恢复备份)
 
 ---
 
