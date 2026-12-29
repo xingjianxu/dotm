@@ -590,6 +590,7 @@ fn attached_short_options_and_separators_use_clap_syntax() {
     for args in [
         &["secret", "decrypt", "missing-input", "-o", "-"][..],
         &["ports", "--host", "lab", "get", "sshd"],
+        &["networks", "--host", "lab", "get", "lan.interface"],
     ] {
         let output = run(root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
@@ -854,6 +855,34 @@ fn assert_json_argument_error(command: &str, output: &Output) {
     assert_eq!(report["schema_version"], 1, "{report}");
     assert_eq!(report["command"], command, "{report}");
     assert_eq!(report["exit_code"], 2, "{report}");
+}
+
+#[test]
+fn offline_get_rejects_list_options_before_the_subcommand_without_evaluating() {
+    let workspace = test_workspace::new();
+    let root = workspace.path();
+    test_workspace::host(root, "File.write('evaluated', 'yes')");
+    for (command, key) in [("networks", "lan.interface"), ("ports", "sshd")] {
+        for options in [
+            &["-H", "other"][..],
+            &["--all"],
+            &["--json"],
+            &["--explain"],
+        ] {
+            if command == "ports" && options == ["--explain"] {
+                continue;
+            }
+            let mut args = vec![command];
+            args.extend_from_slice(options);
+            args.extend(["get", key, "-H", "lab"]);
+            if options != ["--json"] {
+                args.push("--json");
+            }
+            let output = run(root, &args);
+            assert_json_argument_error(&format!("{command}_get"), &output);
+            assert!(!root.join("evaluated").exists(), "{args:?}");
+        }
+    }
 }
 
 #[test]

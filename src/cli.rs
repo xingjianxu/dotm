@@ -393,6 +393,12 @@ fn check_default_args(
         ],
         "config" => &[("json", "--json")],
         "env" => &[("json", "--json"), ("argv", "<PROGRAM>")],
+        "networks" => &[
+            ("hosts", "--host"),
+            ("all", "--all"),
+            ("json", "--json"),
+            ("explain", "--explain"),
+        ],
         "ports" => &[("hosts", "--host"), ("all", "--all"), ("json", "--json")],
         "repo" => &[("fetch", "--fetch"), ("json", "--json")],
         "sync" => &[("host", "--host"), ("path", "[PATH]"), ("json", "--json")],

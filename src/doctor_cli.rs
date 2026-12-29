@@ -96,7 +96,7 @@ pub(super) fn run(args: DoctorArgs, ctx: &RuntimeContext) -> io::Result<u8> {
 
     let mut out = io::stdout().lock();
     if args.options.json {
-        inspect_cli::write_json(&mut out, &report)?;
+        crate::write_json(&mut out, &report)?;
     } else {
         let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
         writeln!(out, "{}", ui.heading(HeadingIcon::Doctor, "发起端"))?;

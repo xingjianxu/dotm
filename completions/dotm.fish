@@ -178,9 +178,7 @@ function __dotm_seen
     set -l first 3
     if contains -- "$words[2]" builtin config disk installer repo secret; and set -q words[3]; and not string match -q -- '-*' "$words[3]"
         set first 4
-    else if test "$words[2]" = networks -a "$words[3]" = get
-        set first 4
-    else if test "$words[2]" = ports -a "$words[3]" = get
+    else if contains -- "$words[2]" networks ports; and test "$words[3]" = get
         set first 4
     else if test "$words[2]" = sync; and contains -- "$words[3]" diff pull
         set first 4

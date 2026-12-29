@@ -1,16 +1,14 @@
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use dotm::build;
-use dotm::bundle::lock_workspace_reader;
+use dotm::build::Evaluation;
 use dotm::config;
-use dotm::state::StatePaths;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli::{HostSelectorArgs, SingleHostArgs, nonempty_without_dash};
-use crate::output::{self, Output, Tone};
+use crate::output::{Output, Tone};
+use crate::query_cli::{self, Lookup};
 use crate::runtime::RuntimeContext;
 
 const USAGE: &str = "用法: dotm networks [-H <名称> ... | --all] [--explain] [--json]\n      dotm networks get <属性路径> [-H <名称>] [--json]";
@@ -43,41 +41,80 @@ enum NetworksCommand {
     },
 }
 
-#[derive(Serialize)]
-struct Report {
-    schema_version: u32,
-    command: &'static str,
-    exit_code: u8,
-    hosts: Vec<HostReport>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    errors: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct HostReport {
-    host: String,
-    status: &'static str,
-    exit_code: u8,
+#[derive(Default, Serialize)]
+struct NetworkList {
     networks: Option<Value>,
-    errors: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct GetReport {
-    schema_version: u32,
-    command: &'static str,
-    host: String,
+struct Property {
     path: String,
-    status: &'static str,
-    exit_code: u8,
     value: Option<Value>,
-    errors: Vec<String>,
 }
 
 pub(super) fn run(options: NetworksArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     match options.command {
-        None => run_list(options.hosts, options.explain, options.json, ctx),
-        Some(NetworksCommand::Get { path, target, json }) => run_get(path, target.host, json, ctx),
+        None => query_cli::list(
+            ctx,
+            "networks",
+            options.hosts,
+            options.json,
+            |evaluation| NetworkList {
+                networks: evaluation.networks,
+            },
+            |out, host, data, ui| {
+                write_summary(out, host, data.networks.as_ref(), options.explain, ui)
+            },
+        ),
+        Some(NetworksCommand::Get { path, target, json }) => {
+            query_cli::get(ctx, target.host, json, Property { path, value: None })
+        }
+    }
+}
+
+impl Lookup for Property {
+    const COMMAND: &'static str = "networks_get";
+
+    fn validate(&self) -> Result<(), config::Error> {
+        if !valid_property_path(&self.path) {
+            return Err(config::Error::Invalid(format!(
+                "网络属性路径 {:?} 无效；须使用点分 ASCII 标识符，如 lan.interface 或 pnet.subnets",
+                self.path
+            )));
+        }
+        Ok(())
+    }
+
+    fn lookup(&mut self, evaluation: Evaluation) -> Result<(), String> {
+        self.value = evaluation.networks.and_then(|mut snapshot| {
+            snapshot
+                .get_mut("properties")?
+                .as_object_mut()?
+                .remove(&self.path)
+        });
+        if self.value.is_none() {
+            return Err(format!(
+                "主机 {:?}：网络属性 {:?} 未定义",
+                evaluation.host, self.path
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_value(&self, out: &mut impl Write) -> io::Result<()> {
+        match self.value.as_ref().expect("successful network query") {
+            Value::String(s) => writeln!(out, "{s}")?,
+            Value::Array(items) => {
+                for item in items {
+                    match item {
+                        Value::String(s) => writeln!(out, "{s}")?,
+                        other => writeln!(out, "{other}")?,
+                    }
+                }
+            }
+            other => writeln!(out, "{other}")?,
+        }
+        Ok(())
     }
 }
 
@@ -86,199 +123,16 @@ pub(super) fn usage_error() -> io::Result<u8> {
     Ok(2)
 }
 
-fn workspace(ctx: &RuntimeContext) -> Result<(PathBuf, config::MachineSettings), config::Error> {
-    let settings = ctx.settings()?;
-    let workspace = ctx
-        .workspace(&settings.user)?
-        .ok_or(config::Error::NoWorkspace)?;
-    Ok((workspace.root, settings.machine))
-}
-
-fn local_host(root: &Path, machine: &config::MachineSettings) -> Result<String, config::Error> {
-    let selection = config::select_local_host(root, machine, &StatePaths::default())?;
-    Ok(selection.host.name)
-}
-
-fn run_list(
-    target: HostSelectorArgs,
-    explain: bool,
-    json: bool,
-    ctx: &RuntimeContext,
-) -> io::Result<u8> {
-    let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
-    let setup = || {
-        let (root, machine) = workspace(ctx)?;
-        let reader = lock_workspace_reader(&root).map_err(config::Error::Io)?;
-        let mut hosts = target.selected(&root)?;
-        if hosts.is_empty() {
-            hosts.push(local_host(&root, &machine)?);
-        }
-        Ok::<_, config::Error>((root, reader, hosts))
-    };
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    let mut report = Report {
-        schema_version: 1,
-        command: "networks",
-        exit_code: 0,
-        hosts: Vec::new(),
-        errors: Vec::new(),
-    };
-    match setup() {
-        Ok((root, _reader, hosts)) => {
-            let mut printed_host = false;
-            let batch = build::EvaluationBatch::default();
-            for host in hosts {
-                let outcome = match batch.evaluate(&root, &host) {
-                    Ok(evaluation) => {
-                        stderr.write_all(&evaluation.logs)?;
-                        HostReport {
-                            host,
-                            status: "ok",
-                            exit_code: 0,
-                            networks: evaluation.networks,
-                            errors: Vec::new(),
-                        }
-                    }
-                    Err(error) => {
-                        stderr.write_all(&error.logs)?;
-                        HostReport {
-                            host,
-                            status: "error",
-                            exit_code: error.exit_code(),
-                            networks: None,
-                            errors: vec![error.to_string()],
-                        }
-                    }
-                };
-                report.exit_code = report.exit_code.max(outcome.exit_code);
-                if json {
-                    report.hosts.push(outcome);
-                } else if let Some(error) = outcome.errors.first() {
-                    output::write_error(&mut stderr, ctx.color, error)?;
-                } else {
-                    if printed_host {
-                        writeln!(stdout)?;
-                    }
-                    write_summary(
-                        &mut stdout,
-                        &outcome.host,
-                        outcome.networks.as_ref(),
-                        explain,
-                        ui,
-                    )?;
-                    printed_host = true;
-                }
-            }
-        }
-        Err(error) => {
-            report.exit_code = error.exit_code();
-            if json {
-                report.errors.push(error.to_string());
-            } else {
-                output::write_error(&mut stderr, ctx.color, error)?;
-            }
-        }
-    }
-    if json {
-        crate::inspect_cli::write_json(&mut stdout, &report)?;
-    }
-    Ok(report.exit_code)
-}
-
-fn run_get(
-    path: String,
-    mut host: Option<String>,
-    json: bool,
-    ctx: &RuntimeContext,
-) -> io::Result<u8> {
-    let mut stderr = io::stderr().lock();
-    let result = (|| {
-        if !valid_property_path(&path) {
-            return Err(config::Error::Invalid(format!(
-                "网络属性路径 {path:?} 无效；须使用点分 ASCII 标识符，如 lan.interface 或 pnet.subnets"
-            )));
-        }
-        let (root, machine) = workspace(ctx)?;
-        let _reader = lock_workspace_reader(&root).map_err(config::Error::Io)?;
-        if host.is_none() {
-            host = Some(local_host(&root, &machine)?);
-        }
-        let selected = host.as_deref().expect("explicit or local host");
-        let result = match build::evaluate(&root, selected) {
-            Ok(evaluation) => {
-                stderr
-                    .write_all(&evaluation.logs)
-                    .map_err(config::Error::Io)?;
-                let value = evaluation
-                    .networks
-                    .as_ref()
-                    .and_then(|snap| snap.get("properties"))
-                    .and_then(|props| props.get(&path))
-                    .cloned();
-                match value {
-                    Some(found) => (Some(found), Vec::new(), 0),
-                    None => (
-                        None,
-                        vec![format!("主机 {selected:?}：网络属性 {path:?} 未定义")],
-                        1,
-                    ),
-                }
-            }
-            Err(error) => {
-                stderr.write_all(&error.logs).map_err(config::Error::Io)?;
-                (None, vec![error.to_string()], error.exit_code())
-            }
-        };
-        Ok(result)
-    })();
-    let (value, errors, exit_code) =
-        result.unwrap_or_else(|error| (None, vec![error.to_string()], error.exit_code()));
-    let mut stdout = io::stdout().lock();
-    if json {
-        let report = GetReport {
-            schema_version: 1,
-            command: "networks_get",
-            host: host.unwrap_or_else(|| "local".to_owned()),
-            path,
-            status: if value.is_some() { "ok" } else { "error" },
-            exit_code,
-            value,
-            errors,
-        };
-        crate::inspect_cli::write_json(&mut stdout, &report)?;
-    } else if let Some(val) = value {
-        match val {
-            Value::String(s) => writeln!(stdout, "{s}")?,
-            Value::Number(n) => writeln!(stdout, "{n}")?,
-            Value::Bool(b) => writeln!(stdout, "{b}")?,
-            Value::Array(items) => {
-                for item in items {
-                    match item {
-                        Value::String(s) => writeln!(stdout, "{s}")?,
-                        other => writeln!(stdout, "{other}")?,
-                    }
-                }
-            }
-            other => writeln!(stdout, "{other}")?,
-        }
-    } else {
-        for message in errors {
-            output::write_error(&mut stderr, ctx.color, message)?;
-        }
-    }
-    Ok(exit_code)
-}
-
 fn valid_property_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 128
-        && !path.starts_with('.')
-        && !path.ends_with('.')
-        && !path.contains("..")
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-')
+    // Both names in <network>.addresses.<name>.address may be 64 bytes.
+    const MAX_PATH_BYTES: usize = 64 + ".addresses.".len() + 64 + ".address".len();
+    path.len() <= MAX_PATH_BYTES
+        && path.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
 }
 
 fn write_summary(

@@ -149,7 +149,7 @@ pub(super) fn run(args: StatusArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     };
     let mut out = io::stdout().lock();
     if args.options.json {
-        inspect_cli::write_json(&mut out, &report)?;
+        crate::write_json(&mut out, &report)?;
     } else {
         let ui = Output::new(ctx.color, args.verbose).with_icons(ctx.icons);
         if let Some(error) = &report.workspace_error {

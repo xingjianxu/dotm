@@ -171,6 +171,76 @@ end
 }
 
 #[test]
+fn networks_get_accepts_the_longest_named_address_in_the_snapshot() {
+    let workspace = test_workspace::new();
+    let network = "n".repeat(64);
+    let address = "a".repeat(64);
+    let key = format!("{network}.addresses.{address}.address");
+    test_workspace::host(
+        workspace.path(),
+        format!(
+            r#"dsl 2
+networks do
+  lan :{network}, interface: "eth0" do
+    address "192.168.50.1/24", name: :{address}
+  end
+end
+"#
+        ),
+    );
+    let list = test_workspace::dotm(workspace.path())
+        .args(["networks", "-H", "lab", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let expected = &report["hosts"][0]["networks"]["properties"][&key];
+    assert_eq!(expected, "192.168.50.1");
+    let get = test_workspace::dotm(workspace.path())
+        .args([
+            "networks", "--color", "never", "get", &key, "-H", "lab", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(get.status.success(), "{get:?}");
+    let result: Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(result["value"], *expected);
+}
+
+#[test]
+fn network_list_keeps_host_order_and_logs_when_one_host_fails() {
+    let workspace = test_workspace::new();
+    put(
+        workspace.path(),
+        "hosts/bad.rb",
+        "warn 'checking bad'\nraise 'invalid network'",
+    );
+    put(
+        workspace.path(),
+        "hosts/good.rb",
+        "dsl 2\nnetworks { lan :home, interface: 'eth1' }",
+    );
+    let output = test_workspace::dotm(workspace.path())
+        .args(["networks", "-H", "bad,good,bad", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.stderr, b"checking bad\n");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let hosts = report["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 2);
+    assert_eq!(hosts[0]["host"], "bad");
+    assert_eq!(hosts[0].get("networks"), Some(&Value::Null));
+    assert!(
+        hosts[0]["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("invalid network")
+    );
+    assert_eq!(hosts[1]["host"], "good");
+    assert_eq!(hosts[1]["networks"]["properties"]["home.interface"], "eth1");
+}
+
+#[test]
 fn networks_get_reads_scalar_and_array_properties_and_handles_errors() {
     let workspace = router_workspace();
 

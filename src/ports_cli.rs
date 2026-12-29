@@ -1,16 +1,14 @@
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use console::measure_text_width;
-use dotm::build::{self, PortEntry, PortStatus, PortValue, SourceLocation};
-use dotm::bundle::lock_workspace_reader;
+use dotm::build::{Evaluation, PortEntry, PortStatus, PortValue, SourceLocation};
 use dotm::config;
-use dotm::state::StatePaths;
 use serde::Serialize;
 
 use crate::cli::{HostSelectorArgs, SingleHostArgs, nonempty_without_dash};
-use crate::output::{self, Output, Tone, clean, pad_right};
+use crate::output::{Output, Tone, clean, pad_right};
+use crate::query_cli::{self, Lookup};
 use crate::runtime::RuntimeContext;
 
 const USAGE: &str = "用法: dotm ports [-H <名称> ... | --all] [--json]\n      dotm ports get <名称> [-H <名称>] [--json]";
@@ -40,204 +38,71 @@ enum PortsCommand {
     },
 }
 
-#[derive(Serialize)]
-struct Report {
-    schema_version: u32,
-    command: &'static str,
-    exit_code: u8,
-    hosts: Vec<HostReport>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    errors: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct HostReport {
-    host: String,
-    status: &'static str,
-    exit_code: u8,
+#[derive(Default, Serialize)]
+struct PortList {
     ports: Vec<PortEntry>,
-    errors: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct GetReport {
-    schema_version: u32,
-    command: &'static str,
-    host: String,
+struct Port {
     name: String,
-    status: &'static str,
-    exit_code: u8,
     port: Option<PortEntry>,
-    errors: Vec<String>,
 }
 
 pub(super) fn run(options: PortsArgs, ctx: &RuntimeContext) -> io::Result<u8> {
     match options.command {
-        None => run_list(options.hosts, options.json, ctx),
-        Some(PortsCommand::Get { name, target, json }) => run_get(name, target.host, json, ctx),
+        None => query_cli::list(
+            ctx,
+            "ports",
+            options.hosts,
+            options.json,
+            |evaluation| PortList {
+                ports: evaluation.ports,
+            },
+            |out, host, data, ui| write_table(out, host, &data.ports, ui),
+        ),
+        Some(PortsCommand::Get { name, target, json }) => {
+            query_cli::get(ctx, target.host, json, Port { name, port: None })
+        }
+    }
+}
+
+impl Lookup for Port {
+    const COMMAND: &'static str = "ports_get";
+
+    fn validate(&self) -> Result<(), config::Error> {
+        if !valid_port_name(&self.name) {
+            return Err(config::Error::Invalid(format!(
+                "端口名 {:?} 无效；须为 1 至 64 个以小写字母开头的 ASCII 小写字母、数字或下划线",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn lookup(&mut self, evaluation: Evaluation) -> Result<(), String> {
+        self.port = evaluation
+            .ports
+            .into_iter()
+            .find(|entry| entry.name == self.name);
+        if self.port.is_none() {
+            return Err(format!(
+                "主机 {:?}：端口 {:?} 未定义",
+                evaluation.host, self.name
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_value(&self, out: &mut impl Write) -> io::Result<()> {
+        let entry = self.port.as_ref().expect("successful port query");
+        writeln!(out, "{}", format_value(&entry.value))
     }
 }
 
 pub(super) fn usage_error() -> io::Result<u8> {
     writeln!(io::stderr().lock(), "{USAGE}")?;
     Ok(2)
-}
-
-fn workspace(ctx: &RuntimeContext) -> Result<(PathBuf, config::MachineSettings), config::Error> {
-    let settings = ctx.settings()?;
-    let workspace = ctx
-        .workspace(&settings.user)?
-        .ok_or(config::Error::NoWorkspace)?;
-    Ok((workspace.root, settings.machine))
-}
-
-fn local_host(root: &Path, machine: &config::MachineSettings) -> Result<String, config::Error> {
-    let selection = config::select_local_host(root, machine, &StatePaths::default())?;
-    Ok(selection.host.name)
-}
-
-fn run_list(target: HostSelectorArgs, json: bool, ctx: &RuntimeContext) -> io::Result<u8> {
-    let ui = Output::new(ctx.color, false).with_icons(ctx.icons);
-    let setup = || {
-        let (root, machine) = workspace(ctx)?;
-        let reader = lock_workspace_reader(&root).map_err(config::Error::Io)?;
-        let mut hosts = target.selected(&root)?;
-        if hosts.is_empty() {
-            hosts.push(local_host(&root, &machine)?);
-        }
-        Ok::<_, config::Error>((root, reader, hosts))
-    };
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    let mut report = Report {
-        schema_version: 1,
-        command: "ports",
-        exit_code: 0,
-        hosts: Vec::new(),
-        errors: Vec::new(),
-    };
-    match setup() {
-        Ok((root, _reader, hosts)) => {
-            let mut printed_host = false;
-            let batch = build::EvaluationBatch::default();
-            for host in hosts {
-                let outcome = match batch.evaluate(&root, &host) {
-                    Ok(evaluation) => {
-                        stderr.write_all(&evaluation.logs)?;
-                        HostReport {
-                            host,
-                            status: "ok",
-                            exit_code: 0,
-                            ports: evaluation.ports,
-                            errors: Vec::new(),
-                        }
-                    }
-                    Err(error) => {
-                        stderr.write_all(&error.logs)?;
-                        HostReport {
-                            host,
-                            status: "error",
-                            exit_code: error.exit_code(),
-                            ports: Vec::new(),
-                            errors: vec![error.to_string()],
-                        }
-                    }
-                };
-                report.exit_code = report.exit_code.max(outcome.exit_code);
-                if json {
-                    report.hosts.push(outcome);
-                } else if let Some(error) = outcome.errors.first() {
-                    output::write_error(&mut stderr, ctx.color, error)?;
-                } else {
-                    if printed_host {
-                        writeln!(stdout)?;
-                    }
-                    write_table(&mut stdout, &outcome.host, &outcome.ports, ui)?;
-                    printed_host = true;
-                }
-            }
-        }
-        Err(error) => {
-            report.exit_code = error.exit_code();
-            if json {
-                report.errors.push(error.to_string());
-            } else {
-                output::write_error(&mut stderr, ctx.color, error)?;
-            }
-        }
-    }
-    if json {
-        crate::inspect_cli::write_json(&mut stdout, &report)?;
-    }
-    Ok(report.exit_code)
-}
-
-fn run_get(
-    name: String,
-    mut host: Option<String>,
-    json: bool,
-    ctx: &RuntimeContext,
-) -> io::Result<u8> {
-    let mut stderr = io::stderr().lock();
-    let result = (|| {
-        if !valid_port_name(&name) {
-            return Err(config::Error::Invalid(format!(
-                "端口名 {name:?} 无效；须为 1 至 64 个以小写字母开头的 ASCII 小写字母、数字或下划线"
-            )));
-        }
-        let (root, machine) = workspace(ctx)?;
-        let _reader = lock_workspace_reader(&root).map_err(config::Error::Io)?;
-        if host.is_none() {
-            host = Some(local_host(&root, &machine)?);
-        }
-        let selected = host.as_deref().expect("explicit or local host");
-        let result = match build::evaluate(&root, selected) {
-            Ok(evaluation) => {
-                stderr
-                    .write_all(&evaluation.logs)
-                    .map_err(config::Error::Io)?;
-                match evaluation
-                    .ports
-                    .into_iter()
-                    .find(|entry| entry.name == name)
-                {
-                    Some(entry) => (Some(entry), Vec::new(), 0),
-                    None => {
-                        let message = format!("主机 {selected:?}：端口 {name:?} 未定义");
-                        (None, vec![message], 1)
-                    }
-                }
-            }
-            Err(error) => {
-                stderr.write_all(&error.logs).map_err(config::Error::Io)?;
-                (None, vec![error.to_string()], error.exit_code())
-            }
-        };
-        Ok(result)
-    })();
-    let (port, errors, exit_code) =
-        result.unwrap_or_else(|error| (None, vec![error.to_string()], error.exit_code()));
-    let mut stdout = io::stdout().lock();
-    if json {
-        let report = GetReport {
-            schema_version: 1,
-            command: "ports_get",
-            host: host.unwrap_or_else(|| "local".to_owned()),
-            name,
-            status: if port.is_some() { "ok" } else { "error" },
-            exit_code,
-            port,
-            errors,
-        };
-        crate::inspect_cli::write_json(&mut stdout, &report)?;
-    } else if let Some(entry) = port {
-        writeln!(stdout, "{}", format_value(&entry.value))?;
-    } else {
-        for message in errors {
-            output::write_error(&mut stderr, ctx.color, message)?;
-        }
-    }
-    Ok(exit_code)
 }
 
 fn valid_port_name(name: &str) -> bool {

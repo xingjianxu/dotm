@@ -57,6 +57,8 @@ dotm networks [-H <名称> ... | --all] [--explain] [--json]
 dotm networks get <属性路径> [-H <名称>] [--json]
 ```
 
-- 沿用 `dotm ports` 的退出码与 `schema_version: 1` JSON 信封格式。
+- 列表和单项查询沿用 [主机选择规则](cli.md#commands)及 `schema_version: 1`。列表报告的 `hosts[].networks.properties` 包含可用的点分属性路径。网络名和命名地址名各允许 1 至 64 个字符，`get` 支持完整的 `<网络>.addresses.<地址名>.address` 路径。
+- `get` 的 JSON 报告使用 `command: "networks_get"`、`host`、`path` 和 `value`。文本模式按行打印数组元素。属性未定义时返回 `1`，路径格式错误或误用列表选项时在求值前返回 `2`。
+- DSL 2 的网络引用解析、策略展开和校验发生在 feature 展开之后。相关诊断保留声明及其 feature 调用位置，快照中的位置仍为 `path:line`。
 - `--explain` 输出自动生成的模块及其推导原因与声明位置。DSL 2 对相同模块的参数另列主机覆盖和撤回位置。JSON 快照的 `overrides` 只包含公开参数名、实现和位置等元数据，不包含参数值。
 - 结构化快照与 CLI 输出**严格脱敏**，绝不包含密钥明文、密文路径或凭据字段。

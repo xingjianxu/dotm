@@ -25,6 +25,7 @@ mod networks_cli;
 mod output;
 mod plan_cli;
 mod ports_cli;
+mod query_cli;
 mod repo_cli;
 mod runtime;
 mod secret_cli;
