@@ -19,7 +19,7 @@ module Dotm
 
     attr_reader :host, :workspace, :modules, :ports, :networks
 
-    def initialize(host, entry_path, missing_entry_path, mode, builtin_root, feature = nil, user = nil)
+    def initialize(host, entry_path, missing_entry_path, mode, builtin_root, feature = nil, user = nil, host_dsl = nil)
       @host = host
       @entry = Entry.new(entry_path, feature ? "features/#{feature}" : "hosts/#{host}", feature || host, false)
       @initial_user = user
@@ -32,6 +32,8 @@ module Dotm
       @builtin_index = @builtin_root ? JSON.parse(File.binread(File.join(@builtin_root, "index.json"))) : {}
       @builtin_definitions = {}
       @modules = Modules.new(self)
+      # Standalone import has a feature entry, so only its host can supply the version.
+      @resolution = Resolution.new(@modules) if feature && host_dsl == "2"
       @ports = PortRegistry.new(self)
       @networks = Networks::Registry.new(self)
       @inspect_imports = mode == "import"

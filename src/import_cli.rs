@@ -463,12 +463,17 @@ fn evaluate(
             .any(|e| e.active_features.iter().any(|f| f == feature))
         && build::find_feature_entry(workspace, feature).is_ok()
     {
+        let host_resolution = evaluations
+            .iter()
+            .find(|evaluation| evaluation.host == host)
+            .and_then(|evaluation| evaluation.resolution.as_ref());
         evaluations.push(with_diagnostics(
             build::evaluate_feature(
                 workspace,
                 host,
                 feature,
                 options.user.unwrap_or("dotm-import"),
+                host_resolution,
             ),
             diagnostics,
         )?);

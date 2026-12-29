@@ -128,7 +128,9 @@ dotm 根据你指定的 `<目标.rb>` 自动决定配套文件的存放目录：
 | `modules/<名称>.rb` 或 `modules/<名称>/module.rb` | `modules/<名称>/` |
 | 工作区内任意自定义 `.rb`（如 `common/keymaps.rb`） | 该 `.rb` 文件所在目录（如 `common/`） |
 
-如果你想把一组导入配置单独拆出来，让多个 feature 共享：
+向本机尚未启用的 feature 导入时，dotm 会按本机主机入口的 DSL 版本检查已有声明。没有本机入口或版本标记时按旧版检查。版本标记只写在[主机入口](./top-level-dsl.md)，导入不会自动迁移版本。
+
+如果你想把一组导入配置单独拆出来，让多个 feature 共享，可以先导入一个独立文件。
 
 ```bash
 dotm import ~/.config/editor/keys.conf common/keymaps.rb

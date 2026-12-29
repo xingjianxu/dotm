@@ -721,15 +721,17 @@ pub fn evaluate_feature(
     host: &str,
     feature: &str,
     user: &str,
+    host_resolution: Option<&Resolution>,
 ) -> Result<Evaluation, BuildError> {
     let entry = find_feature_entry(workspace, feature)?;
+    let dsl = host_resolution.map_or(1, |resolution| resolution.dsl);
     evaluate_entry(
         &EvaluationBatch::default(),
         workspace,
         host,
         entry,
         "import",
-        Some((feature, user)),
+        Some((feature, user, dsl)),
     )
 }
 
@@ -754,7 +756,7 @@ fn evaluate_entry(
     host: &str,
     entry: HostEntry,
     mode: &str,
-    feature: Option<(&str, &str)>,
+    feature: Option<(&str, &str, u32)>,
 ) -> Result<Evaluation, BuildError> {
     let inspecting = mode == "import";
     let error = |kind, diagnostic, logs| BuildError {
@@ -778,8 +780,8 @@ fn evaluate_entry(
     }
     ruby.args(["--", host, &entry.path, &entry.missing_alternate, mode]);
     ruby.arg(builtin_root.unwrap_or_else(|| Path::new("")));
-    if let Some((name, user)) = feature {
-        ruby.args([name, user]);
+    if let Some((name, user, dsl)) = feature {
+        ruby.args([name, user]).arg(dsl.to_string());
     }
 
     let output = ruby.output().map_err(|cause| {

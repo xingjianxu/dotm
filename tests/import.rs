@@ -1325,6 +1325,50 @@ fn import_inspects_for_system_and_new_priority_and_secret_syntax() {
 }
 
 #[test]
+fn import_inspects_inactive_features_in_the_local_hosts_dsl() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    let source = temp.path().join("real.conf");
+    let host = format!("hosts/{}/host.rb", local_host());
+    let entry = "features/site.rb";
+    let companion = "features/site/app.conf";
+    let feature = format!(
+        "scope :system\nweb {{ site('app.example.org') {{ reverse_proxy '127.0.0.1:3000' }} }}\nfile {source:?}, source: 'app.conf'\n"
+    );
+    fs::write(&source, "new\n").unwrap();
+    put(&repo, entry, &feature);
+    put(&repo, companion, "old\n");
+    put(&repo, "hosts/unrelated.rb", "dsl 2\n");
+    for marker in [None, Some("# legacy\n")] {
+        if let Some(text) = marker {
+            put(&repo, &host, text);
+        }
+        let legacy = import_report(&import(&repo, &source, &[entry, "--json"]), 2);
+        assert!(
+            legacy["errors"][0]
+                .as_str()
+                .unwrap()
+                .contains("web requires dsl 2"),
+            "{legacy}"
+        );
+        assert_eq!(fs::read(repo.join(companion)).unwrap(), b"old\n");
+    }
+
+    put(&repo, &host, "dsl 2, platform: :arch\n");
+    let preview = import_report(&import(&repo, &source, &[entry, "--dry-run", "--json"]), 0);
+    assert_eq!(preview["written_files"], json!([companion]));
+    assert!(preview["declaration"].is_null());
+    assert_eq!(fs::read(repo.join(companion)).unwrap(), b"old\n");
+    success(import(&repo, &source, &[entry]));
+    assert_eq!(fs::read(repo.join(companion)).unwrap(), b"new\n");
+    assert_eq!(fs::read_to_string(repo.join(entry)).unwrap(), feature);
+    assert_eq!(
+        fs::read_to_string(repo.join(&host)).unwrap(),
+        "dsl 2, platform: :arch\n"
+    );
+}
+
+#[test]
 fn import_handles_system_scoped_feature_entries() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
