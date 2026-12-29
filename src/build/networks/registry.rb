@@ -459,7 +459,7 @@ module Dotm
         return unless record
         return if record[:value] == new_value
 
-        raise EvaluationError, "#{format_location(site)}: #{label} changed after being read via net() at #{format_location(record[:site])} (was #{record[:value].inspect}, now #{new_value.inspect})"
+        raise EvaluationError, "#{diagnostic_location(site)}: #{label} changed after being read via net() at #{diagnostic_location(record[:site])} (was #{record[:value].inspect}, now #{new_value.inspect})"
       end
 
       def resolve!
@@ -469,7 +469,7 @@ module Dotm
           if pppoe.over
             carrier = @networks[pppoe.over]
             unless carrier
-              raise EvaluationError, "#{format_location(pppoe.over_site || pppoe.site)}: pppoe #{name.inspect} references undeclared carrier network over: #{pppoe.over.inspect}"
+              raise EvaluationError, "#{diagnostic_location(pppoe.over_site || pppoe.site)}: pppoe #{name.inspect} references undeclared carrier network over: #{pppoe.over.inspect}"
             end
             carrier.pppoe = pppoe
           end
@@ -499,7 +499,7 @@ module Dotm
 
         @endpoints.each do |name, endpoint|
           unless @networks.key?(endpoint.via) || @pppoes.key?(endpoint.via) || @easytiers.key?(endpoint.via)
-            raise EvaluationError, "#{format_location(endpoint.site)}: endpoint #{name.inspect} references undeclared network via: #{endpoint.via.inspect}"
+            raise EvaluationError, "#{diagnostic_location(endpoint.site)}: endpoint #{name.inspect} references undeclared network via: #{endpoint.via.inspect}"
           end
         end
       end
@@ -507,8 +507,8 @@ module Dotm
       def validate!
         return unless @declared
 
-        Policies.new(self, @evaluation).expand!
-        Validator.new(self, @evaluation).validate!
+        Policies.new(self).expand!
+        Validator.new(self).validate!
       end
 
       def compile!
@@ -525,7 +525,18 @@ module Dotm
       end
 
       def format_location(site)
-        Networks.format_location(@evaluation, site)
+        site ? @evaluation.format_location(site) : "networks"
+      end
+
+      # Delayed checks run after feature expansion has left the Ruby call stack.
+      # Keep the plain path:line in snapshots.
+      def diagnostic_location(site)
+        location = format_location(site)
+        calls = site&.dig(:network_feature_calls)
+        return location unless calls
+
+        callers = calls.reverse_each.map { |call| format_location(call[:site]) }
+        "#{location} (called at #{callers.join(' <- ')})"
       end
     end
   end

@@ -91,7 +91,7 @@ module Dotm
         private
 
         def resolve_interface(name, update, family)
-          label = "#{@registry.format_location(update.site)}: ddns #{update.name.inspect} #{family} interface"
+          label = "#{@registry.diagnostic_location(update.site)}: ddns #{update.name.inspect} #{family} interface"
           Networks.validate_name(name, label)
           if @registry.endpoints.key?(name)
             raise EvaluationError, "#{label} cannot use remote endpoint #{name.inspect}"
