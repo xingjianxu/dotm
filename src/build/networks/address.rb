@@ -41,10 +41,6 @@ module Dotm
       raise EvaluationError, "#{label} must be a literal IPv4 or IPv6 address"
     end
 
-    def format_location(evaluation, site)
-      site ? evaluation.format_location(site) : "networks"
-    end
-
     class Address
       attr_reader :address, :prefix, :family
 

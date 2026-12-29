@@ -1,9 +1,8 @@
 module Dotm
   module Networks
     class Policies
-      def initialize(registry, evaluation)
+      def initialize(registry)
         @registry = registry
-        @evaluation = evaluation
       end
 
       def expand!
@@ -22,7 +21,7 @@ module Dotm
           target_pppoe = @registry.resolve_pppoe(target_name)
           target_net = @registry.networks[target_name]
           unless target_pppoe || target_net
-            raise EvaluationError, "#{Networks.format_location(@evaluation, site)}: network #{lan.name.inspect} internet_via references undeclared network #{target_name.inspect}"
+            raise EvaluationError, "#{@registry.diagnostic_location(site)}: network #{lan.name.inspect} internet_via references undeclared network #{target_name.inspect}"
           end
 
           fw = @registry.ensure_firewall!(site, explicit: false)

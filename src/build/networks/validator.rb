@@ -1,9 +1,8 @@
 module Dotm
   module Networks
     class Validator
-      def initialize(registry, evaluation)
+      def initialize(registry)
         @registry = registry
-        @evaluation = evaluation
       end
 
       def validate!
@@ -22,7 +21,7 @@ module Dotm
       private
 
       def loc(site)
-        Networks.format_location(@evaluation, site)
+        @registry.diagnostic_location(site)
       end
 
       def validate_network(name, network, interfaces)

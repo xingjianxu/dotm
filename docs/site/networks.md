@@ -152,6 +152,11 @@ dotm networks --host lab
 dotm networks --host lab --explain
 dotm networks --host lab --json
 dotm networks get lan.ipv4.subnet --host lab
+dotm networks get lan.interface -H lab --json
 ```
+
+在 `networks --json` 的 `hosts[].networks.properties` 中查找可用的属性路径。读取命名地址时可用 `lan.addresses.main.cidr`，其中 `main` 来自 `address` 的 `name: :main`。查询数组时，文本模式每行一个值，JSON 模式保留数组。
+
+`get` 一次只查一台主机。把 `--host` 和 `--json` 放在 `get` 后面。属性未定义时返回 `1`，路径格式或选项位置错误时返回 `2`。
 
 `--explain` 和 `--json` 可查看生成模块、来源、DDNS 的取址方式及推导出的接口。在 DSL 2 主机上，`--explain` 会另列主机裁决，`--json` 快照在 `overrides` 中给出对应位置。所有领域的实现选择见 `dotm build --json`。快照和解释输出隐藏密文路径和凭据。完整规范见[网络声明](https://github.com/xingjianxu/dotm/blob/master/docs/spec/networks.md)。

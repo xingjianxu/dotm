@@ -69,6 +69,35 @@ fn rejects(host: &str, files: &[(&str, &str)], expected: &[&str]) {
 }
 
 #[test]
+fn delayed_network_checks_identify_the_callers_of_a_nested_feature() {
+    for (network, message) in [
+        ("lan :home", "must specify an interface"),
+        (
+            "lan(:home, interface: 'eth0') { internet_via :missing }",
+            "internet_via references undeclared network",
+        ),
+        (
+            "endpoint :box, '192.0.2.1', via: :missing",
+            "references undeclared network via:",
+        ),
+    ] {
+        rejects(
+            "dsl 2\nuse_feature 'router'",
+            &[
+                ("features/router.rb", "use_feature 'lan'"),
+                ("features/lan.rb", &format!("networks do\n  {network}\nend")),
+            ],
+            &[
+                message,
+                "features/lan.rb:2",
+                "features/router.rb:1",
+                "hosts/lab.rb:2",
+            ],
+        );
+    }
+}
+
+#[test]
 fn workstation_dhcp_and_static_dns_uses_networkmanager_without_dnsmasq() {
     let workspace = fixture(
         r#"

@@ -225,11 +225,3 @@ pub(super) fn config_exit_code(error: &config::Error) -> u8 {
         _ => error.exit_code(),
     }
 }
-
-pub(super) fn write_json(
-    output: &mut impl Write,
-    report: &impl serde::Serialize,
-) -> io::Result<()> {
-    serde_json::to_writer(&mut *output, report)?;
-    writeln!(output)
-}

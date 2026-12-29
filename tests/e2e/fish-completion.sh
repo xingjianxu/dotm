@@ -199,9 +199,14 @@ done
 expect_candidates 'dotm sync pull --dry-run --delete --allow-shared --secret --' --host --json
 expect_candidates 'dotm networks ' get
 reject_candidate 'dotm networks --host lab ' get
+reject_candidate 'dotm networks --all ' get
+reject_candidate 'dotm networks --explain ' get
+reject_candidate 'dotm networks --json ' get
 expect_candidates 'dotm networks --' --all --color --explain --help --host --json
 expect_candidates 'dotm networks get --' --help --host --json
 expect_candidates 'dotm networks get lan.interface --' --host --json
+expect_candidates 'dotm networks get --host lab --' --json
+expect_candidates 'dotm networks get --json --' --host
 reject_candidate 'dotm networks get --' --all
 expect_candidates 'dotm ports ' get
 reject_candidate 'dotm ports --host lab ' get

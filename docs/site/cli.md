@@ -20,9 +20,11 @@
 
 ## 主机选择 {#host-selection}
 
-`plan`、`apply`、`build`、`check`、`status`、`doctor` 和 `ports` 列表支持批量选择。`-H lab,workstation` 等同于 `--host lab --host workstation`。名称按首次出现的次序去重。用 `--all` 选择工作区内全部逻辑主机，该选项与 `-H` 和 `--host` 互斥。单主机命令的 `-H` 只接收一个名称。
+`plan`、`apply`、`build`、`check`、`status`、`doctor` 以及 `ports` 和 `networks` 的列表查询支持批量选择。`-H lab,workstation` 等同于 `--host lab --host workstation`。名称按首次出现的次序去重。用 `--all` 选择工作区内全部逻辑主机，该选项与 `-H` 和 `--host` 互斥。单主机命令的 `-H` 只接收一个名称。
 
-`plan`、`apply`、`status` 和 `doctor` 仅在省略选择时操作本机，显式选中的主机均通过 SSH 访问。`build` 和 `ports` 在发起端离线处理主机声明，省略选择时使用本机对应的配置。`check` 默认检查所有主机。
+`plan`、`apply`、`status` 和 `doctor` 仅在省略选择时操作本机，显式选中的主机均通过 SSH 访问。`build`、`ports` 和 `networks` 在发起端离线处理主机声明，省略选择时使用本机对应的配置。`check` 默认检查所有主机。
+
+用 `get` 查询单个端口或网络属性时，在 `get` 后指定主机和输出格式，例如 `dotm networks get lan.interface -H lab --json`。列表选项 `--all`、`--explain` 不能与 `get` 同用。
 
 ## 命令速查
 
@@ -384,7 +386,7 @@ Fish 提供以下补全。
 - `-H`、`--host` 和 `dotm config set host` 从选中的工作区读取主机名候选，支持 `-C` 显式选定工作区。多主机选项可在逗号后续补。
 - 全局选项 `-C`、`--workspace`、`--color` 和 `--icons` 可在各层补全。多主机命令在未指定主机时补全 `--all`。
 - `dotm builtin` 补全 `list`、`info`、筛选选项和内置名称。
-- `dotm ports` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。`dotm ports get` 的 `--host` 与 `--json` 各最多补全一次，输入端口名时不会运行 Ruby。
+- `dotm ports` 和 `dotm networks` 会补全 `get`。列表查询可重复补全 `--host`，`--json` 只补全一次。单项查询的 `--host` 与 `--json` 各最多补全一次，输入端口名或网络属性路径时不会运行 Ruby。
 - `dotm disk` 补全 `provision`、`script` 和 `prepare-packages`，提供逻辑主机名、离线包目录、Arch 基线目录和输出路径的候选。
 - `dotm import` 的第一个参数补全本机文件和目录，包括带冒号的名称。第二个参数补全本机目录和 `.rb` 文件，`--user` 补全本机账号。
 - `dotm secret key` 和 `dotm installer image` 补全第三级子命令。

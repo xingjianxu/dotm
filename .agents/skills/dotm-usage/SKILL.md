@@ -11,11 +11,11 @@ Run `dotm --version` and `dotm --help`. Before using a command, read its local h
 
 ## Locate the configuration and target
 
-Work from the user's dotm configuration workspace. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target receives the built bundle over SSH and needs dotm and OpenSSH, with no Ruby or workspace checkout required. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
+Work from the user's dotm configuration workspace. The initiator needs Ruby 3.2+ with ERB. A dedicated Arch target needs the dotm Arch package and an OpenSSH server. The package installs `ruby` and `ruby-erb` as dependencies. Receiving and applying a bundle requires no Ruby evaluation or workspace checkout. [Installation and deployment](https://xingjianxu.github.io/dotm/usage.html)
 
-Run commands from the configuration root or choose it with `-C <dir>`. A nonempty `DOTM_WORKSPACE` applies when `-C` is absent. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings and their sources. Use `dotm config get repo` for the selected workspace path. For local `plan` and `apply`, omit host selection. Selecting hosts with `-H`, `--host` or `--all` uses SSH, even when a selected name matches the local host. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
+Run commands from the configuration root or choose it with `-C <dir>`. A nonempty `DOTM_WORKSPACE` applies when `-C` is absent. Inspect the existing host entry, either `hosts/<name>.rb` or `hosts/<name>/host.rb`, and preserve its convention. Confirm the logical host and, for user-scoped resources, the target account. `dotm config` shows effective local settings and their sources. Use `dotm config get repo` for the selected workspace path. Omit host selection to run `plan` or `apply` locally. With `-H`, `--host` or `--all`, these two commands use SSH even when a selected name matches the local host. `build`, `check`, `ports` and `networks` evaluate host declarations offline. [Workspace layout and host selection](https://xingjianxu.github.io/dotm/usage.html)
 
-Run `dotm init` in an empty directory, or use `dotm init --new <dir>`, to create a workspace with a host entry and a `.gitignore` rule. Run `dotm check` from that workspace before adding resources. [Workspace initialization](https://xingjianxu.github.io/dotm/cli/init.html)
+Run `dotm init` in an empty directory, or use `dotm init --new <dir>`, to create a workspace with a DSL 2 host entry and a `.gitignore` rule. Run `dotm check` from that workspace before adding resources. [Workspace initialization](https://xingjianxu.github.io/dotm/cli/init.html)
 
 ## Write the Ruby declaration
 
@@ -23,12 +23,15 @@ Start with the existing host and its shared units. Search installed units with `
 
 For plain text, read the catalog source and fetch the matching module spec by appending its name and `.md` to `https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/spec/`. [Catalog source](https://raw.githubusercontent.com/xingjianxu/dotm/master/docs/site/builtin/index.md)
 
-For custom resources, look up the declaration and its scope in the Ruby DSL. This minimal host entry manages a file in the home directory of the target account `alice`.
+For custom resources, look up the declaration and its scope in the Ruby DSL. This complete DSL 2 host entry manages a file in the home directory of the target account `alice`.
 
 ```ruby
+dsl 2
 default_user "alice"
 file "~/dotm-demo.conf", content: "managed by dotm\n", mode: 0o600
 ```
+
+Write `dsl 2` once as the first effective statement of the host entry. In DSL 2, `default_user` sets the scope of subsequent declarations and ensures the account exists without granting passwordless sudo. An unmarked host grants passwordless sudo to its final non-root default user unless configured otherwise. Preserve an existing host's version when adding resources and review its account permissions before migrating. [DSL 2 and migration](https://xingjianxu.github.io/dotm/top-level-dsl.html#migration)
 
 - New workspace or reusable declarations. [Quickstart](https://xingjianxu.github.io/dotm/quickstart.html) · [Ruby DSL](https://xingjianxu.github.io/dotm/ruby-api.html) · [Examples](https://xingjianxu.github.io/dotm/examples.html)
 - Existing files to migrate or secrets to manage. [Import](https://xingjianxu.github.io/dotm/import.html) · [Sensitive configuration](https://xingjianxu.github.io/dotm/secrets.html)
